@@ -39,6 +39,9 @@ pub(crate) struct FakeAttentionNotificationBridge {
     next_question_error: Mutex<Option<HostBridgeError>>,
     gate_calls: Mutex<Vec<GateActionRequestWire>>,
     question_calls: Mutex<Vec<QuestionActionRequestWire>>,
+    context_facts: Mutex<
+        Vec<sase_core::fleet_attention_context::FleetAttentionContextFactsWire>,
+    >,
     list_calls: Mutex<u32>,
 }
 
@@ -127,6 +130,29 @@ impl NotificationHostBridge for FakeAttentionNotificationBridge {
             response_json: json!({"answer": "42"}),
             message: Some("Answered".to_string()),
         })
+    }
+
+    fn read_attention_context_facts(
+        &self,
+        request: &sase_core::fleet_attention_context::FleetAttentionContextReadRequestWire,
+    ) -> Result<
+        Vec<sase_core::fleet_attention_context::FleetAttentionContextFactsWire>,
+        HostBridgeError,
+    > {
+        let available = self.context_facts.lock().unwrap();
+        Ok(request
+            .items
+            .iter()
+            .filter_map(|item| {
+                available
+                    .iter()
+                    .find(|facts| {
+                        facts.request_key == item.request_key
+                            && facts.raw_revision == item.raw_revision
+                    })
+                    .cloned()
+            })
+            .collect())
     }
 }
 
@@ -230,6 +256,24 @@ async fn post_attention_inventory(
     let mut request = fleet_json_request(
         "POST",
         "/api/fleet/v1/attention/inventory",
+        Some(token),
+        Some(body),
+    );
+    request.headers_mut().insert(
+        FLEET_PROTOCOL_VERSIONS_HEADER,
+        HeaderValue::from(FLEET_PROTOCOL_VERSION),
+    );
+    json_response_with_state(state, request).await
+}
+
+async fn post_attention_context(
+    state: GatewayState,
+    token: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut request = fleet_json_request(
+        "POST",
+        "/api/fleet/v1/attention/context",
         Some(token),
         Some(body),
     );
@@ -406,6 +450,109 @@ async fn fleet_attention_inventory_returns_uncataloged_pending_requests() {
     assert!(entry["logical_locator"].is_null());
     assert_eq!(entry["state"], json!("pending"));
     assert_eq!(*bridge.list_calls.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn fleet_attention_context_is_additive_bounded_and_revision_bound() {
+    let tmp = temp_home();
+    let mut state = state_for_tmp(&tmp, Duration::minutes(5));
+    let envelope_path = tmp.path().join("task_triage_request.json");
+    write_gate_envelope(&envelope_path);
+    let mut notification = attention_gate_notification(
+        "task-00000001",
+        "worker",
+        envelope_path.to_str().unwrap(),
+    );
+    notification.action = Some("TaskTriage".to_string());
+    let bridge =
+        Arc::new(FakeAttentionNotificationBridge::with_notifications(vec![
+            notification,
+        ]));
+    state.notification_bridge = DynNotificationHostBridge::new(bridge.clone());
+    let (token, installation_id) =
+        enroll_mutate(&state, &[FLEET_SCOPE_ATTENTION_READ]).await;
+
+    let (status, inventory) = post_attention_inventory(
+        state.clone(),
+        &token,
+        json!({
+            "schema_version": sase_core::FLEET_CONTRACT_SCHEMA_VERSION,
+            "limit": 10,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inventory}");
+    let entry = &inventory["page"]["entries"][0];
+    let key: sase_core::FleetAttentionRequestKeyWire =
+        serde_json::from_value(entry["request_key"].clone()).unwrap();
+    let raw_revision = entry["revision"].as_u64().unwrap();
+    bridge.context_facts.lock().unwrap().push(
+        sase_core::fleet_attention_context::FleetAttentionContextFactsWire {
+            schema_version: 1,
+            request_key: key.clone(),
+            raw_revision,
+            source_action: "TaskTriage".to_string(),
+            title: "Fix the inbox echo".to_string(),
+            authored_description: "Do the work.".to_string(),
+            authored_notes: "Review the bead.".to_string(),
+            envelope: json!({
+                "schema_version": 3,
+                "request_id": "task-triage-1",
+                "kind": "task_triage",
+                "payload": {
+                    "bead_id": "sase-1abc",
+                    "project": "sase",
+                    "title": "Fix the inbox echo",
+                    "size": "medium",
+                    "refs": [],
+                    "task_type": "bug",
+                    "task_type_fields": {},
+                    "close_history": [],
+                },
+                "options": [{
+                    "id": "launch",
+                    "label": "Launch",
+                    "feedback": "optional",
+                    "requires_tty": false,
+                }],
+                "primary_branch": ["launch"],
+            }),
+        },
+    );
+    let raced_revision = raw_revision + 1;
+    let missing_key = attention_request_key(&installation_id, "missing-0001");
+    let (status, response) = post_attention_context(
+        state.clone(),
+        &token,
+        json!({
+            "schema_version": 1,
+            "items": [
+                {"request_key": key, "raw_revision": raw_revision},
+                {"request_key": missing_key, "raw_revision": 1},
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["items"][0]["outcome"], json!("available"));
+    assert_eq!(
+        response["items"][0]["context"]["targets"][0]["project_id"],
+        json!("sase")
+    );
+    assert_eq!(response["items"][1]["outcome"], json!("missing"));
+    assert!(response["items"][0]["context"].get("envelope").is_none());
+
+    let (status, raced) = post_attention_context(
+        state,
+        &token,
+        json!({
+            "schema_version": 1,
+            "items": [{"request_key": entry["request_key"], "raw_revision": raced_revision}],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{raced}");
+    assert_eq!(raced["items"][0]["outcome"], json!("raced"));
 }
 
 #[tokio::test]

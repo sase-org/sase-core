@@ -22,6 +22,15 @@ Errors use a single `ApiErrorWire` record:
 
 The HTTP status code carries transport status, while `code` is the stable client-facing error identifier.
 
+## Fleet Attention Context
+
+`POST /api/fleet/v1/attention/context` requires the existing `fleet.attention.read` scope and is advertised as the
+`attention.context.read` resource capability in authenticated hello responses. It is a separate, bounded read contract
+(`schema_version: 1`, at most 100 request keys) that returns owner-validated bead identity and a semantic digest only
+when the current pending request still matches the caller's observed raw revision. Per-item outcomes distinguish
+available context, missing or settled requests, unsupported gate kinds, and revision races. Legacy attention and answer
+wire records remain unchanged.
+
 ## Routes
 
 - `GET /api/v1/health` returns an unauthenticated `HealthResponseWire`, including the non-secret fleet protocol versions this gateway supports so clients can check compatibility before enrollment, and `pairing.issuance = owner_local_v1` when challenges must be issued by the owner-local CLI rather than HTTP.

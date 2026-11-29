@@ -1126,6 +1126,16 @@ pub fn fleet_api_v1_contract_snapshot() -> Value {
             },
             {
                 "method": "POST",
+                "path": "/api/fleet/v1/attention/context",
+                "auth": true,
+                "required_scope": FLEET_SCOPE_ATTENTION_READ,
+                "resource_capability": "attention.context.read",
+                "request": "FleetAttentionContextReadRequestWire",
+                "success": "FleetAttentionContextReadResponseWire",
+                "errors": ["ApiErrorWire"]
+            },
+            {
+                "method": "POST",
                 "path": "/api/fleet/v1/attention/resolve",
                 "auth": true,
                 "required_scope": FLEET_SCOPE_ATTENTION_RESOLVE,
@@ -1591,6 +1601,52 @@ pub fn fleet_api_v1_contract_snapshot() -> Value {
                 "decision": "accept_new|return_original_receipt|conflict|expired|precondition_mismatch",
                 "reason": "unseen_in_window|same_scoped_key_and_payload|same_scoped_key_different_payload|expired_or_tombstoned_key|target_or_revision_mismatch",
                 "receipt": "FleetAttentionReceiptWire"
+            },
+            "FleetAttentionTargetWire": {
+                "defined_by": "sase_core::fleet_attention_context",
+                "schema_version": "u32; context schema version 1",
+                "project_id": "string; canonical project identifier",
+                "bead_id": "string; canonical bead identifier"
+            },
+            "FleetAttentionSemanticRevisionWire": {
+                "defined_by": "sase_core::fleet_attention_context",
+                "schema_version": "u32; semantic projection version",
+                "digest": "lowercase SHA-256 digest of reviewable action content"
+            },
+            "FleetAttentionContextWire": {
+                "defined_by": "sase_core::fleet_attention_context",
+                "schema_version": "u32; context schema version 1",
+                "request_key": "FleetAttentionRequestKeyWire",
+                "raw_revision": "u64; legacy answer revision this context describes",
+                "source_action": "task_triage|bead_snooze|flag_triage|bead_stale_cleanup",
+                "identity_coverage": "complete|incomplete|unknown",
+                "targets": "FleetAttentionTargetWire[]; bounded to 50",
+                "omitted_target_count": "u32",
+                "semantic_revision": "FleetAttentionSemanticRevisionWire",
+                "path_privacy": "never includes local paths, command bodies, arbitrary payload JSON, or credentials"
+            },
+            "FleetAttentionContextReadItemWire": {
+                "defined_by": "sase_core::fleet_attention_context",
+                "request_key": "FleetAttentionRequestKeyWire",
+                "raw_revision": "u64; observed legacy answer revision"
+            },
+            "FleetAttentionContextReadRequestWire": {
+                "defined_by": "sase_core::fleet_attention_context",
+                "schema_version": "u32; context schema version 1",
+                "items": "FleetAttentionContextReadItemWire[]; maximum 100; duplicate keys rejected"
+            },
+            "FleetAttentionContextReadResultWire": {
+                "defined_by": "sase_core::fleet_attention_context",
+                "request_key": "FleetAttentionRequestKeyWire",
+                "raw_revision": "u64",
+                "outcome": "available|missing|settled|unsupported|raced",
+                "context": "FleetAttentionContextWire|null; present only for available"
+            },
+            "FleetAttentionContextReadResponseWire": {
+                "defined_by": "sase_core::fleet_attention_context",
+                "schema_version": "u32; context schema version 1",
+                "observed_at_unix": "f64",
+                "items": "FleetAttentionContextReadResultWire[]"
             },
             "ScopedOperationKeyWire": {
                 "defined_by": "sase_core::fleet_contract",

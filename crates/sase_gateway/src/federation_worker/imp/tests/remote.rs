@@ -19,6 +19,260 @@ fn fleet_endpoint_join_accepts_api_bases() {
 }
 
 #[tokio::test]
+async fn attention_context_is_a_validated_companion_and_survives_cache_only_reads(
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = FederationWorkerConfig::new(tmp.path());
+    config.run_root = tmp.path().join("run");
+    config.socket_path = config.run_root.join("worker.sock");
+    config.idle_timeout = Duration::from_secs(30);
+    let socket_path = config.socket_path.clone();
+    let pin = format!(
+        "{}{}",
+        sase_core::FLEET_INSTALLATION_ID_PREFIX,
+        "c".repeat(64)
+    );
+    let fixture = start_https_fixture(tmp.path(), "context-ca", &pin).await;
+    let worker = tokio::spawn(run(config));
+    let replace = request_worker(
+        &socket_path,
+        "replace-context-host",
+        json!({
+            "op": "replace_config",
+            "hosts": [tls_host(
+                "apollo",
+                &pin,
+                fixture.port,
+                "pinned_ca",
+                Some("context-ca"),
+            )],
+        }),
+    )
+    .await;
+    assert_eq!(replace["configured_hosts"], json!(1), "{replace}");
+
+    let operation = json!({
+        "op": "attention_inventory",
+        "request": {"schema_version": 1, "limit": 50},
+        "cache_only": false,
+    });
+    let response =
+        request_worker(&socket_path, "attention-context-1", operation.clone())
+            .await;
+    let host = host_result(&response, "apollo");
+    assert_eq!(host["status"], json!("ok"), "{response}");
+    assert_eq!(host["payload"]["page"]["entries"][0]["revision"], json!(42));
+    assert!(host["payload"].get("attention_contexts").is_none());
+    assert_eq!(
+        host["attention_contexts"]["items"][0]["context"]["targets"][0]
+            ["project_id"],
+        json!("sase")
+    );
+    assert_eq!(
+        host["attention_contexts"]["items"][0]["context"]["raw_revision"],
+        json!(42)
+    );
+    let paths_before_cache = request_paths(&fixture.requests);
+    assert!(paths_before_cache
+        .iter()
+        .any(|path| path == "/api/fleet/v1/attention/context"));
+
+    let mut cache_only = operation;
+    cache_only["cache_only"] = json!(true);
+    let cached =
+        request_worker(&socket_path, "attention-context-cache", cache_only)
+            .await;
+    let cached_host = host_result(&cached, "apollo");
+    assert_eq!(cached_host["status"], json!("ok"), "{cached}");
+    assert_eq!(
+        cached_host["attention_contexts"],
+        host["attention_contexts"]
+    );
+    assert_eq!(request_paths(&fixture.requests), paths_before_cache);
+
+    let shutdown = request_worker(
+        &socket_path,
+        "shutdown-context",
+        json!({"op": "shutdown"}),
+    )
+    .await;
+    assert_eq!(shutdown["shutdown"], json!(true));
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn legacy_owners_and_context_failures_keep_inventory_readable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = FederationWorkerConfig::new(tmp.path());
+    config.run_root = tmp.path().join("run");
+    config.socket_path = config.run_root.join("worker.sock");
+    config.idle_timeout = Duration::from_secs(30);
+    let socket_path = config.socket_path.clone();
+    let legacy_pin = format!(
+        "{}{}",
+        sase_core::FLEET_INSTALLATION_ID_PREFIX,
+        "d".repeat(64)
+    );
+    let legacy =
+        start_https_fixture(tmp.path(), "legacy-ca", &legacy_pin).await;
+    let unsupported_pin = format!(
+        "{}{}",
+        sase_core::FLEET_INSTALLATION_ID_PREFIX,
+        "e".repeat(64)
+    );
+    let unsupported =
+        start_https_fixture(tmp.path(), "unsupported-ca", &unsupported_pin)
+            .await;
+    let malformed_pin = format!(
+        "{}{}",
+        sase_core::FLEET_INSTALLATION_ID_PREFIX,
+        "a".repeat(64)
+    );
+    let malformed =
+        start_https_fixture(tmp.path(), "malformed-ca", &malformed_pin).await;
+    let mismatched_pin = format!(
+        "{}{}",
+        sase_core::FLEET_INSTALLATION_ID_PREFIX,
+        "b".repeat(64)
+    );
+    let mismatched =
+        start_https_fixture(tmp.path(), "mismatched-ca", &mismatched_pin).await;
+    let worker = tokio::spawn(run(config));
+    let replace = request_worker(
+        &socket_path,
+        "replace-context-compat-hosts",
+        json!({
+            "op": "replace_config",
+            "hosts": [
+                tls_host("legacy", &legacy_pin, legacy.port, "pinned_ca", Some("legacy-ca")),
+                tls_host("unsupported", &unsupported_pin, unsupported.port, "pinned_ca", Some("unsupported-ca")),
+                tls_host("malformed", &malformed_pin, malformed.port, "pinned_ca", Some("malformed-ca")),
+                tls_host("mismatched", &mismatched_pin, mismatched.port, "pinned_ca", Some("mismatched-ca")),
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(replace["configured_hosts"], json!(4), "{replace}");
+    let mut operation = json!({
+        "op": "attention_inventory",
+        "request": {"schema_version": 1, "limit": 50},
+        "cache_only": false,
+    });
+    let first =
+        request_worker(&socket_path, "attention-compat-1", operation.clone())
+            .await;
+    for alias in ["legacy", "unsupported", "malformed", "mismatched"] {
+        let host = host_result(&first, alias);
+        assert_eq!(host["status"], json!("ok"), "{first}");
+        assert_eq!(
+            host["payload"]["page"]["entries"].as_array().unwrap().len(),
+            1
+        );
+        assert!(host.get("attention_contexts").is_none(), "{alias}: {host}");
+    }
+    assert!(!request_paths(&legacy.requests)
+        .iter()
+        .any(|path| path == "/api/fleet/v1/attention/context"));
+    assert_eq!(
+        request_paths(&unsupported.requests)
+            .iter()
+            .filter(|path| path.as_str() == "/api/fleet/v1/attention/context")
+            .count(),
+        1,
+        "confirmed unsupported endpoints must not be probed again",
+    );
+
+    let _second =
+        request_worker(&socket_path, "attention-compat-2", operation.clone())
+            .await;
+    assert_eq!(
+        request_paths(&unsupported.requests)
+            .iter()
+            .filter(|path| path.as_str() == "/api/fleet/v1/attention/context")
+            .count(),
+        1,
+    );
+    operation["cache_only"] = json!(true);
+    let cached =
+        request_worker(&socket_path, "attention-compat-cache", operation).await;
+    assert_eq!(
+        host_result(&cached, "unsupported")["payload"]["page"]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let shutdown = request_worker(
+        &socket_path,
+        "shutdown-context-compat",
+        json!({"op": "shutdown"}),
+    )
+    .await;
+    assert_eq!(shutdown["shutdown"], json!(true));
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn context_timeout_does_not_discard_fresh_inventory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = FederationWorkerConfig::new(tmp.path());
+    config.run_root = tmp.path().join("run");
+    config.socket_path = config.run_root.join("worker.sock");
+    config.idle_timeout = Duration::from_secs(30);
+    let socket_path = config.socket_path.clone();
+    let pin = format!(
+        "{}{}",
+        sase_core::FLEET_INSTALLATION_ID_PREFIX,
+        "f".repeat(64)
+    );
+    let fixture = start_https_fixture(tmp.path(), "timeout-ca", &pin).await;
+    let worker = tokio::spawn(run(config));
+    let replace = request_worker(
+        &socket_path,
+        "replace-context-timeout-host",
+        json!({
+            "op": "replace_config",
+            "hosts": [tls_host("timeout", &pin, fixture.port, "pinned_ca", Some("timeout-ca"))],
+        }),
+    )
+    .await;
+    assert_eq!(replace["configured_hosts"], json!(1), "{replace}");
+    let deadline_ms = unix_now_ms() + 700;
+    let started = std::time::Instant::now();
+    let response = request_worker_with_deadline(
+        &socket_path,
+        "attention-context-timeout",
+        json!({
+            "op": "attention_inventory",
+            "request": {"schema_version": 1, "limit": 50},
+            "cache_only": false,
+        }),
+        deadline_ms,
+    )
+    .await;
+    assert!(started.elapsed() < Duration::from_millis(1800));
+    let host = host_result(&response, "timeout");
+    assert_eq!(host["status"], json!("ok"), "{response}");
+    assert_eq!(
+        host["payload"]["page"]["entries"].as_array().unwrap().len(),
+        1
+    );
+    assert!(host.get("attention_contexts").is_none());
+    assert!(request_paths(&fixture.requests)
+        .iter()
+        .any(|path| path == "/api/fleet/v1/attention/context"));
+    let shutdown = request_worker(
+        &socket_path,
+        "shutdown-context-timeout",
+        json!({"op": "shutdown"}),
+    )
+    .await;
+    assert_eq!(shutdown["shutdown"], json!(true));
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn replace_config_fails_closed_for_missing_managed_ca_ref() {
     let tmp = tempfile::tempdir().unwrap();
     let state = Arc::new(FederationWorkerState::new(

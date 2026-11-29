@@ -738,9 +738,20 @@ pub fn fleet_capabilities(scopes: &[String]) -> CapabilitySetWire {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    let resource = if scopes
+        .iter()
+        .any(|scope| scope.trim() == FLEET_SCOPE_ATTENTION_READ)
+    {
+        vec![
+            sase_core::fleet_attention_context::FLEET_ATTENTION_CONTEXT_CAPABILITY_READ
+                .to_string(),
+        ]
+    } else {
+        Vec::new()
+    };
     CapabilitySetWire {
         schema_version: FLEET_API_WIRE_SCHEMA_VERSION,
-        resource: Vec::new(),
+        resource,
         host,
         protocol: vec!["fleet.v1".to_string()],
     }

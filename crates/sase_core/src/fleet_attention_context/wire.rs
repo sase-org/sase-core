@@ -12,6 +12,9 @@ use crate::project_spec::is_valid_sase_project_name;
 
 /// Independent schema for the additive attention-context contract.
 pub const FLEET_ATTENTION_CONTEXT_SCHEMA_VERSION: u32 = 1;
+/// Resource capability advertised by gateways that serve context reads.
+pub const FLEET_ATTENTION_CONTEXT_CAPABILITY_READ: &str =
+    "attention.context.read";
 /// Version of the semantic-revision digest domain.
 pub const FLEET_ATTENTION_SEMANTIC_REVISION_SCHEMA_VERSION: u32 = 1;
 
@@ -21,6 +24,8 @@ pub const FLEET_ATTENTION_CONTEXT_CODE_UNSUPPORTED: &str =
     "unsupported_attention_context";
 
 pub const FLEET_ATTENTION_CONTEXT_MAX_TARGETS: usize = 50;
+/// Maximum number of entries in one additive context read request.
+pub const FLEET_ATTENTION_CONTEXT_MAX_READ_ITEMS: usize = 100;
 pub(crate) const FLEET_ATTENTION_CONTEXT_MAX_OPTIONS: usize = 32;
 pub(crate) const FLEET_ATTENTION_CONTEXT_MAX_REFS: usize = 32;
 pub(crate) const FLEET_ATTENTION_CONTEXT_MAX_TITLE_BYTES: usize = 200;
@@ -114,6 +119,54 @@ pub struct FleetAttentionContextWire {
     pub targets: Vec<FleetAttentionTargetWire>,
     pub omitted_target_count: u32,
     pub semantic_revision: FleetAttentionSemanticRevisionWire,
+}
+
+/// One observed fleet entry whose owner-side context is being requested.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FleetAttentionContextReadItemWire {
+    pub request_key: FleetAttentionRequestKeyWire,
+    pub raw_revision: u64,
+}
+
+/// Bounded request for owner-side context, separate from legacy attention
+/// inventory and followed-attention wires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FleetAttentionContextReadRequestWire {
+    pub schema_version: u32,
+    pub items: Vec<FleetAttentionContextReadItemWire>,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum FleetAttentionContextReadOutcomeWire {
+    Available,
+    Missing,
+    Settled,
+    Unsupported,
+    Raced,
+}
+
+/// Per-request context result. Context is present only for `available` and
+/// repeats both the request key and raw revision as a binding check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FleetAttentionContextReadResultWire {
+    pub request_key: FleetAttentionRequestKeyWire,
+    pub raw_revision: u64,
+    pub outcome: FleetAttentionContextReadOutcomeWire,
+    pub context: Option<FleetAttentionContextWire>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FleetAttentionContextReadResponseWire {
+    pub schema_version: u32,
+    pub observed_at_unix: f64,
+    pub items: Vec<FleetAttentionContextReadResultWire>,
 }
 
 /// Normalized facts for a pure context projection. The host bridge loads and
@@ -248,6 +301,101 @@ pub fn validate_fleet_attention_context(
         | FleetAttentionIdentityCoverageWire::Unknown => {}
     }
     Ok(context.clone())
+}
+
+pub fn validate_fleet_attention_context_read_request(
+    request: &FleetAttentionContextReadRequestWire,
+) -> Result<FleetAttentionContextReadRequestWire, FleetAttentionContextError> {
+    validate_context_schema(request.schema_version)?;
+    if request.items.len() > FLEET_ATTENTION_CONTEXT_MAX_READ_ITEMS {
+        return Err(FleetAttentionContextError::invalid(
+            "items",
+            format!("exceeds {FLEET_ATTENTION_CONTEXT_MAX_READ_ITEMS} entries"),
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, item) in request.items.iter().enumerate() {
+        item.request_key.validate().map_err(|error| {
+            FleetAttentionContextError::invalid(
+                format!("items[{index}].request_key"),
+                error.to_string(),
+            )
+        })?;
+        if !seen.insert(item.request_key.canonical()) {
+            return Err(FleetAttentionContextError::invalid(
+                format!("items[{index}].request_key"),
+                "duplicate request key",
+            ));
+        }
+    }
+    Ok(request.clone())
+}
+
+pub fn validate_fleet_attention_context_read_response(
+    response: &FleetAttentionContextReadResponseWire,
+) -> Result<FleetAttentionContextReadResponseWire, FleetAttentionContextError> {
+    validate_context_schema(response.schema_version)?;
+    crate::fleet_contract::validate_timestamp(
+        "observed_at_unix",
+        response.observed_at_unix,
+    )
+    .map_err(|error| {
+        FleetAttentionContextError::invalid(
+            "observed_at_unix",
+            error.to_string(),
+        )
+    })?;
+    if response.items.len() > FLEET_ATTENTION_CONTEXT_MAX_READ_ITEMS {
+        return Err(FleetAttentionContextError::invalid(
+            "items",
+            format!("exceeds {FLEET_ATTENTION_CONTEXT_MAX_READ_ITEMS} entries"),
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, item) in response.items.iter().enumerate() {
+        item.request_key.validate().map_err(|error| {
+            FleetAttentionContextError::invalid(
+                format!("items[{index}].request_key"),
+                error.to_string(),
+            )
+        })?;
+        if !seen.insert(item.request_key.canonical()) {
+            return Err(FleetAttentionContextError::invalid(
+                format!("items[{index}].request_key"),
+                "duplicate request key",
+            ));
+        }
+        match (item.outcome, item.context.as_ref()) {
+            (
+                FleetAttentionContextReadOutcomeWire::Available,
+                Some(context),
+            ) => {
+                validate_fleet_attention_context(context)?;
+                if context.request_key != item.request_key
+                    || context.raw_revision != item.raw_revision
+                {
+                    return Err(FleetAttentionContextError::invalid(
+                        format!("items[{index}].context"),
+                        "context request key or raw revision does not match result",
+                    ));
+                }
+            }
+            (FleetAttentionContextReadOutcomeWire::Available, None) => {
+                return Err(FleetAttentionContextError::invalid(
+                    format!("items[{index}].context"),
+                    "available result requires context",
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(FleetAttentionContextError::invalid(
+                    format!("items[{index}].context"),
+                    "non-available result must not carry context",
+                ));
+            }
+            (_, None) => {}
+        }
+    }
+    Ok(response.clone())
 }
 
 pub(crate) fn validate_context_schema(

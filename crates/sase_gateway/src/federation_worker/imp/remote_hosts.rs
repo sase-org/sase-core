@@ -1,6 +1,155 @@
 use super::*;
 use reqwest::{Method, StatusCode};
 
+const ATTENTION_CONTEXT_CACHE_MARKER: &str =
+    "_sase_federation_attention_context_cache_v1";
+
+#[derive(Debug, Clone)]
+pub(super) struct RemoteReadPayload {
+    payload: JsonValue,
+    attention_contexts: Option<
+        sase_core::fleet_attention_context::FleetAttentionContextReadResponseWire,
+    >,
+}
+
+fn attention_entries<'a>(
+    payload: &'a JsonValue,
+    operation: &ReadOperation,
+) -> Option<Vec<&'a JsonValue>> {
+    let entries = match operation {
+        ReadOperation::Attention(_) => payload.get("entries")?.as_array()?,
+        ReadOperation::AttentionInventory(_) => {
+            payload.get("page")?.get("entries")?.as_array()?
+        }
+        _ => return None,
+    };
+    Some(entries.iter().collect())
+}
+
+fn attention_context_deadline(deadline: RequestDeadline) -> RequestDeadline {
+    const RESPONSE_RESERVE_MS: u64 = 250;
+    let now = unix_now_ms();
+    RequestDeadline {
+        unix_ms: Some(match deadline.unix_ms {
+            Some(deadline_ms) => {
+                deadline_ms.saturating_sub(RESPONSE_RESERVE_MS)
+            }
+            None => now.saturating_add(2_000),
+        }),
+    }
+}
+
+fn context_response_matches_entries(
+    response: &sase_core::fleet_attention_context::FleetAttentionContextReadResponseWire,
+    request: &sase_core::fleet_attention_context::FleetAttentionContextReadRequestWire,
+    origin_installation_id: &str,
+) -> bool {
+    if response.items.len() != request.items.len() {
+        return false;
+    }
+    let mut expected = request
+        .items
+        .iter()
+        .map(|item| (item.request_key.canonical(), item.raw_revision))
+        .collect::<BTreeMap<_, _>>();
+    for item in &response.items {
+        if item.request_key.origin_installation_id != origin_installation_id
+            || expected.remove(&item.request_key.canonical())
+                != Some(item.raw_revision)
+        {
+            return false;
+        }
+    }
+    expected.is_empty()
+}
+
+fn cache_read_payload(read: &RemoteReadPayload) -> JsonValue {
+    let Some(attention_contexts) = &read.attention_contexts else {
+        return read.payload.clone();
+    };
+    serde_json::json!({
+        "_sase_federation_attention_context_cache_v1": {
+            "payload": read.payload,
+            "attention_contexts": attention_contexts,
+        }
+    })
+}
+
+fn split_cached_read_payload(
+    payload: JsonValue,
+    origin_installation_id: &str,
+) -> (
+    JsonValue,
+    Option<
+        sase_core::fleet_attention_context::FleetAttentionContextReadResponseWire,
+    >,
+){
+    let Some(wrapper) = payload.get(ATTENTION_CONTEXT_CACHE_MARKER) else {
+        return (payload, None);
+    };
+    let Some(raw_payload) = wrapper.get("payload").cloned() else {
+        return (payload, None);
+    };
+    let contexts = wrapper
+        .get("attention_contexts")
+        .cloned()
+        .and_then(|value| {
+            serde_json::from_value::<
+                sase_core::fleet_attention_context::FleetAttentionContextReadResponseWire,
+            >(value)
+            .ok()
+        })
+        .and_then(|response| {
+            sase_core::fleet_attention_context::validate_fleet_attention_context_read_response(
+                &response,
+            )
+            .ok()
+        })
+        .filter(|response| {
+            cached_contexts_match_payload(
+                &raw_payload,
+                response,
+                origin_installation_id,
+            )
+        });
+    (raw_payload, contexts)
+}
+
+fn cached_contexts_match_payload(
+    payload: &JsonValue,
+    response: &sase_core::fleet_attention_context::FleetAttentionContextReadResponseWire,
+    origin_installation_id: &str,
+) -> bool {
+    let entries = payload
+        .get("page")
+        .and_then(|page| page.get("entries"))
+        .or_else(|| payload.get("entries"))
+        .and_then(JsonValue::as_array);
+    let Some(entries) = entries else {
+        return false;
+    };
+    let expected = entries
+        .iter()
+        .filter_map(|value| {
+            let entry: FleetAttentionEntryWire =
+                serde_json::from_value(value.clone()).ok()?;
+            (entry.kind == FleetAttentionKindWire::Gate).then_some((
+                entry.request_key.canonical(),
+                (entry.request_key.origin_installation_id, entry.revision),
+            ))
+        })
+        .collect::<BTreeMap<_, _>>();
+    response.items.iter().all(|item| {
+        item.request_key.origin_installation_id == origin_installation_id
+            && expected.get(&item.request_key.canonical()).is_some_and(
+                |(origin, revision)| {
+                    origin == origin_installation_id
+                        && *revision == item.raw_revision
+                },
+            )
+    })
+}
+
 #[derive(Clone)]
 pub(super) struct ValidatedHostConfig {
     pub(super) alias: Option<String>,
@@ -67,6 +216,7 @@ pub(super) struct RemoteHost {
 #[derive(Debug, Default)]
 pub(super) struct RemoteHostRuntime {
     verified: bool,
+    attention_context_supported: Option<bool>,
     quarantine: Option<FederationErrorWire>,
     backoff_until: Option<Instant>,
     consecutive_failures: u32,
@@ -110,6 +260,7 @@ impl RemoteHost {
             cached: false,
             age_seconds: None,
             payload: None,
+            attention_contexts: None,
             error: None,
         }
     }
@@ -149,7 +300,14 @@ impl RemoteHost {
             self.runtime.lock().await.quarantine = Some(error.clone());
             return Err(error);
         }
-        self.runtime.lock().await.verified = true;
+        let mut runtime = self.runtime.lock().await;
+        runtime.verified = true;
+        runtime.attention_context_supported = Some(
+            hello.capabilities.resource.iter().any(|capability| {
+                capability
+                    == sase_core::fleet_attention_context::FLEET_ATTENTION_CONTEXT_CAPABILITY_READ
+            }),
+        );
         Ok(())
     }
 
@@ -157,9 +315,9 @@ impl RemoteHost {
         &self,
         operation: &ReadOperation,
         deadline: RequestDeadline,
-    ) -> Result<JsonValue, FederationErrorWire> {
+    ) -> Result<RemoteReadPayload, FederationErrorWire> {
         self.ensure_hello(deadline).await?;
-        match operation {
+        let payload = match operation {
             ReadOperation::Summary => {
                 self.http_json(Method::GET, "/summary", None, deadline)
                     .await
@@ -227,7 +385,105 @@ impl RemoteHost {
                 )
                 .await
             }
+        }?;
+        let attention_contexts = match operation {
+            ReadOperation::Attention(_)
+            | ReadOperation::AttentionInventory(_) => {
+                self.read_attention_contexts(&payload, operation, deadline)
+                    .await
+            }
+            _ => None,
+        };
+        Ok(RemoteReadPayload {
+            payload,
+            attention_contexts,
+        })
+    }
+
+    async fn read_attention_contexts(
+        &self,
+        payload: &JsonValue,
+        operation: &ReadOperation,
+        deadline: RequestDeadline,
+    ) -> Option<
+        sase_core::fleet_attention_context::FleetAttentionContextReadResponseWire,
+    >{
+        use sase_core::fleet_attention_context::{
+            validate_fleet_attention_context_read_request,
+            validate_fleet_attention_context_read_response,
+            FleetAttentionContextReadItemWire,
+            FleetAttentionContextReadRequestWire,
+            FleetAttentionContextReadResponseWire,
+            FLEET_ATTENTION_CONTEXT_SCHEMA_VERSION,
+        };
+
+        if self.runtime.lock().await.attention_context_supported != Some(true) {
+            return None;
         }
+        let entries = attention_entries(payload, operation)?;
+        let items = entries
+            .into_iter()
+            .filter_map(|entry| {
+                let entry: FleetAttentionEntryWire =
+                    serde_json::from_value(entry.clone()).ok()?;
+                (entry.kind == FleetAttentionKindWire::Gate).then_some(
+                    FleetAttentionContextReadItemWire {
+                        request_key: entry.request_key,
+                        raw_revision: entry.revision,
+                    },
+                )
+            })
+            .take(sase_core::fleet_attention_context::FLEET_ATTENTION_CONTEXT_MAX_READ_ITEMS)
+            .collect::<Vec<_>>();
+        if items.is_empty() {
+            return Some(FleetAttentionContextReadResponseWire {
+                schema_version: FLEET_ATTENTION_CONTEXT_SCHEMA_VERSION,
+                observed_at_unix: unix_now_ms() as f64 / 1000.0,
+                items: Vec::new(),
+            });
+        }
+        let request = validate_fleet_attention_context_read_request(
+            &FleetAttentionContextReadRequestWire {
+                schema_version: FLEET_ATTENTION_CONTEXT_SCHEMA_VERSION,
+                items,
+            },
+        )
+        .ok()?;
+        let context_deadline = attention_context_deadline(deadline);
+        let value = match self
+            .http_json(
+                Method::POST,
+                "/attention/context",
+                Some(to_json(&request).ok()?),
+                context_deadline,
+            )
+            .await
+        {
+            Ok(value) => value,
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "not_found" | "method_not_allowed" | "unsupported"
+                ) =>
+            {
+                self.runtime.lock().await.attention_context_supported =
+                    Some(false);
+                return None;
+            }
+            Err(_) => return None,
+        };
+        let response: FleetAttentionContextReadResponseWire =
+            serde_json::from_value(value).ok()?;
+        let response =
+            validate_fleet_attention_context_read_response(&response).ok()?;
+        if !context_response_matches_entries(
+            &response,
+            &request,
+            &self.plan.pinned_installation_id,
+        ) {
+            return None;
+        }
+        Some(response)
     }
 
     pub(super) async fn launch_remote(
@@ -610,14 +866,14 @@ pub(super) async fn read_one_host(
     })
     .await;
     match result {
-        Ok(payload) => {
+        Ok(read) => {
             host.record_read_success().await;
             let entry = {
                 let mut cache = cache.lock().await;
                 let entry = cache.store(
                     &host.plan.pinned_installation_id,
                     &cache_key,
-                    payload.clone(),
+                    cache_read_payload(&read),
                 );
                 let _ = cache.persist(&limits.path);
                 entry
@@ -626,7 +882,8 @@ pub(super) async fn read_one_host(
                 "ok",
                 false,
                 entry_age(entry.as_ref()),
-                payload,
+                read.payload,
+                read.attention_contexts,
                 None,
             )
         }
@@ -655,6 +912,7 @@ impl RemoteHost {
             cached,
             age_seconds: None,
             payload,
+            attention_contexts: None,
             error: Some(error),
         }
     }
@@ -665,6 +923,9 @@ impl RemoteHost {
         cached: bool,
         age_seconds: Option<f64>,
         payload: JsonValue,
+        attention_contexts: Option<
+            sase_core::fleet_attention_context::FleetAttentionContextReadResponseWire,
+        >,
         error: Option<FederationErrorWire>,
     ) -> FederationHostResultWire {
         FederationHostResultWire {
@@ -677,6 +938,7 @@ impl RemoteHost {
             cached,
             age_seconds,
             payload: Some(payload),
+            attention_contexts,
             error,
         }
     }
@@ -693,20 +955,36 @@ pub(super) async fn cached_or_error(
         .await
         .get(&host.plan.pinned_installation_id, cache_key);
     match (cached, error) {
-        (Some(entry), Some(error)) => host.payload_result(
-            "stale",
-            true,
-            entry_age(Some(&entry)),
-            entry.payload,
-            Some(error),
-        ),
-        (Some(entry), None) => host.payload_result(
-            "ok",
-            true,
-            entry_age(Some(&entry)),
-            entry.payload,
-            None,
-        ),
+        (Some(entry), Some(error)) => {
+            let age = entry_age(Some(&entry));
+            let (payload, attention_contexts) = split_cached_read_payload(
+                entry.payload,
+                &host.plan.pinned_installation_id,
+            );
+            host.payload_result(
+                "stale",
+                true,
+                age,
+                payload,
+                attention_contexts,
+                Some(error),
+            )
+        }
+        (Some(entry), None) => {
+            let age = entry_age(Some(&entry));
+            let (payload, attention_contexts) = split_cached_read_payload(
+                entry.payload,
+                &host.plan.pinned_installation_id,
+            );
+            host.payload_result(
+                "ok",
+                true,
+                age,
+                payload,
+                attention_contexts,
+                None,
+            )
+        }
         (None, Some(error)) => host.error_result(error, false, None),
         (None, None) => host.error_result(
             federation_error(
@@ -744,6 +1022,8 @@ pub(super) fn fleet_http_error(
                 "unauthorized".to_string()
             } else if status == StatusCode::NOT_FOUND {
                 "not_found".to_string()
+            } else if status == StatusCode::METHOD_NOT_ALLOWED {
+                "method_not_allowed".to_string()
             } else if status == StatusCode::REQUEST_TIMEOUT {
                 "deadline".to_string()
             } else {

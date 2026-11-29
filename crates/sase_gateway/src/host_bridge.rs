@@ -6,6 +6,9 @@ use std::{
     sync::Arc,
 };
 
+use sase_core::fleet_attention_context::{
+    FleetAttentionContextFactsWire, FleetAttentionContextReadRequestWire,
+};
 pub use sase_core::host_bridge::{
     split_command_words, CommandHelperHostBridge, DynHelperHostBridge,
     HelperHostBridge, HostBridgeError, StaticHelperHostBridge,
@@ -19,7 +22,7 @@ use sase_core::notifications::{
     NotificationStateUpdateWire, NotificationStoreSnapshotWire,
     NotificationWire, QuestionActionRequestWire,
 };
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::wire::{
@@ -496,6 +499,13 @@ impl DynNotificationHostBridge {
     ) -> Result<ActionResultWire, HostBridgeError> {
         self.0.execute_question_action(request)
     }
+
+    pub fn read_attention_context_facts(
+        &self,
+        request: &FleetAttentionContextReadRequestWire,
+    ) -> Result<Vec<FleetAttentionContextFactsWire>, HostBridgeError> {
+        self.0.read_attention_context_facts(request)
+    }
 }
 
 impl fmt::Debug for DynNotificationHostBridge {
@@ -579,6 +589,13 @@ pub trait NotificationHostBridge: Send + Sync {
                 .to_string(),
         ))
     }
+
+    fn read_attention_context_facts(
+        &self,
+        _request: &FleetAttentionContextReadRequestWire,
+    ) -> Result<Vec<FleetAttentionContextFactsWire>, HostBridgeError> {
+        Ok(Vec::new())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -626,14 +643,15 @@ impl LocalJsonlNotificationBridge {
         bridge
     }
 
-    fn invoke_notification_bridge<Request>(
+    fn invoke_notification_bridge<Request, Response>(
         &self,
         operation: &str,
         request: &Request,
         prefix: &str,
-    ) -> Result<ActionResultWire, HostBridgeError>
+    ) -> Result<Response, HostBridgeError>
     where
         Request: Serialize,
+        Response: DeserializeOwned,
     {
         let (program, fixed_args) =
             self.gate_bridge_command.split_first().ok_or_else(|| {
@@ -784,6 +802,32 @@ impl NotificationHostBridge for LocalJsonlNotificationBridge {
             &request.prefix,
         )
     }
+
+    fn read_attention_context_facts(
+        &self,
+        request: &FleetAttentionContextReadRequestWire,
+    ) -> Result<Vec<FleetAttentionContextFactsWire>, HostBridgeError> {
+        let response: AttentionContextBridgeResponseWire = self
+            .invoke_notification_bridge(
+                "attention-context",
+                request,
+                "attention-context",
+            )?;
+        if response.schema_version != 1 {
+            return Err(HostBridgeError::BridgeUnavailable(
+                "notification_bridge:attention-context:unsupported_version"
+                    .to_string(),
+            ));
+        }
+        Ok(response.facts)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttentionContextBridgeResponseWire {
+    schema_version: u32,
+    facts: Vec<FleetAttentionContextFactsWire>,
 }
 
 #[derive(Debug)]

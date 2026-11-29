@@ -5,7 +5,12 @@ use serde_json::{json, Value as JsonValue};
 use super::{
     compare_fleet_attention_semantics, evaluate_local_identity_coverage,
     project_fleet_attention_context, validate_fleet_attention_context,
+    validate_fleet_attention_context_read_request,
+    validate_fleet_attention_context_read_response,
     FleetAttentionBeadActionWire, FleetAttentionContextFactsWire,
+    FleetAttentionContextReadItemWire, FleetAttentionContextReadOutcomeWire,
+    FleetAttentionContextReadRequestWire,
+    FleetAttentionContextReadResponseWire, FleetAttentionContextReadResultWire,
     FleetAttentionIdentityCoverageWire,
     FleetAttentionLocalCoverageDecisionWire,
     FleetAttentionLocalCoverageRequestWire, FleetAttentionSemanticChangeWire,
@@ -444,6 +449,63 @@ fn validate_round_trips_projected_context() {
     );
     let validated = validate_fleet_attention_context(&context).unwrap();
     assert_eq!(validated, context);
+}
+
+#[test]
+fn context_read_request_and_response_bind_context_to_observed_entry() {
+    let context = project(
+        "TaskTriage",
+        "sase-1abc — Fix the inbox echo",
+        fixture("task_triage_v3"),
+    );
+    let request = FleetAttentionContextReadRequestWire {
+        schema_version: FLEET_ATTENTION_CONTEXT_SCHEMA_VERSION,
+        items: vec![FleetAttentionContextReadItemWire {
+            request_key: context.request_key.clone(),
+            raw_revision: context.raw_revision,
+        }],
+    };
+    assert_eq!(
+        validate_fleet_attention_context_read_request(&request).unwrap(),
+        request
+    );
+    let response = FleetAttentionContextReadResponseWire {
+        schema_version: FLEET_ATTENTION_CONTEXT_SCHEMA_VERSION,
+        observed_at_unix: 1_800_000_000.0,
+        items: vec![FleetAttentionContextReadResultWire {
+            request_key: context.request_key.clone(),
+            raw_revision: context.raw_revision,
+            outcome: FleetAttentionContextReadOutcomeWire::Available,
+            context: Some(context.clone()),
+        }],
+    };
+    assert_eq!(
+        validate_fleet_attention_context_read_response(&response).unwrap(),
+        response
+    );
+
+    let mut raced = response;
+    raced.items[0].raw_revision += 1;
+    assert!(validate_fleet_attention_context_read_response(&raced).is_err());
+}
+
+#[test]
+fn context_read_request_rejects_duplicates_and_oversized_batches() {
+    let item = FleetAttentionContextReadItemWire {
+        request_key: request_key("notif-1"),
+        raw_revision: 7,
+    };
+    let duplicate = FleetAttentionContextReadRequestWire {
+        schema_version: FLEET_ATTENTION_CONTEXT_SCHEMA_VERSION,
+        items: vec![item.clone(), item.clone()],
+    };
+    assert!(validate_fleet_attention_context_read_request(&duplicate).is_err());
+
+    let oversized = FleetAttentionContextReadRequestWire {
+        schema_version: FLEET_ATTENTION_CONTEXT_SCHEMA_VERSION,
+        items: vec![item; super::FLEET_ATTENTION_CONTEXT_MAX_READ_ITEMS + 1],
+    };
+    assert!(validate_fleet_attention_context_read_request(&oversized).is_err());
 }
 
 #[test]

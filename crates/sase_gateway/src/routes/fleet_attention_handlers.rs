@@ -35,6 +35,254 @@ use super::state::*;
 
 use super::support::*;
 
+pub(crate) async fn fleet_attention_context(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    payload: Result<
+        Json<sase_core::fleet_attention_context::FleetAttentionContextReadRequestWire>,
+        JsonRejection,
+    >,
+) -> Result<
+    Json<sase_core::fleet_attention_context::FleetAttentionContextReadResponseWire>,
+    ApiError,
+>{
+    use sase_core::fleet_attention_context::{
+        project_fleet_attention_context,
+        validate_fleet_attention_context_read_request,
+        validate_fleet_attention_context_read_response,
+        FleetAttentionContextReadOutcomeWire as Outcome,
+        FleetAttentionContextReadRequestWire,
+        FleetAttentionContextReadResponseWire,
+        FleetAttentionContextReadResultWire,
+    };
+    use std::collections::BTreeMap;
+
+    fleet_protocol_version_from_headers(&headers)?;
+    fleet_authenticate(
+        &state,
+        &headers,
+        "/api/fleet/v1/attention/context",
+        FLEET_SCOPE_ATTENTION_READ,
+    )
+    .await?;
+    let Json(payload) = payload.map_err(ApiError::from_fleet_json_rejection)?;
+    let request = validate_fleet_attention_context_read_request(&payload)
+        .map_err(|error| {
+            ApiError::invalid_request("attention_context", error.to_string())
+        })?;
+    let installation = state
+        .fleet_store
+        .ensure_installation_identity()
+        .map_err(ApiError::from_fleet_store)?;
+    let notifications = state
+        .notification_bridge
+        .list_notifications(true)
+        .map_err(ApiError::from_host_bridge)?;
+    let rows =
+        attention_notification_rows(&state, notifications.notifications.iter());
+    let observed_at_unix = current_unix_time();
+    let snapshot = sase_core::project_fleet_attention(
+        &installation.installation_id,
+        &rows,
+        &[],
+        observed_at_unix,
+    )
+    .map_err(|error| {
+        ApiError::invalid_request("attention_context", error.to_string())
+    })?;
+    let current_by_key = snapshot
+        .entries
+        .iter()
+        .map(|entry| (entry.request_key.canonical(), entry))
+        .collect::<BTreeMap<_, _>>();
+    let notifications_by_id = notifications
+        .notifications
+        .iter()
+        .map(|notification| (notification.id.as_str(), notification))
+        .collect::<BTreeMap<_, _>>();
+
+    let mut outcomes = BTreeMap::new();
+    let mut context_items = Vec::new();
+    for item in &request.items {
+        let key = item.request_key.canonical();
+        let outcome = if item.request_key.origin_installation_id
+            != installation.installation_id
+        {
+            Some(Outcome::Missing)
+        } else {
+            match current_by_key.get(&key) {
+                None => Some(Outcome::Missing),
+                Some(entry)
+                    if entry.state
+                        != sase_core::FleetAttentionStateWire::Pending =>
+                {
+                    Some(Outcome::Settled)
+                }
+                Some(entry) if entry.revision != item.raw_revision => {
+                    Some(Outcome::Raced)
+                }
+                Some(entry)
+                    if entry.kind
+                        != sase_core::FleetAttentionKindWire::Gate =>
+                {
+                    Some(Outcome::Unsupported)
+                }
+                Some(_) => {
+                    let action = notifications_by_id
+                        .get(item.request_key.request_id.as_str())
+                        .and_then(|notification| {
+                            notification.action.as_deref()
+                        });
+                    if action.and_then(
+                        sase_core::fleet_attention_context::FleetAttentionBeadActionWire::parse,
+                    ).is_none() {
+                        Some(Outcome::Unsupported)
+                    } else {
+                        context_items.push(item.clone());
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(outcome) = outcome {
+            outcomes.insert(
+                key,
+                FleetAttentionContextReadResultWire {
+                    request_key: item.request_key.clone(),
+                    raw_revision: item.raw_revision,
+                    outcome,
+                    context: None,
+                },
+            );
+        }
+    }
+
+    let context_request = FleetAttentionContextReadRequestWire {
+        schema_version: request.schema_version,
+        items: context_items.clone(),
+    };
+    let facts = if context_items.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .notification_bridge
+            .read_attention_context_facts(&context_request)
+            .unwrap_or_default()
+    };
+    let facts_by_key = facts
+        .into_iter()
+        .map(|facts| (facts.request_key.canonical(), facts))
+        .collect::<BTreeMap<_, _>>();
+
+    // The gate can be answered or edited while its bundle is being read.
+    // Re-read notifications after the trusted bridge operation and bind every
+    // returned context to the exact entry revision that was requested.
+    let latest_notifications = state
+        .notification_bridge
+        .list_notifications(true)
+        .map_err(ApiError::from_host_bridge)?;
+    let latest_rows = attention_notification_rows(
+        &state,
+        latest_notifications.notifications.iter(),
+    );
+    let latest_snapshot = sase_core::project_fleet_attention(
+        &installation.installation_id,
+        &latest_rows,
+        &[],
+        current_unix_time(),
+    )
+    .map_err(|error| {
+        ApiError::invalid_request("attention_context", error.to_string())
+    })?;
+    let latest_by_key = latest_snapshot
+        .entries
+        .iter()
+        .map(|entry| (entry.request_key.canonical(), entry))
+        .collect::<BTreeMap<_, _>>();
+    for item in &context_items {
+        let key = item.request_key.canonical();
+        let latest_outcome = match latest_by_key.get(&key) {
+            None => Outcome::Missing,
+            Some(entry)
+                if entry.state
+                    != sase_core::FleetAttentionStateWire::Pending =>
+            {
+                Outcome::Settled
+            }
+            Some(entry) if entry.revision != item.raw_revision => {
+                Outcome::Raced
+            }
+            Some(entry)
+                if entry.kind != sase_core::FleetAttentionKindWire::Gate =>
+            {
+                Outcome::Unsupported
+            }
+            Some(_) => {
+                let Some(facts) = facts_by_key.get(&key) else {
+                    outcomes.insert(
+                        key.clone(),
+                        FleetAttentionContextReadResultWire {
+                            request_key: item.request_key.clone(),
+                            raw_revision: item.raw_revision,
+                            outcome: Outcome::Unsupported,
+                            context: None,
+                        },
+                    );
+                    continue;
+                };
+                if facts.request_key != item.request_key
+                    || facts.raw_revision != item.raw_revision
+                {
+                    Outcome::Raced
+                } else {
+                    match project_fleet_attention_context(facts) {
+                        Ok(context)
+                            if context.request_key == item.request_key
+                                && context.raw_revision
+                                    == item.raw_revision =>
+                        {
+                            outcomes.insert(
+                                key,
+                                FleetAttentionContextReadResultWire {
+                                    request_key: item.request_key.clone(),
+                                    raw_revision: item.raw_revision,
+                                    outcome: Outcome::Available,
+                                    context: Some(context),
+                                },
+                            );
+                            continue;
+                        }
+                        _ => Outcome::Unsupported,
+                    }
+                }
+            }
+        };
+        outcomes.insert(
+            key,
+            FleetAttentionContextReadResultWire {
+                request_key: item.request_key.clone(),
+                raw_revision: item.raw_revision,
+                outcome: latest_outcome,
+                context: None,
+            },
+        );
+    }
+    let response = FleetAttentionContextReadResponseWire {
+        schema_version: request.schema_version,
+        observed_at_unix: current_unix_time(),
+        items: request
+            .items
+            .iter()
+            .filter_map(|item| outcomes.remove(&item.request_key.canonical()))
+            .collect(),
+    };
+    let response = validate_fleet_attention_context_read_response(&response)
+        .map_err(|error| {
+            ApiError::invalid_request("attention_context", error.to_string())
+        })?;
+    Ok(Json(response))
+}
+
 pub(crate) async fn fleet_attention_read(
     State(state): State<GatewayState>,
     headers: HeaderMap,

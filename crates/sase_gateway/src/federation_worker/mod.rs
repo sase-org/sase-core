@@ -16,7 +16,8 @@ use std::{
 
 use fs2::FileExt;
 use sase_core::fleet_attention::{
-    FleetAttentionInventoryRequestWire, FleetAttentionRequestWire,
+    FleetAttentionEntryWire, FleetAttentionInventoryRequestWire,
+    FleetAttentionKindWire, FleetAttentionRequestWire,
 };
 use sase_core::fleet_contract::{
     validate_connection_plan, ConnectionPlanWire, FleetCatalogQueryWire,
@@ -371,6 +372,10 @@ pub struct FederationHostResultWire {
     pub cached: bool,
     pub age_seconds: Option<f64>,
     pub payload: Option<JsonValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attention_contexts: Option<
+        sase_core::fleet_attention_context::FleetAttentionContextReadResponseWire,
+    >,
     pub error: Option<FederationErrorWire>,
 }
 
@@ -403,6 +408,7 @@ fn federation_capabilities() -> Vec<String> {
         "fleet.mutate".to_string(),
         "fleet.attention".to_string(),
         "fleet.attention_inventory".to_string(),
+        "fleet.attention_context".to_string(),
         "fleet.resolve_attention".to_string(),
         "cache.read".to_string(),
         "cache.persist".to_string(),

@@ -57,6 +57,7 @@ impl FederationWorkerState {
                                 cached: false,
                                 age_seconds: None,
                                 payload: None,
+                                attention_contexts: None,
                                 error: Some(federation_error(
                                     "invalid_request",
                                     "duplicate pinned installation ID",
@@ -98,6 +99,7 @@ impl FederationWorkerState {
                                         cached: false,
                                         age_seconds: None,
                                         payload: None,
+                                        attention_contexts: None,
                                         error: Some(error),
                                     },
                                 }
@@ -115,6 +117,7 @@ impl FederationWorkerState {
                     cached: false,
                     age_seconds: None,
                     payload: None,
+                    attention_contexts: None,
                     error: Some(error),
                 },
             };
@@ -177,6 +180,7 @@ impl FederationWorkerState {
                     cached: false,
                     age_seconds: None,
                     payload: None,
+                    attention_contexts: None,
                     error: Some(federation_error(
                         "internal",
                         "host worker task failed",
@@ -219,6 +223,7 @@ impl FederationWorkerState {
                         cached: false,
                         age_seconds: None,
                         payload: None,
+                        attention_contexts: None,
                         error: Some(federation_error(
                             "unsupported_version",
                             "unsupported per-host catalog query schema version",
@@ -240,6 +245,7 @@ impl FederationWorkerState {
                         cached: false,
                         age_seconds: None,
                         payload: None,
+                        attention_contexts: None,
                         error: Some(federation_error(
                             "not_found",
                             "no configured dispatch host matches the per-host catalog query",
@@ -278,6 +284,7 @@ impl FederationWorkerState {
                     cached: false,
                     age_seconds: None,
                     payload: None,
+                    attention_contexts: None,
                     error: Some(federation_error(
                         "internal",
                         "host worker task failed",
@@ -335,7 +342,9 @@ impl FederationWorkerState {
         to_json(FederationReadResponseWire {
             schema_version: FEDERATION_IPC_SCHEMA_VERSION,
             operation: "launch".to_string(),
-            hosts: vec![host.payload_result("ok", false, None, payload, None)],
+            hosts: vec![
+                host.payload_result("ok", false, None, payload, None, None)
+            ],
         })
     }
 
@@ -376,7 +385,9 @@ impl FederationWorkerState {
         to_json(FederationReadResponseWire {
             schema_version: FEDERATION_IPC_SCHEMA_VERSION,
             operation: "mutate".to_string(),
-            hosts: vec![host.payload_result("ok", false, None, payload, None)],
+            hosts: vec![
+                host.payload_result("ok", false, None, payload, None, None)
+            ],
         })
     }
 
@@ -417,7 +428,9 @@ impl FederationWorkerState {
         to_json(FederationReadResponseWire {
             schema_version: FEDERATION_IPC_SCHEMA_VERSION,
             operation: "resolve_attention".to_string(),
-            hosts: vec![host.payload_result("ok", false, None, payload, None)],
+            hosts: vec![
+                host.payload_result("ok", false, None, payload, None, None)
+            ],
         })
     }
 

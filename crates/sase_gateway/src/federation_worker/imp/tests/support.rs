@@ -97,7 +97,7 @@ pub(super) fn host_result<'a>(
     response: &'a serde_json::Value,
     alias: &str,
 ) -> &'a serde_json::Value {
-    response["result"]["hosts"]
+    response.get("result").unwrap_or(response)["hosts"]
         .as_array()
         .unwrap_or_else(|| panic!("response had no hosts array: {response}"))
         .iter()
@@ -154,6 +154,11 @@ pub(super) async fn start_https_fixture(
                     .lock()
                     .unwrap()
                     .push(json!({"path": path, "body": body}));
+                if path == "/api/fleet/v1/attention/context"
+                    && installation.ends_with(&"f".repeat(64))
+                {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                }
                 let payload =
                     https_fixture_payload(&installation, &path, body.as_ref());
                 write_http_json(&mut stream, payload).await;
@@ -341,7 +346,17 @@ pub(super) fn https_fixture_payload(
     body: Option<&serde_json::Value>,
 ) -> serde_json::Value {
     match path {
-        "/api/fleet/v1/hello" => hello_payload(installation_id),
+        "/api/fleet/v1/hello" => {
+            let mut hello = hello_payload(installation_id);
+            if context_capability_advertised(installation_id) {
+                hello["capabilities"]["resource"] = json!([
+                    "catalog.read",
+                    "summary.read",
+                    "attention.context.read",
+                ]);
+            }
+            hello
+        }
         "/api/fleet/v1/summary" => json!({
             "schema_version": 1,
             "cursor": cursor_payload(),
@@ -384,8 +399,116 @@ pub(super) fn https_fixture_payload(
                 },
             })
         }
+        "/api/fleet/v1/attention" => json!({
+            "schema_version": 1,
+            "entries": [attention_entry(installation_id)],
+            "observed_at_unix": 1_800_000_000.0,
+        }),
+        "/api/fleet/v1/attention/inventory" => json!({
+            "schema_version": 1,
+            "page": {
+                "schema_version": 1,
+                "entries": [attention_entry(installation_id)],
+                "limit": 50,
+                "total_matching_entries": 1,
+                "next_cursor": null,
+                "has_more": false,
+            },
+            "observed_at_unix": 1_800_000_000.0,
+            "freshness": freshness_payload(),
+        }),
+        "/api/fleet/v1/attention/context"
+            if !context_endpoint_responds(installation_id) =>
+        {
+            json!({"error": "not found"})
+        }
+        "/api/fleet/v1/attention/context" => {
+            if installation_id.ends_with(&"a".repeat(64)) {
+                return json!({
+                    "schema_version": 1,
+                    "observed_at_unix": 1_800_000_000.0,
+                    "items": [{"malformed": true}],
+                });
+            }
+            let items = body
+                .and_then(|value| value.get("items").cloned())
+                .and_then(|value| value.as_array().cloned())
+                .unwrap_or_default();
+            json!({
+                "schema_version": 1,
+                "observed_at_unix": 1_800_000_000.0,
+                "items": items.into_iter().map(|item| {
+                    let mut request_key = item["request_key"].clone();
+                    if installation_id.ends_with(&"b".repeat(64)) {
+                        request_key["origin_installation_id"] = json!(format!(
+                            "{}{}",
+                            sase_core::FLEET_INSTALLATION_ID_PREFIX,
+                            "d".repeat(64),
+                        ));
+                    }
+                    let raw_revision = item["raw_revision"].clone();
+                    json!({
+                        "request_key": request_key.clone(),
+                        "raw_revision": raw_revision.clone(),
+                        "outcome": "available",
+                        "context": {
+                            "schema_version": 1,
+                            "request_key": request_key,
+                            "raw_revision": raw_revision,
+                            "source_action": "task_triage",
+                            "identity_coverage": "complete",
+                            "targets": [{
+                                "schema_version": 1,
+                                "project_id": "sase",
+                                "bead_id": "sase-1abc",
+                            }],
+                            "omitted_target_count": 0,
+                            "semantic_revision": {
+                                "schema_version": 1,
+                                "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            },
+                        },
+                    })
+                }).collect::<Vec<_>>(),
+            })
+        }
         _ => json!({"error": "not found"}),
     }
+}
+
+fn context_capability_advertised(installation_id: &str) -> bool {
+    ["a", "b", "c", "e", "f"]
+        .iter()
+        .any(|suffix| installation_id.ends_with(&suffix.repeat(64)))
+}
+
+fn context_endpoint_responds(installation_id: &str) -> bool {
+    !installation_id.ends_with(&"e".repeat(64))
+}
+
+fn attention_entry(installation_id: &str) -> serde_json::Value {
+    json!({
+        "schema_version": 1,
+        "kind": "gate",
+        "state": "pending",
+        "request_key": {
+            "schema_version": 1,
+            "origin_installation_id": installation_id,
+            "request_id": "task-00000001",
+            "pending_action_prefix": "task-000",
+        },
+        "revision": 42,
+        "logical_key": null,
+        "logical_locator": null,
+        "title": "Review task",
+        "summary": "Review task details",
+        "options": [],
+        "feedback_required": false,
+        "question_form": null,
+        "preview": null,
+        "settled_by_host_label": null,
+        "settled_response": null,
+    })
 }
 
 pub(super) fn empty_presentation_snapshot_id() -> String {

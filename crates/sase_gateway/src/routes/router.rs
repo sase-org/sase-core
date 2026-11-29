@@ -95,6 +95,7 @@ fn fleet_v1_routes() -> Router<GatewayState> {
         .route("/mutate", post(fleet_mutate))
         .route("/attention", post(fleet_attention_read))
         .route("/attention/inventory", post(fleet_attention_inventory))
+        .route("/attention/context", post(fleet_attention_context))
         .route("/attention/resolve", post(fleet_attention_resolve))
         .route("/credential/rotate", post(fleet_token_rotate))
         .route("/credential/revoke", post(fleet_credential_revoke))

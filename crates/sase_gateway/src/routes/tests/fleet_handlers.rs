@@ -130,6 +130,22 @@ async fn fleet_enrollment_and_hello_return_identity_and_capabilities() {
     assert_eq!(parsed.schema_version, GATEWAY_WIRE_SCHEMA_VERSION);
 }
 
+#[test]
+fn attention_context_capability_requires_attention_read_scope() {
+    let without_scope = crate::fleet_auth::fleet_capabilities(&[]);
+    assert!(without_scope.resource.is_empty());
+    let with_scope = crate::fleet_auth::fleet_capabilities(&[
+        crate::fleet_auth::FLEET_SCOPE_ATTENTION_READ.to_string(),
+    ]);
+    assert_eq!(
+        with_scope.resource,
+        vec![
+            sase_core::fleet_attention_context::FLEET_ATTENTION_CONTEXT_CAPABILITY_READ
+                .to_string()
+        ]
+    );
+}
+
 #[tokio::test]
 async fn fleet_enrollment_rejects_replayed_and_expired_bootstrap_secrets() {
     let tmp = temp_home();
