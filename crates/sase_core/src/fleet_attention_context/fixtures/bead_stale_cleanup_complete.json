@@ -1,0 +1,38 @@
+{
+  "schema_version": 3,
+  "request_id": "stale-cleanup-complete",
+  "kind": "bead_stale_cleanup",
+  "payload": {
+    "beads": [
+      {
+        "project": "sase",
+        "bead_id": "sase-1aaa",
+        "title": "Old sase task",
+        "created_at": "2026-01-01T00:00:00Z",
+        "plus_one_count": 4,
+        "size": "small"
+      },
+      {
+        "project": "bob-cli",
+        "bead_id": "bob-cli-1bbb",
+        "title": "Old bob task",
+        "created_at": "2026-02-01T00:00:00Z",
+        "plus_one_count": 2,
+        "size": "medium"
+      }
+    ],
+    "omitted_count": 0,
+    "min_plus_ones": 1,
+    "stale_after_days": 30,
+    "stale_cleanup_min_beads": 2,
+    "stale_as_of": "2026-11-29T12:00:00Z"
+  },
+  "options": [
+    {
+      "id": "close",
+      "label": "Close",
+      "feedback": "disabled"
+    }
+  ],
+  "primary_branch": ["close"]
+}

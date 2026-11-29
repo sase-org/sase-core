@@ -1,0 +1,22 @@
+{
+  "schema_version": 7,
+  "kind": "gate",
+  "state": "pending",
+  "request_key": {
+    "schema_version": 7,
+    "origin_installation_id": "sase_inst_v1_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "request_id": "task-triage-notif-1",
+    "pending_action_prefix": "task-tri"
+  },
+  "revision": 7299609453748382960,
+  "logical_key": null,
+  "logical_locator": null,
+  "title": "Task triage",
+  "summary": "sase-1abc [+2] — Fix the inbox echo",
+  "options": [],
+  "feedback_required": false,
+  "question_form": null,
+  "preview": null,
+  "settled_by_host_label": null,
+  "settled_response": null
+}

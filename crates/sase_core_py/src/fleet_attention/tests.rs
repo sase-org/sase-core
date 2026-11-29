@@ -89,3 +89,121 @@ fn fleet_attention_inventory_bindings_validate_envelopes() {
         );
     });
 }
+
+#[test]
+fn fleet_attention_context_bindings_round_trip() {
+    use serde_json::json;
+
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let origin = format!(
+            "{}{}",
+            sase_core::FLEET_INSTALLATION_ID_PREFIX,
+            "a".repeat(64)
+        );
+        let facts = json!({
+            "schema_version": 1,
+            "request_key": {
+                "schema_version": sase_core::FLEET_CONTRACT_SCHEMA_VERSION,
+                "origin_installation_id": origin,
+                "request_id": "notif-1",
+                "pending_action_prefix": "notif-1"
+            },
+            "raw_revision": 42,
+            "source_action": "TaskTriage",
+            "title": "sase-1abc — Fix the inbox echo",
+            "authored_description": "Do the work.",
+            "authored_notes": "See the preview.",
+            "envelope": {
+                "schema_version": 3,
+                "kind": "task_triage",
+                "payload": {
+                    "bead_id": "sase-1abc",
+                    "project": "sase",
+                    "title": "Fix the inbox echo",
+                    "size": "medium",
+                    "refs": [],
+                    "plus_one_count": 1,
+                    "plus_one_evidence": [{"note": "ignored"}],
+                    "close_history": [],
+                    "task_type": "bug",
+                    "task_type_fields": {}
+                },
+                "options": [
+                    {"id": "launch", "label": "Launch", "feedback": "optional"}
+                ]
+            }
+        });
+        let facts = json_value_to_py(py, &facts).unwrap().into_bound(py);
+        let facts = facts.downcast::<PyDict>().unwrap();
+        let projected = py_fleet_project_attention_context(py, facts).unwrap();
+        let projected_value = py_to_json_value(projected.bind(py)).unwrap();
+        assert_eq!(projected_value["source_action"], json!("task_triage"));
+        assert_eq!(projected_value["identity_coverage"], json!("complete"));
+        assert_eq!(
+            projected_value["targets"][0]["bead_id"],
+            json!("sase-1abc")
+        );
+
+        let projected_dict = projected.bind(py).downcast::<PyDict>().unwrap();
+        let validated =
+            py_fleet_validate_attention_context(py, projected_dict).unwrap();
+        assert_eq!(
+            py_to_json_value(validated.bind(py)).unwrap(),
+            projected_value
+        );
+
+        let compare = json!({
+            "schema_version": 1,
+            "left": projected_value["semantic_revision"],
+            "right": projected_value["semantic_revision"]
+        });
+        let compare = json_value_to_py(py, &compare).unwrap().into_bound(py);
+        let compare = compare.downcast::<PyDict>().unwrap();
+        let compared =
+            py_fleet_compare_attention_semantics(py, compare).unwrap();
+        assert_eq!(
+            py_to_json_value(compared.bind(py)).unwrap(),
+            json!("unchanged")
+        );
+
+        let coverage = json!({
+            "schema_version": 1,
+            "context": projected_value,
+            "local_project_ids": ["sase"],
+            "inventory_complete": true
+        });
+        let coverage = json_value_to_py(py, &coverage).unwrap().into_bound(py);
+        let coverage = coverage.downcast::<PyDict>().unwrap();
+        let decided =
+            py_fleet_evaluate_attention_identity_coverage(py, coverage)
+                .unwrap();
+        assert_eq!(
+            py_to_json_value(decided.bind(py)).unwrap(),
+            json!("covered")
+        );
+
+        let unsupported = json!({
+            "schema_version": 1,
+            "request_key": {
+                "schema_version": sase_core::FLEET_CONTRACT_SCHEMA_VERSION,
+                "origin_installation_id": origin,
+                "request_id": "notif-2",
+                "pending_action_prefix": "notif-2"
+            },
+            "raw_revision": 1,
+            "source_action": "UserQuestion",
+            "title": "Need a decision",
+            "authored_description": "",
+            "authored_notes": "",
+            "envelope": {"schema_version": 3, "kind": "task_triage", "payload": {}}
+        });
+        let unsupported =
+            json_value_to_py(py, &unsupported).unwrap().into_bound(py);
+        let unsupported = unsupported.downcast::<PyDict>().unwrap();
+        let error =
+            py_fleet_project_attention_context(py, unsupported).unwrap_err();
+        let message = error.into_value(py).bind(py).str().unwrap().to_string();
+        assert!(message.starts_with("unsupported_attention_context:"));
+    });
+}

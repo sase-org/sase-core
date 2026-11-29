@@ -8,6 +8,13 @@ use crate::fleet::{
 };
 
 use pyo3::wrap_pyfunction;
+use sase_core::fleet_attention_context::{
+    compare_fleet_attention_semantics, evaluate_local_identity_coverage,
+    project_fleet_attention_context, validate_fleet_attention_context,
+    FleetAttentionContextError, FleetAttentionContextFactsWire,
+    FleetAttentionContextWire, FleetAttentionLocalCoverageRequestWire,
+    FleetAttentionSemanticCompareRequestWire,
+};
 
 #[pyfunction]
 #[pyo3(name = "fleet_project_attention")]
@@ -208,6 +215,74 @@ fn py_fleet_decide_attention_notices<'py>(
     fleet_wire_to_py(py, &result)
 }
 
+fn fleet_attention_context_error_to_pyerr(
+    err: FleetAttentionContextError,
+) -> PyErr {
+    PyValueError::new_err(err.to_string())
+}
+
+#[pyfunction]
+#[pyo3(name = "fleet_project_attention_context")]
+fn py_fleet_project_attention_context<'py>(
+    py: Python<'py>,
+    facts: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let facts: FleetAttentionContextFactsWire =
+        fleet_wire_from_pydict(facts, "fleet attention context facts")?;
+    let result = py
+        .allow_threads(|| project_fleet_attention_context(&facts))
+        .map_err(fleet_attention_context_error_to_pyerr)?;
+    fleet_wire_to_py(py, &result)
+}
+
+#[pyfunction]
+#[pyo3(name = "fleet_validate_attention_context")]
+fn py_fleet_validate_attention_context<'py>(
+    py: Python<'py>,
+    context: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let context: FleetAttentionContextWire =
+        fleet_wire_from_pydict(context, "fleet attention context")?;
+    let result = py
+        .allow_threads(|| validate_fleet_attention_context(&context))
+        .map_err(fleet_attention_context_error_to_pyerr)?;
+    fleet_wire_to_py(py, &result)
+}
+
+#[pyfunction]
+#[pyo3(name = "fleet_compare_attention_semantics")]
+fn py_fleet_compare_attention_semantics<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request: FleetAttentionSemanticCompareRequestWire =
+        fleet_wire_from_pydict(
+            request,
+            "fleet attention semantic compare request",
+        )?;
+    let result = py
+        .allow_threads(|| compare_fleet_attention_semantics(&request))
+        .map_err(fleet_attention_context_error_to_pyerr)?;
+    fleet_wire_to_py(py, &result)
+}
+
+#[pyfunction]
+#[pyo3(name = "fleet_evaluate_attention_identity_coverage")]
+fn py_fleet_evaluate_attention_identity_coverage<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request: FleetAttentionLocalCoverageRequestWire =
+        fleet_wire_from_pydict(
+            request,
+            "fleet attention local coverage request",
+        )?;
+    let result = py
+        .allow_threads(|| evaluate_local_identity_coverage(&request))
+        .map_err(fleet_attention_context_error_to_pyerr)?;
+    fleet_wire_to_py(py, &result)
+}
+
 pub(crate) fn register_fleet_attention(
     m: &Bound<'_, PyModule>,
 ) -> PyResult<()> {
@@ -231,6 +306,13 @@ pub(crate) fn register_fleet_attention(
         m
     )?)?;
     m.add_function(wrap_pyfunction!(py_fleet_decide_attention_notices, m)?)?;
+    m.add_function(wrap_pyfunction!(py_fleet_project_attention_context, m)?)?;
+    m.add_function(wrap_pyfunction!(py_fleet_validate_attention_context, m)?)?;
+    m.add_function(wrap_pyfunction!(py_fleet_compare_attention_semantics, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        py_fleet_evaluate_attention_identity_coverage,
+        m
+    )?)?;
     Ok(())
 }
 

@@ -1,0 +1,60 @@
+{
+  "schema_version": 3,
+  "request_id": "flag-triage-1",
+  "kind": "flag_triage",
+  "payload": {
+    "bead_id": "sase-1flg",
+    "project": "sase",
+    "title": "Remove sunset flag",
+    "created_at": "2026-10-01T00:00:00Z",
+    "size": "small",
+    "refs": [],
+    "flag": {
+      "key": "legacy_parser",
+      "kind": "sunset",
+      "remove_by_date": "2026-12-01",
+      "remove_by_release": "0.50.0"
+    },
+    "due_state": "due",
+    "due_as_of": "2026-11-29T12:00:00Z",
+    "release": "0.45.1",
+    "definition": {
+      "kind": "sunset",
+      "description": "Old parser path"
+    },
+    "task_type": "flag",
+    "task_type_fields": {
+      "flag_key": "legacy_parser"
+    },
+    "call_sites": [
+      {
+        "path": "src/sase/parser.py",
+        "line": 12,
+        "text": "if flag_enabled(\"legacy_parser\"):"
+      }
+    ]
+  },
+  "options": [
+    {
+      "id": "remove",
+      "label": "Remove",
+      "feedback": "optional"
+    },
+    {
+      "id": "extend",
+      "label": "Extend",
+      "feedback": "required"
+    },
+    {
+      "id": "keep",
+      "label": "Keep",
+      "feedback": "required"
+    },
+    {
+      "id": "close",
+      "label": "Close",
+      "feedback": "required"
+    }
+  ],
+  "primary_branch": ["remove"]
+}

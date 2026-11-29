@@ -74,6 +74,7 @@ pub mod file_history;
 pub mod finalizer;
 pub mod fleet_agent_session;
 pub mod fleet_attention;
+pub mod fleet_attention_context;
 pub mod fleet_catalog;
 pub mod fleet_contract;
 pub mod fleet_follow_promotion;

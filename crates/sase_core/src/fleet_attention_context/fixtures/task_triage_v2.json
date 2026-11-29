@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "request_id": "task-triage-legacy",
+  "kind": "task_triage",
+  "payload": {
+    "bead_id": "sase-1abc",
+    "project": "sase",
+    "title": "Fix the inbox echo",
+    "created_at": "2026-11-01T12:00:00Z",
+    "size": "medium",
+    "refs": ["plan:202611/example.md"],
+    "plus_one_count": 0,
+    "plus_one_evidence": [],
+    "close_history": [],
+    "task_type": "bug",
+    "task_type_fields": {
+      "component": "inbox"
+    }
+  },
+  "options": [
+    {
+      "id": "launch",
+      "label": "Launch",
+      "feedback": "optional"
+    },
+    {
+      "id": "close",
+      "label": "Close",
+      "feedback": "required"
+    },
+    {
+      "id": "snooze",
+      "label": "Snooze",
+      "feedback": "optional",
+      "inputs": [
+        {
+          "id": "duration",
+          "label": "Wake time",
+          "type": "line",
+          "required": true
+        }
+      ]
+    }
+  ]
+}
