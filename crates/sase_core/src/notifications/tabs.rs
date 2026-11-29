@@ -4,6 +4,7 @@
 //! declared here so the notification panel, the top-bar indicator, and the
 //! mobile snapshot cannot disagree about which bucket a row lives in.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use super::wire::{
@@ -186,7 +187,25 @@ fn donation_wins(
 ) -> bool {
     match current {
         None => true,
-        Some(current) => cursor > current,
+        Some(current) => match compare_activity(cursor, current) {
+            Ordering::Greater => true,
+            Ordering::Equal | Ordering::Less => false,
+        },
+    }
+}
+
+fn compare_activity(
+    left: &(String, String),
+    right: &(String, String),
+) -> Ordering {
+    match (
+        super::store::parse_aware_utc(&left.0, "notification activity"),
+        super::store::parse_aware_utc(&right.0, "notification activity"),
+    ) {
+        (Ok(left_at), Ok(right_at)) => {
+            left_at.cmp(&right_at).then_with(|| left.1.cmp(&right.1))
+        }
+        _ => left.cmp(right),
     }
 }
 
@@ -248,7 +267,13 @@ fn kind_rank(kind: &'static str) -> u8 {
 fn is_smaller(candidate: &str, current: Option<&str>) -> bool {
     match current {
         None => true,
-        Some(current) => candidate < current,
+        Some(current) => match (
+            super::store::parse_aware_utc(candidate, "notification activity"),
+            super::store::parse_aware_utc(current, "notification activity"),
+        ) {
+            (Ok(candidate_at), Ok(current_at)) => candidate_at < current_at,
+            _ => candidate < current,
+        },
     }
 }
 
@@ -639,6 +664,55 @@ mod tests {
             snoozed.next_wake_at.as_deref(),
             Some("2026-03-18T10:00:00-04:00"),
         );
+    }
+
+    #[test]
+    fn oldest_activity_compares_mixed_offsets_as_instants() {
+        let mut later = notification("later");
+        later.tags = vec!["alpha".to_string()];
+        later.timestamp = "2026-03-17T22:00:00+00:00".to_string();
+        let mut earlier = notification("earlier");
+        earlier.tags = vec!["alpha".to_string()];
+        earlier.timestamp = "2026-03-17T20:00:00-05:00".to_string();
+
+        let tabs = classify_notification_tabs(&[later, earlier]).tabs;
+
+        assert_eq!(
+            tabs[0].oldest_activity_at.as_deref(),
+            Some("2026-03-17T22:00:00+00:00"),
+        );
+    }
+
+    #[test]
+    fn tab_donations_compare_mixed_offsets_as_instants() {
+        let mut utc = notification("utc");
+        utc.timestamp = "2026-03-17T22:00:00+00:00".to_string();
+        utc.action_data
+            .insert("panel".to_string(), "alpha".to_string());
+        utc.color = Some("#112233".to_string());
+        let mut local = notification("local");
+        local.timestamp = "2026-03-17T20:00:00-05:00".to_string();
+        local
+            .action_data
+            .insert("panel".to_string(), "alpha".to_string());
+        local.color = Some("#AABBCC".to_string());
+
+        let tabs = classify_notification_tabs(&[local, utc]).tabs;
+
+        assert_eq!(tabs[0].color.as_deref(), Some("#AABBCC"));
+    }
+
+    #[test]
+    fn equal_instants_keep_the_activity_id_tie_break_and_invalid_times_fall_back(
+    ) {
+        let left = ("2026-03-17T10:00:00-05:00".to_string(), "a".to_string());
+        let right = ("2026-03-17T15:00:00+00:00".to_string(), "b".to_string());
+        assert_eq!(compare_activity(&left, &right), Ordering::Less);
+        assert!(is_smaller("a-invalid-time", Some("z-invalid-time")));
+        assert!(donation_wins(
+            &("z-invalid-time".to_string(), "a".to_string()),
+            Some(&("a-invalid-time".to_string(), "z".to_string())),
+        ));
     }
 
     #[test]

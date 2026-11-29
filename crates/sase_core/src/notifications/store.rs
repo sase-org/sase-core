@@ -1975,7 +1975,10 @@ fn normalize_to_14_digit(ts: &str) -> Option<String> {
     None
 }
 
-fn parse_aware_utc(value: &str, field: &str) -> Result<DateTime<Utc>, String> {
+pub(crate) fn parse_aware_utc(
+    value: &str,
+    field: &str,
+) -> Result<DateTime<Utc>, String> {
     DateTime::parse_from_rfc3339(value)
         .map(|value| value.with_timezone(&Utc))
         .map_err(|_| {
