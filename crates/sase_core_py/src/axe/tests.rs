@@ -838,3 +838,100 @@ fn chop_batch_binding_matches_generation_by_clan_and_settles_cancelled_dispatch(
         assert_eq!(settled_value["members"][0]["status"], json!("cancelled"));
     });
 }
+
+fn healthy_digest_standing_request_json() -> JsonValue {
+    json!({
+        "schema_version": AXE_ERROR_WIRE_SCHEMA_VERSION,
+        "now": "2026-11-19T12:00:00-05:00",
+        "groups": [{
+            "routine": "axe",
+            "job": "agent_publication",
+            "signature": "storm",
+            "count": 3,
+            "first_ts": "2026-11-19T11:00:00-05:00",
+            "last_ts": "2026-11-19T11:55:00-05:00",
+        }],
+        "prior": [{
+            "routine": "axe",
+            "job": "agent_publication",
+            "signature": "storm",
+            "first_seen": "2026-11-19T10:00:00-05:00",
+            "last_seen": "2026-11-19T10:55:00-05:00",
+            "announced_at": "2026-11-19T10:00:00-05:00",
+            "dedup_key": "axe-error-digest:interval-old",
+        }],
+        "quiet_gap_seconds": 10800,
+        "reannounce_after_seconds": 86400,
+        "new_dedup_key": "axe-error-digest:interval-new",
+    })
+}
+
+#[test]
+fn digest_standing_binding_round_trips_repeat_then_open() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let request_obj =
+            json_value_to_py(py, &healthy_digest_standing_request_json())
+                .unwrap();
+        let request = request_obj.bind(py).downcast::<PyDict>().unwrap();
+        let result = py_decide_axe_error_digest_standing(py, request).unwrap();
+        let value = py_to_json_value(result.bind(py)).unwrap();
+        assert_eq!(
+            value["schema_version"],
+            json!(AXE_ERROR_WIRE_SCHEMA_VERSION)
+        );
+        assert_eq!(value["action"], json!("repeat"));
+        assert_eq!(value["repeating"].as_array().unwrap().len(), 1);
+        assert!(value["new_causes"].as_array().unwrap().is_empty());
+        assert_eq!(
+            value["next_state"][0]["dedup_key"],
+            json!("axe-error-digest:interval-old")
+        );
+        assert!(result.bind(py).downcast::<PyDict>().is_ok());
+
+        let mut reannounced = healthy_digest_standing_request_json();
+        reannounced["prior"][0]["announced_at"] =
+            json!("2026-11-18T09:00:00-05:00");
+        let request_obj = json_value_to_py(py, &reannounced).unwrap();
+        let request = request_obj.bind(py).downcast::<PyDict>().unwrap();
+        let result = py_decide_axe_error_digest_standing(py, request).unwrap();
+        let value = py_to_json_value(result.bind(py)).unwrap();
+        assert_eq!(value["action"], json!("open"));
+        assert_eq!(value["new_causes"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            value["next_state"][0]["dedup_key"],
+            json!("axe-error-digest:interval-new")
+        );
+    });
+}
+
+#[test]
+fn digest_standing_binding_maps_schema_and_structural_errors_to_value_error() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let mut schema = healthy_digest_standing_request_json();
+        schema["schema_version"] = json!(AXE_ERROR_WIRE_SCHEMA_VERSION + 1);
+
+        let mut structural = healthy_digest_standing_request_json();
+        structural["groups"][0]["first_ts"] = json!("not-a-timestamp");
+
+        let mut unknown = healthy_digest_standing_request_json();
+        unknown
+            .as_object_mut()
+            .unwrap()
+            .insert("surprise".to_string(), json!(true));
+
+        for (value, expected) in [
+            (schema, "schema_version_mismatch"),
+            (structural, "must be a timezone-aware RFC-3339 timestamp"),
+            (unknown, "unknown field `surprise`"),
+        ] {
+            let request_obj = json_value_to_py(py, &value).unwrap();
+            let request = request_obj.bind(py).downcast::<PyDict>().unwrap();
+            let error =
+                py_decide_axe_error_digest_standing(py, request).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+            assert!(error.to_string().contains(expected), "{}", error);
+        }
+    });
+}

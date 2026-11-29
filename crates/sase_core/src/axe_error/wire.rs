@@ -75,3 +75,70 @@ pub struct AxeErrorGroupResponseWire {
     pub schema_version: u32,
     pub groups: Vec<AxeErrorGroupWire>,
 }
+
+/// Standing digest action: open a fresh priority row.
+pub const AXE_ERROR_DIGEST_STANDING_ACTION_OPEN: &str = "open";
+
+/// Standing digest action: every cause is already announced.
+pub const AXE_ERROR_DIGEST_STANDING_ACTION_REPEAT: &str = "repeat";
+
+/// One cause observed in a single digest interval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxeErrorDigestCauseWire {
+    pub routine: String,
+    pub job: String,
+    pub signature: String,
+    pub count: u64,
+    pub first_ts: String,
+    pub last_ts: String,
+}
+
+/// One remembered standing cause across digest intervals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxeErrorDigestStandingRecordWire {
+    pub routine: String,
+    pub job: String,
+    pub signature: String,
+    pub first_seen: String,
+    pub last_seen: String,
+    pub announced_at: String,
+    pub dedup_key: String,
+}
+
+/// A `(routine, job, signature)` cause key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxeErrorDigestCauseKeyWire {
+    pub routine: String,
+    pub job: String,
+    pub signature: String,
+}
+
+/// Host-collected input to the pure standing-cause decider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxeErrorDigestStandingRequestWire {
+    pub schema_version: u32,
+    pub now: String,
+    #[serde(default)]
+    pub groups: Vec<AxeErrorDigestCauseWire>,
+    #[serde(default)]
+    pub prior: Vec<AxeErrorDigestStandingRecordWire>,
+    pub quiet_gap_seconds: u64,
+    pub reannounce_after_seconds: u64,
+    pub new_dedup_key: String,
+}
+
+/// Standing decision for one digest interval plus the next memory state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxeErrorDigestStandingResponseWire {
+    pub schema_version: u32,
+    pub action: String,
+    pub new_causes: Vec<AxeErrorDigestCauseKeyWire>,
+    pub repeating: Vec<AxeErrorDigestCauseKeyWire>,
+    pub dropped: Vec<AxeErrorDigestCauseKeyWire>,
+    pub next_state: Vec<AxeErrorDigestStandingRecordWire>,
+}

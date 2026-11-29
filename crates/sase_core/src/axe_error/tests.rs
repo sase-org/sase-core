@@ -157,3 +157,301 @@ fn long_signatures_and_samples_truncate() {
         AXE_ERROR_MAX_SAMPLE_CHARS
     );
 }
+
+fn standing_cause(
+    routine: &str,
+    job: &str,
+    signature: &str,
+    first_ts: &str,
+    last_ts: &str,
+) -> AxeErrorDigestCauseWire {
+    AxeErrorDigestCauseWire {
+        routine: routine.to_string(),
+        job: job.to_string(),
+        signature: signature.to_string(),
+        count: 3,
+        first_ts: first_ts.to_string(),
+        last_ts: last_ts.to_string(),
+    }
+}
+
+fn standing_record(
+    routine: &str,
+    job: &str,
+    signature: &str,
+    first_seen: &str,
+    last_seen: &str,
+    announced_at: &str,
+    dedup_key: &str,
+) -> AxeErrorDigestStandingRecordWire {
+    AxeErrorDigestStandingRecordWire {
+        routine: routine.to_string(),
+        job: job.to_string(),
+        signature: signature.to_string(),
+        first_seen: first_seen.to_string(),
+        last_seen: last_seen.to_string(),
+        announced_at: announced_at.to_string(),
+        dedup_key: dedup_key.to_string(),
+    }
+}
+
+fn standing_request(
+    now: &str,
+    groups: Vec<AxeErrorDigestCauseWire>,
+    prior: Vec<AxeErrorDigestStandingRecordWire>,
+    quiet_gap_seconds: u64,
+    reannounce_after_seconds: u64,
+) -> AxeErrorDigestStandingRequestWire {
+    AxeErrorDigestStandingRequestWire {
+        schema_version: AXE_ERROR_WIRE_SCHEMA_VERSION,
+        now: now.to_string(),
+        groups,
+        prior,
+        quiet_gap_seconds,
+        reannounce_after_seconds,
+        new_dedup_key: "axe-error-digest:interval-new".to_string(),
+    }
+}
+
+#[test]
+fn standing_repeats_an_hourly_cause() {
+    let prior = vec![standing_record(
+        "axe",
+        "agent_publication",
+        "storm",
+        "2026-11-19T10:00:00-05:00",
+        "2026-11-19T10:55:00-05:00",
+        "2026-11-19T10:00:00-05:00",
+        "axe-error-digest:interval-old",
+    )];
+    let groups = vec![standing_cause(
+        "axe",
+        "agent_publication",
+        "storm",
+        "2026-11-19T11:00:00-05:00",
+        "2026-11-19T11:55:00-05:00",
+    )];
+    let response = decide_axe_error_digest_standing(&standing_request(
+        "2026-11-19T12:00:00-05:00",
+        groups,
+        prior,
+        10800,
+        86400,
+    ))
+    .expect("hourly repeat decides");
+    assert_eq!(response.action, AXE_ERROR_DIGEST_STANDING_ACTION_REPEAT);
+    assert!(response.new_causes.is_empty());
+    assert_eq!(response.repeating.len(), 1);
+    assert_eq!(response.next_state.len(), 1);
+    assert_eq!(
+        response.next_state[0].dedup_key,
+        "axe-error-digest:interval-old"
+    );
+    assert_eq!(
+        response.next_state[0].last_seen,
+        "2026-11-19T11:55:00-05:00"
+    );
+}
+
+#[test]
+fn standing_opens_for_a_new_cause_beside_a_standing_one() {
+    let prior = vec![standing_record(
+        "axe",
+        "agent_publication",
+        "storm",
+        "2026-11-19T10:00:00-05:00",
+        "2026-11-19T10:55:00-05:00",
+        "2026-11-19T10:00:00-05:00",
+        "axe-error-digest:interval-old",
+    )];
+    let groups = vec![
+        standing_cause(
+            "axe",
+            "agent_publication",
+            "storm",
+            "2026-11-19T11:00:00-05:00",
+            "2026-11-19T11:55:00-05:00",
+        ),
+        standing_cause(
+            "axe",
+            "housekeeping",
+            "disk",
+            "2026-11-19T11:10:00-05:00",
+            "2026-11-19T11:50:00-05:00",
+        ),
+    ];
+    let response = decide_axe_error_digest_standing(&standing_request(
+        "2026-11-19T12:00:00-05:00",
+        groups,
+        prior,
+        10800,
+        86400,
+    ))
+    .expect("mixed interval decides");
+    assert_eq!(response.action, AXE_ERROR_DIGEST_STANDING_ACTION_OPEN);
+    assert_eq!(response.new_causes.len(), 1);
+    assert_eq!(response.new_causes[0].signature, "disk");
+    assert_eq!(response.repeating.len(), 1);
+    assert_eq!(response.next_state.len(), 2);
+    for record in &response.next_state {
+        assert_eq!(record.dedup_key, "axe-error-digest:interval-new");
+        assert_eq!(record.announced_at, "2026-11-19T12:00:00-05:00");
+    }
+}
+
+#[test]
+fn standing_opens_after_a_gap_longer_than_the_quiet_window() {
+    let prior = vec![standing_record(
+        "axe",
+        "agent_publication",
+        "storm",
+        "2026-11-19T10:00:00-05:00",
+        "2026-11-19T10:55:00-05:00",
+        "2026-11-19T10:00:00-05:00",
+        "axe-error-digest:interval-old",
+    )];
+    let groups = vec![standing_cause(
+        "axe",
+        "agent_publication",
+        "storm",
+        "2026-11-19T15:00:00-05:00",
+        "2026-11-19T15:55:00-05:00",
+    )];
+    let response = decide_axe_error_digest_standing(&standing_request(
+        "2026-11-19T16:00:00-05:00",
+        groups,
+        prior,
+        10800,
+        0,
+    ))
+    .expect("post-gap return decides");
+    assert_eq!(response.action, AXE_ERROR_DIGEST_STANDING_ACTION_OPEN);
+    assert_eq!(response.new_causes.len(), 1);
+    assert_eq!(
+        response.next_state[0].first_seen,
+        "2026-11-19T15:00:00-05:00"
+    );
+}
+
+#[test]
+fn standing_reannounces_after_24h_but_stays_quiet_when_disabled() {
+    let prior = || {
+        vec![standing_record(
+            "axe",
+            "agent_publication",
+            "storm",
+            "2026-11-19T10:00:00-05:00",
+            "2026-11-19T10:55:00-05:00",
+            "2026-11-18T09:00:00-05:00",
+            "axe-error-digest:interval-old",
+        )]
+    };
+    let groups = || {
+        vec![standing_cause(
+            "axe",
+            "agent_publication",
+            "storm",
+            "2026-11-19T11:00:00-05:00",
+            "2026-11-19T11:55:00-05:00",
+        )]
+    };
+    let daily = decide_axe_error_digest_standing(&standing_request(
+        "2026-11-19T12:00:00-05:00",
+        groups(),
+        prior(),
+        10800,
+        86400,
+    ))
+    .expect("daily re-announce decides");
+    assert_eq!(daily.action, AXE_ERROR_DIGEST_STANDING_ACTION_OPEN);
+    let never = decide_axe_error_digest_standing(&standing_request(
+        "2026-11-19T12:00:00-05:00",
+        groups(),
+        prior(),
+        10800,
+        0,
+    ))
+    .expect("never re-announce decides");
+    assert_eq!(never.action, AXE_ERROR_DIGEST_STANDING_ACTION_REPEAT);
+}
+
+#[test]
+fn standing_compares_mixed_offsets_as_instants() {
+    // 16:00+00:00 is 11:00-05:00: one hour after a 10:55-05:00 last_seen,
+    // so it must repeat even though the strings sort far apart.
+    let prior = vec![standing_record(
+        "axe",
+        "agent_publication",
+        "storm",
+        "2026-11-19T10:00:00-05:00",
+        "2026-11-19T10:55:00-05:00",
+        "2026-11-19T10:00:00-05:00",
+        "axe-error-digest:interval-old",
+    )];
+    let groups = vec![standing_cause(
+        "axe",
+        "agent_publication",
+        "storm",
+        "2026-11-19T16:00:00+00:00",
+        "2026-11-19T16:55:00+00:00",
+    )];
+    let response = decide_axe_error_digest_standing(&standing_request(
+        "2026-11-19T12:00:00-05:00",
+        groups,
+        prior,
+        10800,
+        0,
+    ))
+    .expect("mixed offsets decide");
+    assert_eq!(response.action, AXE_ERROR_DIGEST_STANDING_ACTION_REPEAT);
+}
+
+#[test]
+fn standing_retains_absent_causes_within_the_gap_and_drops_old_ones() {
+    let prior = vec![
+        standing_record(
+            "axe",
+            "agent_publication",
+            "recent",
+            "2026-11-19T10:00:00-05:00",
+            "2026-11-19T10:55:00-05:00",
+            "2026-11-19T10:00:00-05:00",
+            "axe-error-digest:interval-old",
+        ),
+        standing_record(
+            "axe",
+            "housekeeping",
+            "stale",
+            "2026-11-18T10:00:00-05:00",
+            "2026-11-18T10:55:00-05:00",
+            "2026-11-18T10:00:00-05:00",
+            "axe-error-digest:interval-older",
+        ),
+    ];
+    let response = decide_axe_error_digest_standing(&standing_request(
+        "2026-11-19T12:00:00-05:00",
+        Vec::new(),
+        prior,
+        10800,
+        0,
+    ))
+    .expect("empty interval decides");
+    assert_eq!(response.action, AXE_ERROR_DIGEST_STANDING_ACTION_REPEAT);
+    assert_eq!(response.next_state.len(), 1);
+    assert_eq!(response.next_state[0].signature, "recent");
+    assert_eq!(response.dropped.len(), 1);
+    assert_eq!(response.dropped[0].signature, "stale");
+}
+
+#[test]
+fn standing_rejects_a_stale_schema_version() {
+    let mut request = standing_request(
+        "2026-11-19T12:00:00-05:00",
+        Vec::new(),
+        Vec::new(),
+        10800,
+        86400,
+    );
+    request.schema_version = AXE_ERROR_WIRE_SCHEMA_VERSION + 1;
+    assert!(decide_axe_error_digest_standing(&request).is_err());
+}

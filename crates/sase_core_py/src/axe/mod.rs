@@ -142,6 +142,29 @@ fn py_group_axe_errors<'py>(
     json_value_to_py(py, &value)
 }
 
+/// Decide whether one error-digest interval opens a fresh row or repeats.
+#[pyfunction]
+#[pyo3(name = "decide_axe_error_digest_standing")]
+fn py_decide_axe_error_digest_standing<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let value = py_to_json_value(request.as_any())?;
+    let request: AxeErrorDigestStandingRequestWire =
+        serde_json::from_value(value).map_err(|error| {
+            PyValueError::new_err(format!(
+                "request is not a valid AxeErrorDigestStandingRequestWire dict: {error}"
+            ))
+        })?;
+    let response = py
+        .allow_threads(|| core_decide_axe_error_digest_standing(&request))
+        .map_err(axe_error_to_pyerr)?;
+    let value = serde_json::to_value(response).map_err(|error| {
+        PyValueError::new_err(format!("internal serialize error: {error}"))
+    })?;
+    json_value_to_py(py, &value)
+}
+
 // --- Axe chop engine bindings --------------------------------------------
 fn chop_error_to_pyerr(error: ChopEngineError) -> PyErr {
     PyValueError::new_err(error.to_string())
@@ -456,6 +479,7 @@ pub(crate) fn register_axe(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_axe_error_wire_schema_version, m)?)?;
     m.add_function(wrap_pyfunction!(py_normalize_error_signature, m)?)?;
     m.add_function(wrap_pyfunction!(py_group_axe_errors, m)?)?;
+    m.add_function(wrap_pyfunction!(py_decide_axe_error_digest_standing, m)?)?;
     m.add_function(wrap_pyfunction!(py_chop_overrun_wire_schema_version, m)?)?;
     m.add_function(wrap_pyfunction!(py_classify_chop_overrun, m)?)?;
     m.add_function(wrap_pyfunction!(py_axe_status_wire_schema_version, m)?)?;

@@ -10,13 +10,19 @@
 
 mod group;
 mod normalize;
+mod standing;
 mod wire;
 
 pub use group::group_axe_errors;
 pub use normalize::normalize_error_signature;
+pub use standing::decide_axe_error_digest_standing;
 pub use wire::{
-    AxeErrorEntryWire, AxeErrorGroupRequestWire, AxeErrorGroupResponseWire,
-    AxeErrorGroupWire, AxeErrorWireError, AXE_ERROR_MAX_SAMPLE_CHARS,
+    AxeErrorDigestCauseKeyWire, AxeErrorDigestCauseWire,
+    AxeErrorDigestStandingRecordWire, AxeErrorDigestStandingRequestWire,
+    AxeErrorDigestStandingResponseWire, AxeErrorEntryWire,
+    AxeErrorGroupRequestWire, AxeErrorGroupResponseWire, AxeErrorGroupWire,
+    AxeErrorWireError, AXE_ERROR_DIGEST_STANDING_ACTION_OPEN,
+    AXE_ERROR_DIGEST_STANDING_ACTION_REPEAT, AXE_ERROR_MAX_SAMPLE_CHARS,
     AXE_ERROR_MAX_SIGNATURE_CHARS, AXE_ERROR_WIRE_SCHEMA_VERSION,
 };
 
