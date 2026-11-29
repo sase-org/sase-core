@@ -539,7 +539,7 @@ fn replay_recovery_bindings_classify_and_admit() {
             let request = json_value_to_py(
                 py,
                 &json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "paths": [
                         "README.md",
                         "agents/alice.athena.foo/chat.md",
@@ -566,7 +566,7 @@ fn replay_recovery_bindings_classify_and_admit() {
             let request = json_value_to_py(
                 py,
                 &json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "current_hex": "aaaaaaaaaa",
                     "previous_hex": "bbbb",
                 }),
@@ -583,7 +583,7 @@ fn replay_recovery_bindings_classify_and_admit() {
             let request = json_value_to_py(
                 py,
                 &json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "current_hex": "6c6f63616c",
                     "previous_hex": "62617365",
                     "base_hex": "62617365",
@@ -600,7 +600,7 @@ fn replay_recovery_bindings_classify_and_admit() {
             let request = json_value_to_py(
                 py,
                 &json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "local_owner_username": "alice",
                     "local_owner_machine": "athena",
                     "local_hood": "foo",
@@ -620,7 +620,7 @@ fn replay_recovery_bindings_classify_and_admit() {
             let request = json_value_to_py(
                 py,
                 &json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "apply": true,
                     "observed_head": "d7e06b77b42d89ecf4bb1538c6f89c6fe700124e",
                     "expected_head": "d7e06b77b42d89ecf4bb1538c6f89c6fe700124e",
@@ -648,7 +648,7 @@ fn rebase_conflict_binding_resolves_upstream_and_escalates() {
             let request = json_value_to_py(
                 py,
                 &json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "paths": ["README.md", "users/bbugyi200/README.md"],
                 }),
             )
@@ -669,7 +669,7 @@ fn rebase_conflict_binding_resolves_upstream_and_escalates() {
             let request = json_value_to_py(
                 py,
                 &json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "paths": [
                         "README.md",
                         "agents/alice.athena.foo/chat.md",

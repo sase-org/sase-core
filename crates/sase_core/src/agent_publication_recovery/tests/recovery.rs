@@ -126,7 +126,7 @@ fn select_retries_retired_only_leaves_quarantined_rows() {
 fn missing_retry_fields_keep_the_existing_unbounded_contract() {
     let request: PublicationRetrySelectionRequestWire =
         serde_json::from_value(serde_json::json!({
-            "schema_version": 1,
+            "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
             "retry_retired": true,
             "retry_quarantined": true,
             "rows": [
@@ -373,8 +373,10 @@ fn classifies_report_strings_with_existing_precedence() {
 #[test]
 fn missing_classify_error_field_is_unknown() {
     let request: PublicationErrorClassifyRequestWire =
-        serde_json::from_value(serde_json::json!({"schema_version": 1}))
-            .unwrap();
+        serde_json::from_value(serde_json::json!({
+            "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION
+        }))
+        .unwrap();
     let classified = classify_publication_error(&request).unwrap();
     assert_eq!(classified.error_class, PUBLICATION_ERROR_UNKNOWN);
 }
