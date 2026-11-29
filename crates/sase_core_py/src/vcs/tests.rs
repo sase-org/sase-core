@@ -691,12 +691,15 @@ fn rebase_conflict_binding_resolves_upstream_and_escalates() {
 fn publication_recovery_bindings_select_and_complete() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {
-        assert_eq!(py_publication_recovery_wire_schema_version(), 1);
+        assert_eq!(
+            py_publication_recovery_wire_schema_version(),
+            PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION
+        );
         let selected = {
             let request = json_value_to_py(
                 py,
                 &json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "retry_retired": true,
                     "retry_quarantined": false,
                     "rows": [
@@ -735,7 +738,7 @@ fn publication_recovery_bindings_select_and_complete() {
             let request = json_value_to_py(
                 py,
                 &json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "error": "error: Your index contains uncommitted changes."
                 }),
             )
@@ -750,7 +753,7 @@ fn publication_recovery_bindings_select_and_complete() {
             let request = json_value_to_py(
                 py,
                 &json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "scope": "repository",
                     "error": "agents sync lock is busy",
                     "attempted_keys": [{
@@ -779,7 +782,7 @@ fn publication_recovery_bindings_select_and_complete() {
             let request = json_value_to_py(
                 py,
                 &json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "limit": 1,
                     "retry_retired": true,
                     "retry_quarantined": true,
@@ -819,7 +822,7 @@ fn publication_recovery_bindings_select_and_complete() {
         let request = json_value_to_py(
             py,
             &json!({
-                "schema_version": 1,
+                "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                 "request": {
                     "global_agent": "alice.athena.foo",
                     "local_agent": "foo",
@@ -849,7 +852,7 @@ fn publication_recovery_bindings_select_and_complete() {
         let linked = json_value_to_py(
             py,
             &json!({
-                "schema_version": 1,
+                "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                 "request": {
                     "global_agent": "alice.athena.foo",
                     "local_agent": "foo",
@@ -920,7 +923,7 @@ fn publication_drain_binding_honors_exact_key() {
         });
 
         let hit = drain(json!({
-            "schema_version": 1,
+            "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
             "limit": 2,
             "retry_retired": false,
             "retry_quarantined": true,
@@ -937,7 +940,7 @@ fn publication_drain_binding_honors_exact_key() {
         );
 
         let miss = drain(json!({
-            "schema_version": 1,
+            "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
             "limit": 2,
             "retry_retired": false,
             "retry_quarantined": true,
@@ -953,7 +956,7 @@ fn publication_drain_binding_honors_exact_key() {
         assert_eq!(miss["revive"], json!([]));
 
         let ambiguous = drain(json!({
-            "schema_version": 1,
+            "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
             "limit": 2,
             "retry_retired": false,
             "retry_quarantined": true,
@@ -974,7 +977,7 @@ fn stale_publication_repair_binding_round_trips() {
         let request = json_value_to_py(
             py,
             &json!({
-                "schema_version": 1,
+                "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                 "requested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "scope": "revision",
                 "run_commit_shas": [
@@ -997,7 +1000,10 @@ fn stale_publication_repair_binding_round_trips() {
             value["fulfilling_revision"],
             json!("cccccccccccccccccccccccccccccccccccccccc")
         );
-        assert_eq!(value["schema_version"], json!(1));
+        assert_eq!(
+            value["schema_version"],
+            json!(PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION)
+        );
     });
 }
 
@@ -1261,7 +1267,7 @@ fn publication_standing_binding_reports_transitions() {
             let request = json_value_to_py(
                 decide.py(),
                 &serde_json::json!({
-                    "schema_version": 1,
+                    "schema_version": PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION,
                     "previous": previous,
                     "observation": observation,
                     "now": now,
@@ -1285,32 +1291,39 @@ fn publication_standing_binding_reports_transitions() {
             observation.clone(),
             1_000.0,
         );
-        assert_eq!(opened["transition"], serde_json::json!("opened"));
+        assert_eq!(opened["transition"], serde_json::json!("none"));
         assert_eq!(opened["alert"]["attempts"], serde_json::json!(1));
+        assert_eq!(opened["alert"]["opened"], serde_json::json!(false));
         assert_eq!(
             opened["alert"]["next_attempt_at"],
             serde_json::json!(1060.0)
         );
 
-        let alert = opened["alert"].clone();
-        let silent = call(&decide, alert.clone(), observation.clone(), 1_010.0);
+        let pending = opened["alert"].clone();
+        let silent = call(&decide, pending, observation.clone(), 1_010.0);
         assert_eq!(silent["transition"], serde_json::json!("none"));
         assert_eq!(silent["alert"]["attempts"], serde_json::json!(2));
+        let opened = call(
+            &decide,
+            silent["alert"].clone(),
+            observation.clone(),
+            1_020.0,
+        );
+        assert_eq!(opened["transition"], serde_json::json!("opened"));
+        assert_eq!(opened["alert"]["opened"], serde_json::json!(true));
 
         let escalated = call(
             &decide,
-            silent["alert"].clone(),
+            opened["alert"].clone(),
             observation.clone(),
             87_401.0,
         );
         assert_eq!(escalated["transition"], serde_json::json!("escalated"));
 
-        let cleared = call(
-            &decide,
-            escalated["alert"].clone(),
-            serde_json::Value::Null,
-            87_402.0,
-        );
+        let mut legacy_alert = escalated["alert"].clone();
+        legacy_alert.as_object_mut().unwrap().remove("opened");
+        let cleared =
+            call(&decide, legacy_alert, serde_json::Value::Null, 87_402.0);
         assert_eq!(cleared["transition"], serde_json::json!("cleared"));
         assert!(cleared["alert"].is_null());
     });

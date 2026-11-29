@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION: u32 = 1;
+pub const PUBLICATION_RECOVERY_WIRE_SCHEMA_VERSION: u32 = 2;
 
 pub const PUBLICATION_KIND_RUN: &str = "run";
 pub const PUBLICATION_KIND_SESSION: &str = "session";
@@ -475,6 +475,13 @@ pub const PUBLICATION_STANDING_ROW_SCOPED_KINDS: &[&str] =
 pub const PUBLICATION_STANDING_BACKOFF_INITIAL_SECONDS: f64 = 60.0;
 pub const PUBLICATION_STANDING_BACKOFF_MAX_SECONDS: f64 = 1800.0;
 pub const PUBLICATION_STANDING_ESCALATE_AFTER_SECONDS: f64 = 86400.0;
+pub const PUBLICATION_STANDING_OPEN_GRACE_SECONDS: f64 = 900.0;
+pub const PUBLICATION_STANDING_OPEN_AFTER_ATTEMPTS: u32 = 3;
+
+fn default_publication_standing_opened() -> bool {
+    // Existing persisted standing rows already represent announced alerts.
+    true
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PublicationStandingObservationWire {
@@ -504,6 +511,8 @@ pub struct PublicationStandingAlertWire {
     pub escalated: bool,
     pub next_attempt_at: f64,
     pub project_scoped: bool,
+    #[serde(default = "default_publication_standing_opened")]
+    pub opened: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

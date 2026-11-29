@@ -30,7 +30,7 @@ fn standing_request(
 }
 
 #[test]
-fn standing_first_failure_opens_with_initial_backoff() {
+fn standing_first_failure_is_pending_with_initial_backoff() {
     let response = decide_publication_standing(&standing_request(
         None,
         Some(standing_observation(
@@ -40,14 +40,15 @@ fn standing_first_failure_opens_with_initial_backoff() {
         )),
         1_000.0,
     ))
-    .expect("first failure must open");
-    assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_OPENED);
+    .expect("first failure must be recorded");
+    assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_NONE);
     assert!(response.project_scoped);
-    let alert = response.alert.expect("opened must carry the alert");
+    let alert = response.alert.expect("pending state must be retained");
     assert_eq!(alert.attempts, 1);
     assert_eq!(alert.first_seen, 1_000.0);
     assert_eq!(alert.last_seen, 1_000.0);
-    assert_eq!(alert.last_reported, 1_000.0);
+    assert_eq!(alert.last_reported, 0.0);
+    assert!(!alert.opened);
     assert!(!alert.escalated);
     assert_eq!(
         alert.next_attempt_at,
@@ -66,17 +67,18 @@ fn standing_row_scoped_kind_takes_no_backoff() {
         )),
         1_000.0,
     ))
-    .expect("row-scoped failure must open");
-    assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_OPENED);
+    .expect("row-scoped failure must be recorded");
+    assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_NONE);
     assert!(!response.project_scoped);
-    let alert = response.alert.expect("opened must carry the alert");
+    let alert = response.alert.expect("pending state must be retained");
     assert!(!alert.project_scoped);
+    assert!(!alert.opened);
     assert_eq!(alert.next_attempt_at, 0.0);
 }
 
 #[test]
-fn standing_repeat_stays_silent_and_counts_the_attempt() {
-    let opened = decide_publication_standing(&standing_request(
+fn standing_opens_after_three_attempts() {
+    let pending = decide_publication_standing(&standing_request(
         None,
         Some(standing_observation(
             "proj",
@@ -85,9 +87,68 @@ fn standing_repeat_stays_silent_and_counts_the_attempt() {
         )),
         1_000.0,
     ))
-    .expect("open")
+    .expect("first sighting")
     .alert
-    .expect("alert");
+    .expect("pending alert");
+    let second = decide_publication_standing(&standing_request(
+        Some(pending),
+        Some(standing_observation(
+            "proj",
+            "sig",
+            PUBLICATION_STANDING_KIND_LOCK_BUSY,
+        )),
+        1_010.0,
+    ))
+    .expect("second attempt");
+    assert_eq!(second.transition, PUBLICATION_STANDING_TRANSITION_NONE);
+    let opened = decide_publication_standing(&standing_request(
+        second.alert,
+        Some(standing_observation(
+            "proj",
+            "sig",
+            PUBLICATION_STANDING_KIND_LOCK_BUSY,
+        )),
+        1_020.0,
+    ))
+    .expect("third attempt opens");
+    assert_eq!(opened.transition, PUBLICATION_STANDING_TRANSITION_OPENED);
+    let alert = opened.alert.expect("opened alert");
+    assert!(alert.opened);
+    assert_eq!(alert.attempts, 3);
+    assert_eq!(alert.last_reported, 1_020.0);
+}
+
+#[test]
+fn standing_opens_after_fifteen_minutes_even_before_three_attempts() {
+    let pending = decide_publication_standing(&standing_request(
+        None,
+        Some(standing_observation(
+            "proj",
+            "sig",
+            PUBLICATION_STANDING_KIND_DRAIN_ERROR,
+        )),
+        1_000.0,
+    ))
+    .expect("first sighting")
+    .alert
+    .expect("pending alert");
+    let response = decide_publication_standing(&standing_request(
+        Some(pending),
+        Some(standing_observation(
+            "proj",
+            "sig",
+            PUBLICATION_STANDING_KIND_DRAIN_ERROR,
+        )),
+        1_000.0 + PUBLICATION_STANDING_OPEN_GRACE_SECONDS,
+    ))
+    .expect("grace expiry opens");
+    assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_OPENED);
+    assert_eq!(response.alert.expect("opened alert").attempts, 2);
+}
+
+#[test]
+fn standing_repeat_stays_silent_and_counts_the_attempt() {
+    let opened = open_standing_alert(PUBLICATION_STANDING_KIND_LOCK_BUSY);
     let response = decide_publication_standing(&standing_request(
         Some(opened),
         Some(standing_observation(
@@ -95,16 +156,16 @@ fn standing_repeat_stays_silent_and_counts_the_attempt() {
             "sig",
             PUBLICATION_STANDING_KIND_LOCK_BUSY,
         )),
-        1_060.0,
+        1_240.0,
     ))
     .expect("repeat must decide");
     assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_NONE);
     let alert = response.alert.expect("silent tick keeps the alert");
-    assert_eq!(alert.attempts, 2);
+    assert_eq!(alert.attempts, 4);
     assert_eq!(alert.first_seen, 1_000.0);
-    assert_eq!(alert.last_seen, 1_060.0);
-    assert_eq!(alert.last_reported, 1_000.0);
-    assert_eq!(alert.next_attempt_at, 1_060.0 + 120.0);
+    assert_eq!(alert.last_seen, 1_240.0);
+    assert_eq!(alert.last_reported, 1_180.0);
+    assert_eq!(alert.next_attempt_at, 1_240.0 + 480.0);
 }
 
 #[test]
@@ -134,22 +195,31 @@ fn standing_backoff_doubles_to_the_cap() {
     );
 }
 
+fn open_standing_alert(kind: &str) -> PublicationStandingAlertWire {
+    let mut previous = None;
+    let mut response = None;
+    for now in [1_000.0, 1_060.0, 1_180.0] {
+        response = Some(
+            decide_publication_standing(&standing_request(
+                previous,
+                Some(standing_observation("proj", "sig", kind)),
+                now,
+            ))
+            .expect("standing attempt"),
+        );
+        previous = response.as_ref().and_then(|value| value.alert.clone());
+    }
+    response
+        .expect("third attempt response")
+        .alert
+        .expect("standing alert")
+}
+
 fn open_drain_error_alert() -> PublicationStandingAlertWire {
-    let mut observation = standing_observation(
-        "proj",
-        "sig",
-        PUBLICATION_STANDING_KIND_DRAIN_ERROR,
-    );
-    observation.detail =
+    let mut opened = open_standing_alert(PUBLICATION_STANDING_KIND_DRAIN_ERROR);
+    opened.detail =
         "lock held by pid 4242 for 13s (alice.athena.foo@0123abcd)".to_string();
-    decide_publication_standing(&standing_request(
-        None,
-        Some(observation),
-        1_000.0,
-    ))
-    .expect("open")
-    .alert
-    .expect("alert")
+    opened
 }
 
 #[test]
@@ -165,14 +235,14 @@ fn standing_volatile_detail_change_stays_silent_and_keeps_newest_detail() {
     let response = decide_publication_standing(&standing_request(
         Some(opened),
         Some(repeat),
-        1_060.0,
+        1_240.0,
     ))
     .expect("volatile repeat must decide");
     assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_NONE);
     let alert = response.alert.expect("silent tick keeps the alert");
-    assert_eq!(alert.attempts, 2);
-    assert_eq!(alert.last_reported, 1_000.0);
-    assert_eq!(alert.last_seen, 1_060.0);
+    assert_eq!(alert.attempts, 4);
+    assert_eq!(alert.last_reported, 1_180.0);
+    assert_eq!(alert.last_seen, 1_240.0);
     assert_eq!(
         alert.detail,
         "lock held by pid 9001 for 74s (bob.apollo.bar@fedcba98)"
@@ -189,14 +259,14 @@ fn standing_failure_kind_change_reports_once_more() {
             "sig",
             PUBLICATION_STANDING_KIND_DRAIN_TIMEOUT,
         )),
-        1_060.0,
+        1_240.0,
     ))
     .expect("kind change must decide");
     assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_CHANGED);
     let alert = response.alert.expect("changed keeps the alert");
     assert_eq!(alert.failure_kind, PUBLICATION_STANDING_KIND_DRAIN_TIMEOUT);
-    assert_eq!(alert.attempts, 2);
-    assert_eq!(alert.last_reported, 1_060.0);
+    assert_eq!(alert.attempts, 4);
+    assert_eq!(alert.last_reported, 1_240.0);
 }
 
 #[test]
@@ -212,29 +282,19 @@ fn standing_error_class_change_reports_once_more() {
     let response = decide_publication_standing(&standing_request(
         Some(opened),
         Some(reclassed),
-        1_060.0,
+        1_240.0,
     ))
     .expect("class change must decide");
     assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_CHANGED);
     let alert = response.alert.expect("changed keeps the alert");
     assert_eq!(alert.error_class, PUBLICATION_ERROR_LOCK_BUSY);
-    assert_eq!(alert.last_reported, 1_060.0);
+    assert_eq!(alert.last_reported, 1_240.0);
 }
 
 #[test]
 fn standing_key_change_reports_once_more() {
-    let opened = decide_publication_standing(&standing_request(
-        None,
-        Some(standing_observation(
-            "proj",
-            "sig-a",
-            PUBLICATION_STANDING_KIND_DRAIN_ERROR,
-        )),
-        1_000.0,
-    ))
-    .expect("open")
-    .alert
-    .expect("alert");
+    let mut opened = open_drain_error_alert();
+    opened.signature = "sig-a".to_string();
     let response = decide_publication_standing(&standing_request(
         Some(opened),
         Some(standing_observation(
@@ -242,29 +302,19 @@ fn standing_key_change_reports_once_more() {
             "sig-b",
             PUBLICATION_STANDING_KIND_DRAIN_ERROR,
         )),
-        1_060.0,
+        1_240.0,
     ))
     .expect("key change must decide");
     assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_CHANGED);
     let alert = response.alert.expect("changed adopts the new key");
     assert_eq!(alert.signature, "sig-b");
-    assert_eq!(alert.attempts, 2);
+    assert_eq!(alert.attempts, 4);
 }
 
 #[test]
 fn standing_escalates_once_after_24h_then_stays_silent() {
-    let opened = decide_publication_standing(&standing_request(
-        None,
-        Some(standing_observation(
-            "proj",
-            "sig",
-            PUBLICATION_STANDING_KIND_TARGET_UNAVAILABLE,
-        )),
-        1_000.0,
-    ))
-    .expect("open")
-    .alert
-    .expect("alert");
+    let opened =
+        open_standing_alert(PUBLICATION_STANDING_KIND_TARGET_UNAVAILABLE);
     let escalated = decide_publication_standing(&standing_request(
         Some(opened),
         Some(standing_observation(
@@ -296,7 +346,20 @@ fn standing_escalates_once_after_24h_then_stays_silent() {
 
 #[test]
 fn standing_clean_pass_clears_without_an_alert() {
-    let opened = decide_publication_standing(&standing_request(
+    let opened = open_standing_alert(PUBLICATION_STANDING_KIND_REFERENCED_BY);
+    let response = decide_publication_standing(&standing_request(
+        Some(opened),
+        None,
+        1_240.0,
+    ))
+    .expect("clean pass must decide");
+    assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_CLEARED);
+    assert!(response.alert.is_none());
+}
+
+#[test]
+fn standing_clean_pass_drops_pending_state_without_a_transition() {
+    let pending = decide_publication_standing(&standing_request(
         None,
         Some(standing_observation(
             "proj",
@@ -305,16 +368,16 @@ fn standing_clean_pass_clears_without_an_alert() {
         )),
         1_000.0,
     ))
-    .expect("open")
+    .expect("first sighting")
     .alert
-    .expect("alert");
+    .expect("pending alert");
     let response = decide_publication_standing(&standing_request(
-        Some(opened),
+        Some(pending),
         None,
         1_060.0,
     ))
-    .expect("clean pass must decide");
-    assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_CLEARED);
+    .expect("clean pass");
+    assert_eq!(response.transition, PUBLICATION_STANDING_TRANSITION_NONE);
     assert!(response.alert.is_none());
 }
 
