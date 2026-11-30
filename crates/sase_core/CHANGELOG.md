@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0](https://github.com/sase-org/sase-core/compare/v0.45.1...v0.46.0) - 2026-11-30
+
+### Added
+
+- *(inbox)* decide remote bead-gate inbox policy in core
+- *(fleet)* add additive attention context endpoint
+- *(fleet-attention)* add bead identity and semantic context contract
+- *(axe-error)* add pure decide_axe_error_digest_standing decider
+- *(publication)* [**breaking**] add standing alert opening grace
+
+### Fixed
+
+- *(notifications)* compare tab timestamps as instants
+
+### Other
+
+- *(publication)* use current recovery schema fixtures
+
 ## [0.45.1](https://github.com/sase-org/sase-core/compare/v0.45.0...v0.45.1) - 2026-11-28
 
 ### Added
