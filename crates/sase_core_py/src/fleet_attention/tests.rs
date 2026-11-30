@@ -205,5 +205,38 @@ fn fleet_attention_context_bindings_round_trip() {
             py_fleet_project_attention_context(py, unsupported).unwrap_err();
         let message = error.into_value(py).bind(py).str().unwrap().to_string();
         assert!(message.starts_with("unsupported_attention_context:"));
+
+        let policy = json!({
+            "schema_version": 1,
+            "local_project_ids": ["sase"],
+            "inventory_complete": true,
+            "items": [{
+                "origin_installation_id": origin,
+                "request_id": "notif-1",
+                "raw_revision": 1,
+                "context": projected_value
+            }]
+        });
+        let policy = json_value_to_py(py, &policy).unwrap().into_bound(py);
+        let policy = policy.downcast::<PyDict>().unwrap();
+        let decided =
+            py_fleet_decide_attention_inbox_policies(py, policy).unwrap();
+        let decided_value = py_to_json_value(decided.bind(py)).unwrap();
+        assert_eq!(decided_value[0]["suppress"], json!(true));
+        assert_eq!(decided_value[0]["panel"], json!("beads"));
+
+        let activity = json!({
+            "on_disk_semantic": "abc",
+            "incoming_semantic": "abc",
+            "raw_revision_changed": true
+        });
+        let activity = json_value_to_py(py, &activity).unwrap().into_bound(py);
+        let activity = activity.downcast::<PyDict>().unwrap();
+        let activity =
+            py_fleet_decide_attention_inbox_activity(py, activity).unwrap();
+        assert_eq!(
+            py_to_json_value(activity.bind(py)).unwrap(),
+            json!("quiet")
+        );
     });
 }

@@ -143,6 +143,7 @@ pub mod rebase_gate;
 mod reference_path;
 pub mod referenced_by;
 pub mod release_steward;
+pub mod remote_attention_activity;
 pub mod repository_resolution;
 pub mod retryability;
 pub mod runner_capacity;

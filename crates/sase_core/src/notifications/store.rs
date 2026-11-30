@@ -1438,6 +1438,8 @@ fn notification_should_archive(
 ///   missing key counts as a value), the row takes the input's `read`,
 ///   `dismissed` and `resurfaced_at` before any marker rule applies. A user
 ///   dismissal therefore sticks only for the revision it was made on.
+///   `semantic_change_key` (optional) keeps on-disk browsing when the
+///   semantic digest is unchanged, even if the raw revision moved.
 /// - `id`, `timestamp`, `sender`, `files`, `muted`, `snooze_until`,
 ///   `plus_ones`, `plus_ones_dropped` and `dedup_key` always come from disk,
 ///   and so does `resurfaced_at` unless the revision changed.
@@ -1512,8 +1514,14 @@ fn reconcile_notification_rows_unlocked(
         let revision_changed = change_key.is_some_and(|key| {
             on_disk.action_data.get(key) != input.action_data.get(key)
         });
+        let resurface = super::reconcile_activity::input_browsing_wins(
+            request,
+            &on_disk,
+            input,
+            revision_changed,
+        );
         let mut transition: Option<&str> = None;
-        if revision_changed {
+        if resurface {
             // A new revision needs renewed review: the input decides the
             // browsing state, whatever dismissal the old revision carried.
             merged.read = input.read;

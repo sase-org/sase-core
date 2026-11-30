@@ -27,8 +27,20 @@ fn revision_request(
         notifications: rows,
         reversible_dismiss_marker_key: Some(MARKER_KEY.to_string()),
         resurface_on_change_key: Some(REVISION_KEY.to_string()),
-        refresh_files: false,
-        externalize_limit_bytes: None,
+        ..NotificationReconcileRequestWire::default()
+    }
+}
+
+fn semantic_request(
+    rows: Vec<NotificationWire>,
+) -> NotificationReconcileRequestWire {
+    NotificationReconcileRequestWire {
+        notifications: rows,
+        reversible_dismiss_marker_key: Some(MARKER_KEY.to_string()),
+        resurface_on_change_key: Some(REVISION_KEY.to_string()),
+        semantic_change_key: Some("semantic".to_string()),
+        legacy_entry_key: Some("entry".to_string()),
+        ..NotificationReconcileRequestWire::default()
     }
 }
 
@@ -215,4 +227,107 @@ fn change_key_is_omitted_from_the_wire_when_unset() {
         parsed.resurface_on_change_key.as_deref(),
         Some(REVISION_KEY)
     );
+}
+
+#[test]
+fn equal_semantic_digest_keeps_browsing_when_raw_revision_moves() {
+    let temp = tempdir().unwrap();
+    let path = store_path(temp.path());
+    let mut row = at_revision("remote-1", "1");
+    row.read = true;
+    row.dismissed = true;
+    row.muted = true;
+    row.action_data
+        .insert("semantic".to_string(), "abc".to_string());
+    row.action_data.insert(
+        "entry".to_string(),
+        r#"{"title":"Fix it","summary":"sase-1abc — Fix it","revision":1}"#
+            .to_string(),
+    );
+    rewrite_notifications(&path, &[row]).unwrap();
+
+    let mut incoming = at_revision("remote-1", "2");
+    incoming.notes = vec!["plus-one refresh".to_string()];
+    incoming.read = false;
+    incoming.dismissed = false;
+    incoming.resurfaced_at = Some("2026-05-02T00:00:00+00:00".to_string());
+    incoming
+        .action_data
+        .insert("semantic".to_string(), "abc".to_string());
+    incoming.action_data.insert(
+        "entry".to_string(),
+        r#"{"title":"Fix it","summary":"sase-1abc [+1] — Fix it","revision":2}"#
+            .to_string(),
+    );
+    let outcome =
+        reconcile_notification_rows(&path, &semantic_request(vec![incoming]))
+            .unwrap();
+    assert_eq!(outcome.resurfaced, 0);
+    assert_eq!(outcome.updated, 1);
+
+    let stored = only_row(&path);
+    assert!(stored.dismissed);
+    assert!(stored.read);
+    assert!(stored.muted);
+    assert_eq!(stored.action_data[REVISION_KEY], "2");
+    assert_eq!(stored.notes, vec!["plus-one refresh".to_string()]);
+    assert_eq!(stored.timestamp, "2026-05-01T01:02:03+00:00");
+    assert!(stored.resurfaced_at.is_none());
+}
+
+#[test]
+fn changed_semantic_digest_resurfaces_once() {
+    let temp = tempdir().unwrap();
+    let path = store_path(temp.path());
+    let mut row = at_revision("remote-1", "1");
+    row.read = true;
+    row.dismissed = true;
+    row.action_data
+        .insert("semantic".to_string(), "abc".to_string());
+    rewrite_notifications(&path, &[row]).unwrap();
+
+    let mut incoming = at_revision("remote-1", "2");
+    incoming.resurfaced_at = Some("2026-05-02T00:00:00+00:00".to_string());
+    incoming
+        .action_data
+        .insert("semantic".to_string(), "def".to_string());
+    let outcome =
+        reconcile_notification_rows(&path, &semantic_request(vec![incoming]))
+            .unwrap();
+    assert_eq!(outcome.resurfaced, 1);
+
+    let stored = only_row(&path);
+    assert!(!stored.dismissed);
+    assert!(!stored.read);
+    assert_eq!(
+        stored.resurfaced_at.as_deref(),
+        Some("2026-05-02T00:00:00+00:00")
+    );
+}
+
+#[test]
+fn adopting_a_semantic_baseline_is_quiet_when_raw_revision_is_unchanged() {
+    let temp = tempdir().unwrap();
+    let path = store_path(temp.path());
+    let mut row = at_revision("remote-1", "1");
+    row.read = true;
+    row.dismissed = true;
+    rewrite_notifications(&path, &[row]).unwrap();
+
+    let mut incoming = at_revision("remote-1", "1");
+    incoming.read = false;
+    incoming.dismissed = false;
+    incoming
+        .action_data
+        .insert("semantic".to_string(), "abc".to_string());
+    let outcome =
+        reconcile_notification_rows(&path, &semantic_request(vec![incoming]))
+            .unwrap();
+    assert_eq!(outcome.resurfaced, 0);
+    assert_eq!(outcome.updated, 1);
+
+    let stored = only_row(&path);
+    assert!(stored.dismissed);
+    assert!(stored.read);
+    assert_eq!(stored.action_data["semantic"], "abc");
 }

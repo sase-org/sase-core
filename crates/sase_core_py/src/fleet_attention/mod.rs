@@ -9,10 +9,13 @@ use crate::fleet::{
 
 use pyo3::wrap_pyfunction;
 use sase_core::fleet_attention_context::{
-    compare_fleet_attention_semantics, evaluate_local_identity_coverage,
+    compare_fleet_attention_semantics, decide_fleet_attention_inbox_activity,
+    decide_fleet_attention_inbox_policies, evaluate_local_identity_coverage,
     project_fleet_attention_context, validate_fleet_attention_context,
     FleetAttentionContextError, FleetAttentionContextFactsWire,
-    FleetAttentionContextWire, FleetAttentionLocalCoverageRequestWire,
+    FleetAttentionContextWire, FleetAttentionInboxActivityRequestWire,
+    FleetAttentionInboxPolicyRequestWire,
+    FleetAttentionLocalCoverageRequestWire,
     FleetAttentionSemanticCompareRequestWire,
 };
 
@@ -283,6 +286,38 @@ fn py_fleet_evaluate_attention_identity_coverage<'py>(
     fleet_wire_to_py(py, &result)
 }
 
+#[pyfunction]
+#[pyo3(name = "fleet_decide_attention_inbox_policies")]
+fn py_fleet_decide_attention_inbox_policies<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request: FleetAttentionInboxPolicyRequestWire = fleet_wire_from_pydict(
+        request,
+        "fleet attention inbox policy request",
+    )?;
+    let result = py
+        .allow_threads(|| decide_fleet_attention_inbox_policies(&request))
+        .map_err(fleet_attention_context_error_to_pyerr)?;
+    fleet_wire_to_py(py, &result)
+}
+
+#[pyfunction]
+#[pyo3(name = "fleet_decide_attention_inbox_activity")]
+fn py_fleet_decide_attention_inbox_activity<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request: FleetAttentionInboxActivityRequestWire =
+        fleet_wire_from_pydict(
+            request,
+            "fleet attention inbox activity request",
+        )?;
+    let result =
+        py.allow_threads(|| decide_fleet_attention_inbox_activity(&request));
+    fleet_wire_to_py(py, &result)
+}
+
 pub(crate) fn register_fleet_attention(
     m: &Bound<'_, PyModule>,
 ) -> PyResult<()> {
@@ -311,6 +346,14 @@ pub(crate) fn register_fleet_attention(
     m.add_function(wrap_pyfunction!(py_fleet_compare_attention_semantics, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_fleet_evaluate_attention_identity_coverage,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        py_fleet_decide_attention_inbox_policies,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        py_fleet_decide_attention_inbox_activity,
         m
     )?)?;
     Ok(())

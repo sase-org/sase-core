@@ -370,7 +370,8 @@ pub struct UnreadCompletionIndexWire {
 /// on-disk value, the row takes the input's `read`, `dismissed` and
 /// `resurfaced_at` instead of keeping the on-disk state, so a new revision
 /// resurfaces even a user dismissal. An equal value leaves dismissals as the
-/// marker rules decide; `None` disables the check.
+/// marker rules decide; `None` disables the check. `semantic_change_key`
+/// and `legacy_entry_key` optionally refine that into Quiet vs Resurface.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationReconcileRequestWire {
     #[serde(default)]
@@ -381,6 +382,16 @@ pub struct NotificationReconcileRequestWire {
     /// and callers that never send it keep today's behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resurface_on_change_key: Option<String>,
+    /// Optional `action_data` key holding a semantic digest. When set, equal
+    /// values keep on-disk browsing even if `resurface_on_change_key` moved.
+    /// Unrelated writers omit it and keep today's raw-revision behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_change_key: Option<String>,
+    /// Optional `action_data` key holding a JSON entry used only when an
+    /// incoming semantic digest is a new baseline and the raw revision also
+    /// moved. Unrelated writers omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_entry_key: Option<String>,
     /// When true, copy `files` from the input row onto the on-disk row.
     /// Default false so existing callers never move evidence links.
     /// Does not touch timestamps or delivery cursors.

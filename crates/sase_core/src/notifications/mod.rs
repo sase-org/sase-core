@@ -4,6 +4,7 @@ pub(crate) mod generation;
 pub mod mobile;
 mod payloads;
 pub mod pending_actions;
+mod reconcile_activity;
 pub mod rules;
 pub mod store;
 pub mod tabs;

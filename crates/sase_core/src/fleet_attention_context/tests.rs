@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value as JsonValue};
 
 use super::{
-    compare_fleet_attention_semantics, evaluate_local_identity_coverage,
+    compare_fleet_attention_semantics, decide_fleet_attention_inbox_activity,
+    decide_fleet_attention_inbox_policies, evaluate_local_identity_coverage,
     project_fleet_attention_context, validate_fleet_attention_context,
     validate_fleet_attention_context_read_request,
     validate_fleet_attention_context_read_response,
@@ -11,12 +12,14 @@ use super::{
     FleetAttentionContextReadItemWire, FleetAttentionContextReadOutcomeWire,
     FleetAttentionContextReadRequestWire,
     FleetAttentionContextReadResponseWire, FleetAttentionContextReadResultWire,
-    FleetAttentionIdentityCoverageWire,
+    FleetAttentionIdentityCoverageWire, FleetAttentionInboxActivityRequestWire,
+    FleetAttentionInboxPolicyItemWire, FleetAttentionInboxPolicyRequestWire,
     FleetAttentionLocalCoverageDecisionWire,
     FleetAttentionLocalCoverageRequestWire, FleetAttentionSemanticChangeWire,
     FleetAttentionSemanticCompareRequestWire,
     FLEET_ATTENTION_CONTEXT_MAX_TARGETS,
     FLEET_ATTENTION_CONTEXT_SCHEMA_VERSION,
+    FLEET_ATTENTION_INBOX_PANEL_ATTENTION, FLEET_ATTENTION_INBOX_PANEL_BEADS,
 };
 use crate::fleet_attention::{
     project_fleet_attention, FleetAttentionKindWire,
@@ -561,4 +564,172 @@ fn legacy_raw_revision_and_serialized_entry_match_pre_change_fixture() {
     let serialized = serde_json::to_vec(&actual).unwrap();
     let deserialized: JsonValue = serde_json::from_slice(&serialized).unwrap();
     assert_eq!(deserialized, actual);
+}
+
+fn policy_item(
+    context: Option<super::FleetAttentionContextWire>,
+) -> FleetAttentionInboxPolicyItemWire {
+    let (origin, request_id, raw_revision) = match &context {
+        Some(context) => (
+            context.request_key.origin_installation_id.clone(),
+            context.request_key.request_id.clone(),
+            context.raw_revision,
+        ),
+        None => (installation(), "notif-1".to_string(), 1),
+    };
+    FleetAttentionInboxPolicyItemWire {
+        origin_installation_id: origin,
+        request_id,
+        raw_revision,
+        context: context.map(|value| serde_json::to_value(value).unwrap()),
+    }
+}
+
+fn policy_request(
+    local_project_ids: Vec<&str>,
+    inventory_complete: bool,
+    items: Vec<FleetAttentionInboxPolicyItemWire>,
+) -> FleetAttentionInboxPolicyRequestWire {
+    FleetAttentionInboxPolicyRequestWire {
+        schema_version: FLEET_ATTENTION_CONTEXT_SCHEMA_VERSION,
+        local_project_ids: local_project_ids
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        inventory_complete,
+        items,
+    }
+}
+
+#[test]
+fn covered_echo_is_suppressed() {
+    let context = project(
+        "TaskTriage",
+        "sase-1abc — Fix the inbox echo",
+        fixture("task_triage_v3"),
+    );
+    let decisions = decide_fleet_attention_inbox_policies(&policy_request(
+        vec!["sase"],
+        true,
+        vec![policy_item(Some(context))],
+    ))
+    .unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert!(decisions[0].suppress);
+    assert_eq!(decisions[0].panel, FLEET_ATTENTION_INBOX_PANEL_BEADS);
+    assert_eq!(
+        decisions[0].coverage,
+        Some(FleetAttentionLocalCoverageDecisionWire::Covered)
+    );
+}
+
+#[test]
+fn unregistered_disabled_mixed_incomplete_and_failed_coverage_are_retained() {
+    let single = project(
+        "TaskTriage",
+        "sase-1abc — Fix the inbox echo",
+        fixture("task_triage_v3"),
+    );
+    let cleanup = project(
+        "BeadStaleCleanup",
+        "Stale task cleanup",
+        fixture("bead_stale_cleanup_complete"),
+    );
+    let mut omitted = fixture("bead_stale_cleanup_complete");
+    omitted["payload"]["omitted_count"] = json!(4);
+    let incomplete = project("BeadStaleCleanup", "Stale task cleanup", omitted);
+
+    let uncovered = &decide_fleet_attention_inbox_policies(&policy_request(
+        vec!["roost"],
+        true,
+        vec![policy_item(Some(single.clone()))],
+    ))
+    .unwrap()[0];
+    assert!(!uncovered.suppress);
+    assert_eq!(uncovered.panel, FLEET_ATTENTION_INBOX_PANEL_BEADS);
+    assert_eq!(
+        uncovered.coverage,
+        Some(FleetAttentionLocalCoverageDecisionWire::Uncovered)
+    );
+
+    let unknown = &decide_fleet_attention_inbox_policies(&policy_request(
+        vec!["sase"],
+        false,
+        vec![policy_item(Some(single))],
+    ))
+    .unwrap()[0];
+    assert!(!unknown.suppress);
+    assert_eq!(
+        unknown.coverage,
+        Some(FleetAttentionLocalCoverageDecisionWire::Unknown)
+    );
+
+    let mixed = &decide_fleet_attention_inbox_policies(&policy_request(
+        vec!["sase"],
+        true,
+        vec![policy_item(Some(cleanup))],
+    ))
+    .unwrap()[0];
+    assert!(!mixed.suppress);
+    assert_eq!(
+        mixed.coverage,
+        Some(FleetAttentionLocalCoverageDecisionWire::Mixed)
+    );
+
+    let incomplete = &decide_fleet_attention_inbox_policies(&policy_request(
+        vec!["sase", "bob-cli"],
+        true,
+        vec![policy_item(Some(incomplete))],
+    ))
+    .unwrap()[0];
+    assert!(!incomplete.suppress);
+    assert_eq!(
+        incomplete.coverage,
+        Some(FleetAttentionLocalCoverageDecisionWire::Incomplete)
+    );
+}
+
+#[test]
+fn missing_or_invalid_context_keeps_legacy_attention_panel() {
+    let missing = &decide_fleet_attention_inbox_policies(&policy_request(
+        vec!["sase"],
+        true,
+        vec![policy_item(None)],
+    ))
+    .unwrap()[0];
+    assert!(!missing.suppress);
+    assert_eq!(missing.panel, FLEET_ATTENTION_INBOX_PANEL_ATTENTION);
+    assert!(missing.semantic_digest.is_none());
+
+    let invalid = FleetAttentionInboxPolicyItemWire {
+        origin_installation_id: installation(),
+        request_id: "notif-1".to_string(),
+        raw_revision: 1,
+        context: Some(json!({"not": "a context"})),
+    };
+    let invalid = &decide_fleet_attention_inbox_policies(&policy_request(
+        vec!["sase"],
+        true,
+        vec![invalid],
+    ))
+    .unwrap()[0];
+    assert!(!invalid.suppress);
+    assert_eq!(invalid.panel, FLEET_ATTENTION_INBOX_PANEL_ATTENTION);
+}
+
+#[test]
+fn inbox_activity_binding_matches_leaf_policy() {
+    let quiet = decide_fleet_attention_inbox_activity(
+        &FleetAttentionInboxActivityRequestWire {
+            on_disk_semantic: Some("abc".to_string()),
+            incoming_semantic: Some("abc".to_string()),
+            raw_revision_changed: true,
+            on_disk_entry_json: None,
+            incoming_entry_json: None,
+        },
+    );
+    assert_eq!(
+        quiet,
+        crate::remote_attention_activity::RemoteAttentionActivity::Quiet
+    );
 }

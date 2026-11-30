@@ -1,10 +1,19 @@
 //! Bead-gate attention context: identity, coverage, and semantic fingerprints.
 
 mod coverage;
+mod inbox;
 mod projection;
 mod wire;
 
 pub use coverage::evaluate_local_identity_coverage;
+pub use inbox::{
+    decide_fleet_attention_inbox_activity,
+    decide_fleet_attention_inbox_policies,
+    FleetAttentionInboxActivityRequestWire,
+    FleetAttentionInboxPolicyDecisionWire, FleetAttentionInboxPolicyItemWire,
+    FleetAttentionInboxPolicyRequestWire,
+    FLEET_ATTENTION_INBOX_PANEL_ATTENTION, FLEET_ATTENTION_INBOX_PANEL_BEADS,
+};
 pub use projection::{
     compare_fleet_attention_semantics, project_fleet_attention_context,
 };
