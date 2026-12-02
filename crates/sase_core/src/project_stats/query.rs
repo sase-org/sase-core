@@ -600,10 +600,11 @@ fn portfolio_from_rows(
     health: output::CoverageHealth,
 ) -> ProjectStatsPortfolioWire {
     use super::aggregate::{
-        attribute_rows, attribution_coverage, lifetime,
-        output_from_attributions, rows_in_output_range, unavailable_lifetime,
-        unavailable_output, unique_by_sha,
+        attribute_rows, attribution_coverage, check_output_invariants,
+        lifetime, output_from_attributions, rows_in_output_range,
+        unavailable_lifetime, unavailable_output, unique_by_sha,
     };
+    use super::pace::pace;
     let unique = unique_by_sha(rows.iter().copied());
     let in_range =
         rows_in_output_range(&unique, request.start_ts, request.end_ts);
@@ -619,10 +620,17 @@ fn portfolio_from_rows(
     let (output, lifetime) = if health.measured == 0 {
         (unavailable_output(coverage.clone()), unavailable_lifetime())
     } else {
-        (
-            output_from_attributions(&attributions, coverage.clone()),
-            lifetime(&unique, request.now_ts, &request.timezone),
-        )
+        let mut output =
+            output_from_attributions(&attributions, coverage.clone());
+        output.pace = Some(pace(
+            &unique,
+            &in_range,
+            request.start_ts,
+            request.end_ts,
+            &request.timezone,
+        ));
+        debug_assert!(check_output_invariants(&output).is_ok());
+        (output, lifetime(&unique, request.now_ts, &request.timezone))
     };
     ProjectStatsPortfolioWire {
         models: output.models.clone(),

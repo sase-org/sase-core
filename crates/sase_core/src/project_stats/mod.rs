@@ -14,6 +14,7 @@ mod facet;
 mod git;
 mod history;
 mod output;
+mod pace;
 mod plans;
 mod query;
 mod records;
@@ -30,6 +31,8 @@ mod code_query_tests;
 mod counter_tests;
 #[cfg(test)]
 mod directory_tests;
+#[cfg(test)]
+mod pace_tests;
 #[cfg(test)]
 mod plans_tests;
 #[cfg(test)]
@@ -55,16 +58,16 @@ pub use wire::{
     ProjectStatsIssueWire, ProjectStatsLanguageWire, ProjectStatsLifetimeWire,
     ProjectStatsModelKindWire, ProjectStatsModelWire,
     ProjectStatsNotCountedReasonWire, ProjectStatsNotCountedWire,
-    ProjectStatsOutputWire, ProjectStatsPatchWire, ProjectStatsPlanCountsWire,
-    ProjectStatsPlanStorageWire, ProjectStatsPlanStoreWire,
-    ProjectStatsPortfolioWire, ProjectStatsProjectSpecWire,
-    ProjectStatsProjectStateWire, ProjectStatsProjectWire,
-    ProjectStatsRangeWire, ProjectStatsRefWire, ProjectStatsRepoKindWire,
-    ProjectStatsRepoSpecWire, ProjectStatsRepoStatusWire,
-    ProjectStatsRepoTierWire, ProjectStatsRepoWire, ProjectStatsRequestWire,
-    ProjectStatsResponseWire, ProjectStatsRoleCountWire, ProjectStatsRunsWire,
-    ProjectStatsSelectionWire, ProjectStatsSnapshotWire,
-    ProjectStatsUnknownReasonCountWire, PROJECT_STATS_CLASSIFIER_VERSION,
-    PROJECT_STATS_ENGINE_VERSION, PROJECT_STATS_METRIC_POLICY_VERSION,
-    PROJECT_STATS_WIRE_SCHEMA_VERSION,
+    ProjectStatsOutputWire, ProjectStatsPaceWire, ProjectStatsPatchWire,
+    ProjectStatsPlanCountsWire, ProjectStatsPlanStorageWire,
+    ProjectStatsPlanStoreWire, ProjectStatsPortfolioWire,
+    ProjectStatsProjectSpecWire, ProjectStatsProjectStateWire,
+    ProjectStatsProjectWire, ProjectStatsRangeWire, ProjectStatsRefWire,
+    ProjectStatsRepoKindWire, ProjectStatsRepoSpecWire,
+    ProjectStatsRepoStatusWire, ProjectStatsRepoTierWire, ProjectStatsRepoWire,
+    ProjectStatsRequestWire, ProjectStatsResponseWire,
+    ProjectStatsRoleCountWire, ProjectStatsRunsWire, ProjectStatsSelectionWire,
+    ProjectStatsSnapshotWire, ProjectStatsUnknownReasonCountWire,
+    PROJECT_STATS_CLASSIFIER_VERSION, PROJECT_STATS_ENGINE_VERSION,
+    PROJECT_STATS_METRIC_POLICY_VERSION, PROJECT_STATS_WIRE_SCHEMA_VERSION,
 };

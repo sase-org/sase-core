@@ -283,6 +283,17 @@ fn shared_history_is_deduplicated_within_and_across_projects() {
         .unwrap();
     assert_eq!(primary.output.as_ref().unwrap().commits, Some(1));
     assert_eq!(cloned.output.as_ref().unwrap().commits, Some(1));
+    let daily: u64 = response.projects[0]
+        .output
+        .as_ref()
+        .unwrap()
+        .pace
+        .as_ref()
+        .unwrap()
+        .daily
+        .iter()
+        .sum();
+    assert_eq!(daily, 1);
 }
 
 #[test]
@@ -536,6 +547,10 @@ fn empty_repository_is_measured_zero() {
     let lifetime = response.projects[0].lifetime.as_ref().unwrap();
     assert_eq!(output.commits, Some(0));
     assert_eq!(output.agent_share, None);
+    let pace = output.pace.as_ref().expect("measured empty pace");
+    assert_eq!(pace.daily, Vec::<u64>::new());
+    assert_eq!(pace.window_days, 0.0);
+    assert_eq!(pace.commits_per_day, 0.0);
     assert_eq!(lifetime.commits, Some(0));
     assert_eq!(lifetime.first_commit_ts, None);
     assert_eq!(
@@ -882,6 +897,10 @@ fn all_missing_sources_serialize_null_counts() {
         serde_json::Value::Null
     );
     assert_eq!(
+        json["projects"][0]["output"]["pace"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
         json["projects"][0]["output"]["agent_commits"],
         serde_json::Value::Null
     );
@@ -932,6 +951,292 @@ fn empty_range_on_nonempty_history_is_measured_zero() {
         response.projects[0].lifetime.as_ref().unwrap().commits,
         Some(1)
     );
+}
+
+fn ny(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
+    New_York
+        .with_ymd_and_hms(year, month, day, hour, minute, 0)
+        .unwrap()
+        .timestamp()
+}
+
+#[test]
+fn seven_day_query_reports_eight_daily_buckets_and_a_quiet_day() {
+    let fixture = init_repo();
+    commit_at(
+        &fixture.repo,
+        "old.txt",
+        "old\n",
+        "before range",
+        ny(2026, 9, 1, 12, 0),
+        ny(2026, 9, 1, 12, 0),
+    );
+    let in_range = [
+        (ny(2026, 10, 9, 18, 0), "d0.txt"),
+        (ny(2026, 10, 10, 12, 0), "d1.txt"),
+        (ny(2026, 10, 12, 12, 0), "d3.txt"),
+        (ny(2026, 10, 13, 12, 0), "d4.txt"),
+        (ny(2026, 10, 14, 12, 0), "d5.txt"),
+        (ny(2026, 10, 15, 12, 0), "d6.txt"),
+        (ny(2026, 10, 16, 12, 0), "d7.txt"),
+    ];
+    for (ts, name) in in_range {
+        commit_at(&fixture.repo, name, "x\n", name, ts, ts);
+    }
+    let start = ny(2026, 10, 9, 15, 0);
+    let end = ny(2026, 10, 16, 15, 0);
+    let cache = cache_dir();
+    let response = query_project_stats(&request(
+        vec![project(
+            "alpha",
+            vec![repo_spec("code", &fixture.repo)],
+            Vec::new(),
+        )],
+        start,
+        end,
+        end,
+        &cache.path().to_string_lossy(),
+    ))
+    .unwrap();
+    let output = response.projects[0].output.as_ref().unwrap();
+    check_output_invariants(output).unwrap();
+    let pace = output.pace.as_ref().unwrap();
+    assert_eq!(output.commits, Some(7));
+    assert_eq!(pace.window_days, 7.0);
+    assert_eq!(pace.daily.len(), 8);
+    assert_eq!(pace.daily[2], 0);
+    assert_eq!(pace.daily.iter().sum::<u64>(), 7);
+    assert_eq!(pace.first_day, "2026-10-09");
+}
+
+#[test]
+fn query_clamps_window_start_to_first_commit_local_midnight() {
+    let fixture = init_repo();
+    let first = ny(2026, 10, 12, 10, 30);
+    commit_at(&fixture.repo, "first.txt", "f\n", "first", first, first);
+    commit_at(
+        &fixture.repo,
+        "later.txt",
+        "l\n",
+        "later",
+        ny(2026, 10, 15, 8, 0),
+        ny(2026, 10, 15, 8, 0),
+    );
+    let start = ny(2026, 10, 9, 15, 0);
+    let end = ny(2026, 10, 16, 15, 0);
+    let cache = cache_dir();
+    let response = query_project_stats(&request(
+        vec![project(
+            "alpha",
+            vec![repo_spec("code", &fixture.repo)],
+            Vec::new(),
+        )],
+        start,
+        end,
+        end,
+        &cache.path().to_string_lossy(),
+    ))
+    .unwrap();
+    let output = response.projects[0].output.as_ref().unwrap();
+    check_output_invariants(output).unwrap();
+    let pace = output.pace.as_ref().unwrap();
+    assert_eq!(pace.window_start_ts, ny(2026, 10, 12, 0, 0));
+    assert_eq!(pace.first_day, "2026-10-12");
+}
+
+#[test]
+fn all_time_query_does_not_start_in_1970() {
+    let fixture = init_repo();
+    let first = ny(2026, 6, 1, 14, 0);
+    commit_at(&fixture.repo, "first.txt", "f\n", "first", first, first);
+    let end = ny(2026, 6, 8, 14, 0);
+    let cache = cache_dir();
+    let response = query_project_stats(&request(
+        vec![project(
+            "alpha",
+            vec![repo_spec("code", &fixture.repo)],
+            Vec::new(),
+        )],
+        0,
+        end,
+        end,
+        &cache.path().to_string_lossy(),
+    ))
+    .unwrap();
+    let pace = response.projects[0]
+        .output
+        .as_ref()
+        .unwrap()
+        .pace
+        .as_ref()
+        .unwrap();
+    assert_eq!(pace.window_start_ts, ny(2026, 6, 1, 0, 0));
+    assert_eq!(pace.first_day, "2026-06-01");
+}
+
+#[test]
+fn sub_day_query_does_not_extrapolate_the_rate() {
+    let fixture = init_repo();
+    commit_at(
+        &fixture.repo,
+        "a.txt",
+        "a\n",
+        "a",
+        ny(2026, 10, 14, 11, 0),
+        ny(2026, 10, 14, 11, 0),
+    );
+    commit_at(
+        &fixture.repo,
+        "b.txt",
+        "b\n",
+        "b",
+        ny(2026, 10, 14, 12, 0),
+        ny(2026, 10, 14, 12, 0),
+    );
+    let start = ny(2026, 10, 14, 10, 0);
+    let end = ny(2026, 10, 14, 16, 0);
+    let cache = cache_dir();
+    let response = query_project_stats(&request(
+        vec![project(
+            "alpha",
+            vec![repo_spec("code", &fixture.repo)],
+            Vec::new(),
+        )],
+        start,
+        end,
+        end,
+        &cache.path().to_string_lossy(),
+    ))
+    .unwrap();
+    let output = response.projects[0].output.as_ref().unwrap();
+    check_output_invariants(output).unwrap();
+    let pace = output.pace.as_ref().unwrap();
+    assert_eq!(output.commits, Some(2));
+    assert_eq!(pace.commits_per_day, 2.0);
+    assert!(pace.window_days < 1.0);
+}
+
+#[test]
+fn history_after_the_range_is_an_empty_pace_window() {
+    let fixture = init_repo();
+    commit_at(
+        &fixture.repo,
+        "later.txt",
+        "l\n",
+        "later",
+        ny(2026, 10, 20, 12, 0),
+        ny(2026, 10, 20, 12, 0),
+    );
+    let start = ny(2026, 10, 9, 15, 0);
+    let end = ny(2026, 10, 16, 15, 0);
+    let cache = cache_dir();
+    let response = query_project_stats(&request(
+        vec![project(
+            "alpha",
+            vec![repo_spec("code", &fixture.repo)],
+            Vec::new(),
+        )],
+        start,
+        end,
+        end,
+        &cache.path().to_string_lossy(),
+    ))
+    .unwrap();
+    let output = response.projects[0].output.as_ref().unwrap();
+    check_output_invariants(output).unwrap();
+    let pace = output.pace.as_ref().unwrap();
+    assert_eq!(output.commits, Some(0));
+    assert_eq!(pace.daily, Vec::<u64>::new());
+    assert_eq!(pace.window_days, 0.0);
+    assert_eq!(pace.commits_per_day, 0.0);
+}
+
+#[test]
+fn query_buckets_by_committer_date_not_author_date() {
+    let fixture = init_repo();
+    commit_at(
+        &fixture.repo,
+        "before.txt",
+        "b\n",
+        "before range",
+        ny(2026, 10, 8, 12, 0),
+        ny(2026, 10, 8, 12, 0),
+    );
+    let author = ny(2026, 10, 9, 23, 0);
+    let committer = ny(2026, 10, 10, 1, 0);
+    commit_at(
+        &fixture.repo,
+        "split.txt",
+        "s\n",
+        "split clocks",
+        author,
+        committer,
+    );
+    let start = ny(2026, 10, 9, 0, 0);
+    let end = ny(2026, 10, 12, 0, 0);
+    let cache = cache_dir();
+    let response = query_project_stats(&request(
+        vec![project(
+            "alpha",
+            vec![repo_spec("code", &fixture.repo)],
+            Vec::new(),
+        )],
+        start,
+        end,
+        end,
+        &cache.path().to_string_lossy(),
+    ))
+    .unwrap();
+    let pace = response.projects[0]
+        .output
+        .as_ref()
+        .unwrap()
+        .pace
+        .as_ref()
+        .unwrap();
+    assert_eq!(pace.daily, vec![0, 1, 0]);
+}
+
+#[test]
+fn portfolio_pace_anchors_to_the_earliest_first_commit() {
+    let older = init_repo();
+    commit_at(
+        &older.repo,
+        "old.txt",
+        "o\n",
+        "older first",
+        ny(2026, 10, 5, 10, 0),
+        ny(2026, 10, 5, 10, 0),
+    );
+    let newer = init_repo();
+    commit_at(
+        &newer.repo,
+        "new.txt",
+        "n\n",
+        "newer first",
+        ny(2026, 10, 12, 10, 0),
+        ny(2026, 10, 12, 10, 0),
+    );
+    let start = ny(2026, 10, 1, 0, 0);
+    let end = ny(2026, 10, 20, 0, 0);
+    let cache = cache_dir();
+    let response = query_project_stats(&request(
+        vec![
+            project("alpha", vec![repo_spec("newer", &newer.repo)], Vec::new()),
+            project("beta", vec![repo_spec("older", &older.repo)], Vec::new()),
+        ],
+        start,
+        end,
+        end,
+        &cache.path().to_string_lossy(),
+    ))
+    .unwrap();
+    let portfolio = response.portfolio.output.as_ref().unwrap();
+    check_output_invariants(portfolio).unwrap();
+    let pace = portfolio.pace.as_ref().unwrap();
+    assert_eq!(pace.window_start_ts, ny(2026, 10, 5, 0, 0));
+    assert_eq!(pace.first_day, "2026-10-05");
+    assert_eq!(portfolio.commits, Some(2));
 }
 
 #[test]

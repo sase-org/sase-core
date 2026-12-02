@@ -96,6 +96,40 @@ pub struct ProjectStatsOutputWire {
     pub models: Vec<ProjectStatsModelWire>,
     pub commit_coverage: ProjectStatsCoverageWire,
     pub plan_coverage: ProjectStatsCoverageWire,
+    /// Null when Output is unavailable (`commits` is null). A measured empty
+    /// history is a zero pace, not a dash.
+    #[serde(default)]
+    pub pace: Option<ProjectStatsPaceWire>,
+}
+
+/// Average commits per 24-hour day over the effective Output window.
+///
+/// Window start is the later of the request `start_ts` and the start of the
+/// local day (request timezone) of the subject's first commit. "First commit"
+/// is the minimum committer timestamp over unique history, matching Output's
+/// committer-time counting. A DST gap at midnight uses the earliest valid
+/// instant on that date. The start is clamped to at most `end_ts`. Window end
+/// is the request `end_ts`.
+///
+/// `window_days` is `(window_end_ts - window_start_ts) / 86_400`, so each day
+/// is 24 elapsed hours. `commits_per_day` is
+/// `commits / max(window_days, 1.0)`, so a window shorter than one day never
+/// extrapolates upward.
+///
+/// `daily` is Output commits per local calendar date from the local date of
+/// the window start through the local date of `window_end_ts - 1`, inclusive,
+/// with zero-filled gaps. `first_day` is the `YYYY-MM-DD` local date of
+/// `daily[0]`. An empty window (no history, or history that starts after the
+/// range ends) gives `daily = []`, `window_days = 0.0`, and
+/// `commits_per_day = 0.0`. `sum(daily)` equals Output `commits`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectStatsPaceWire {
+    pub window_start_ts: i64,
+    pub window_end_ts: i64,
+    pub window_days: f64,
+    pub commits_per_day: f64,
+    pub first_day: String,
+    pub daily: Vec<u64>,
 }
 
 /// Plan counts remain nullable until the plan source is measured.

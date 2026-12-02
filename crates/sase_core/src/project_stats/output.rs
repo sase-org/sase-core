@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 
 use super::aggregate::{
-    attribute_rows, attribution_coverage, lifetime, output_from_attributions,
-    rows_in_output_range, unavailable_lifetime, unavailable_output,
-    unique_by_sha,
+    attribute_rows, attribution_coverage, check_output_invariants, lifetime,
+    output_from_attributions, rows_in_output_range, unavailable_lifetime,
+    unavailable_output, unique_by_sha,
 };
 use super::git::ResolvedRepo;
 use super::history::HistoryOutcome;
+use super::pace::pace;
 use super::wire::{
     ProjectStatsCoverageWire, ProjectStatsIssueWire, ProjectStatsLifetimeWire,
     ProjectStatsOutputWire, ProjectStatsRefWire, ProjectStatsRepoStatusWire,
@@ -123,8 +124,17 @@ fn project_from_code_rows(
         health.unavailable,
         &attributions,
     );
+    let mut output = output_from_attributions(&attributions, coverage);
+    output.pace = Some(pace(
+        &unique_code,
+        &in_range,
+        context.request.start_ts,
+        context.request.end_ts,
+        &context.request.timezone,
+    ));
+    debug_assert!(check_output_invariants(&output).is_ok());
     (
-        output_from_attributions(&attributions, coverage),
+        output,
         lifetime(
             &unique_code,
             context.request.now_ts,
@@ -185,8 +195,17 @@ fn measure_repo(
                 u64::from(status == ProjectStatsRepoStatusWire::Unavailable),
                 &attributions,
             );
+            let mut output = output_from_attributions(&attributions, coverage);
+            output.pace = Some(pace(
+                &rows,
+                &in_range,
+                context.request.start_ts,
+                context.request.end_ts,
+                &context.request.timezone,
+            ));
+            debug_assert!(check_output_invariants(&output).is_ok());
             (
-                Some(output_from_attributions(&attributions, coverage)),
+                Some(output),
                 Some(lifetime(
                     &rows,
                     context.request.now_ts,

@@ -18,7 +18,7 @@ pub use response::{
     ProjectStatsFileExclusionWire, ProjectStatsFileRoleWire,
     ProjectStatsIssueWire, ProjectStatsLanguageWire, ProjectStatsLifetimeWire,
     ProjectStatsModelKindWire, ProjectStatsModelWire, ProjectStatsOutputWire,
-    ProjectStatsPatchWire, ProjectStatsPlanCountsWire,
+    ProjectStatsPaceWire, ProjectStatsPatchWire, ProjectStatsPlanCountsWire,
     ProjectStatsPortfolioWire, ProjectStatsProjectWire, ProjectStatsRangeWire,
     ProjectStatsRefWire, ProjectStatsRepoStatusWire, ProjectStatsRepoTierWire,
     ProjectStatsRepoWire, ProjectStatsResponseWire, ProjectStatsRoleCountWire,

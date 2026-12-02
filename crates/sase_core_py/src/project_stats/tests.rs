@@ -137,6 +137,14 @@ fn project_stats_query_round_trips_a_nontrivial_repo() {
         assert!(value["projects"][0]["code"].is_null());
         assert!(value["projects"][0]["runs"].is_null());
         assert!(value["projects"][0]["output"]["commits"].is_number());
+        let pace = &value["projects"][0]["output"]["pace"];
+        assert!(pace["commits_per_day"].is_number());
+        assert!(pace["window_days"].is_number());
+        assert!(pace["first_day"].is_string());
+        let daily = pace["daily"].as_array().expect("pace.daily");
+        let daily_sum: u64 =
+            daily.iter().map(|value| value.as_u64().unwrap()).sum();
+        assert_eq!(daily_sum, 1);
         assert!(value["fingerprint"].as_str().unwrap().len() > 16);
     });
 }
@@ -190,6 +198,7 @@ fn project_stats_query_serializes_null_counts_for_unavailable_sources() {
         let value = py_to_json_value(&result).unwrap();
         assert!(value["projects"][0]["output"].is_object());
         assert!(value["projects"][0]["output"]["commits"].is_null());
+        assert!(value["projects"][0]["output"]["pace"].is_null());
         assert!(value["projects"][0]["lifetime"]["commits"].is_null());
         assert!(value["portfolio"]["output"]["commits"].is_null());
         assert!(value["projects"][0]["code"].is_null());

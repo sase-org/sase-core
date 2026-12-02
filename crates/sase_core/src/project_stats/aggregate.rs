@@ -118,6 +118,7 @@ pub(crate) fn unavailable_output(
         models: Vec::new(),
         commit_coverage,
         plan_coverage: ProjectStatsCoverageWire::default(),
+        pace: None,
     }
 }
 
@@ -233,6 +234,7 @@ pub(crate) fn output_from_attributions(
         models: model_table(attributions),
         commit_coverage,
         plan_coverage: ProjectStatsCoverageWire::default(),
+        pace: None,
     };
     debug_assert!(check_output_invariants(&output).is_ok());
     output
@@ -433,7 +435,8 @@ pub(crate) fn check_output_invariants(
                     .to_owned(),
             );
         }
-        return check_plan_invariants(output);
+        check_plan_invariants(output)?;
+        return check_pace_invariants(output);
     };
     let agent_commits = output
         .agent_commits
@@ -487,7 +490,57 @@ pub(crate) fn check_output_invariants(
             "agent share is null for a measured nonzero denominator".to_owned()
         );
     }
-    check_plan_invariants(output)
+    check_plan_invariants(output)?;
+    check_pace_invariants(output)
+}
+
+fn check_pace_invariants(
+    output: &ProjectStatsOutputWire,
+) -> Result<(), String> {
+    match (output.commits, output.pace.as_ref()) {
+        (None, Some(_)) => {
+            Err("unavailable output must not report pace".to_owned())
+        }
+        (None, None) | (Some(_), None) => Ok(()),
+        (Some(commits), Some(pace)) => {
+            if pace.window_start_ts > pace.window_end_ts {
+                return Err("pace window starts after it ends".to_owned());
+            }
+            if pace.window_days < 0.0 {
+                return Err("pace window_days is negative".to_owned());
+            }
+            let daily_sum: u64 = pace.daily.iter().copied().sum();
+            if daily_sum != commits {
+                return Err(format!(
+                    "pace daily sums to {daily_sum}, expected {commits}"
+                ));
+            }
+            let empty_window = pace.window_start_ts == pace.window_end_ts;
+            if empty_window != pace.daily.is_empty() {
+                return Err(
+                    "pace daily is empty exactly when the window is empty"
+                        .to_owned(),
+                );
+            }
+            if empty_window {
+                if pace.window_days != 0.0 || pace.commits_per_day != 0.0 {
+                    return Err(
+                        "empty pace window must have zero days and rate"
+                            .to_owned(),
+                    );
+                }
+            } else {
+                let expected = commits as f64 / pace.window_days.max(1.0);
+                if (pace.commits_per_day - expected).abs() > 1e-9 {
+                    return Err(
+                        "commits_per_day does not match commits / max(window_days, 1)"
+                            .to_owned(),
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 fn check_plan_invariants(

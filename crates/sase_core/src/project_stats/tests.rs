@@ -148,6 +148,14 @@ fn response_fixture() -> ProjectStatsResponseWire {
             measured_repos: 1,
             ..ProjectStatsCoverageWire::default()
         },
+        pace: Some(ProjectStatsPaceWire {
+            window_start_ts: 1_700_000_000,
+            window_end_ts: 1_700_086_400,
+            window_days: 1.0,
+            commits_per_day: 4.0,
+            first_day: "2023-11-14".to_owned(),
+            daily: vec![4],
+        }),
     };
     let lifetime = ProjectStatsLifetimeWire {
         first_commit_ts: Some(1_600_000_000),
