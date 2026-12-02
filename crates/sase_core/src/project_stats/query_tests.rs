@@ -1358,3 +1358,59 @@ fn validate_sase_checkout(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn kathmandu_gap_query_reports_exact_start_on_all_subject_levels() {
+    let fixture = init_repo();
+    let first_ts: i64 = 504902100;
+    commit_at(
+        &fixture.repo,
+        "first.txt",
+        "f\n",
+        "first",
+        first_ts,
+        first_ts,
+    );
+    let start = 0;
+    let end: i64 = 505073700;
+    let cache = cache_dir();
+    let mut req = request(
+        vec![project(
+            "alpha",
+            vec![repo_spec("code", &fixture.repo)],
+            Vec::new(),
+        )],
+        start,
+        end,
+        end,
+        &cache.path().to_string_lossy(),
+    );
+    req.timezone = "Asia/Kathmandu".to_owned();
+    let response = query_project_stats(&req).unwrap();
+    let expected_start: i64 = 504901800;
+    let expected_days = 171900.0 / 86_400.0;
+    for output in [
+        response.projects[0]
+            .repos
+            .iter()
+            .find(|repo| repo.tier == ProjectStatsRepoTierWire::Code)
+            .and_then(|repo| repo.output.as_ref())
+            .expect("repo pace"),
+        response.projects[0].output.as_ref().expect("project pace"),
+        response.portfolio.output.as_ref().expect("portfolio pace"),
+    ] {
+        check_output_invariants(output).unwrap();
+        let pace = output.pace.as_ref().unwrap();
+        assert_eq!(pace.window_start_ts, expected_start);
+        assert_eq!(pace.window_end_ts, end);
+        assert!((pace.window_days - expected_days).abs() < 1e-9);
+        assert!((pace.commits_per_day - 1.0 / expected_days).abs() < 1e-9);
+        assert_eq!(pace.first_day, "1986-01-01");
+        assert_eq!(pace.daily, vec![1, 0]);
+        assert_eq!(pace.daily.iter().sum::<u64>(), 1);
+    }
+    assert_eq!(
+        response.projects[0].output.as_ref().unwrap().commits,
+        Some(1)
+    );
+}

@@ -281,3 +281,98 @@ fn pre_pace_output_json_still_deserializes() {
     assert_eq!(output.commits, Some(4));
     assert!(output.pace.is_none());
 }
+
+#[test]
+fn kathmandu_midnight_gap_resolves_to_first_valid_instant() {
+    let tzname = "Asia/Kathmandu";
+    // One commit at 1986-01-01T00:20:00+05:45; midnight does not exist.
+    // First valid instant on that date is 00:15 (+05:45).
+    let first_ts: i64 = 504902100;
+    let end_ts: i64 = 505073700;
+    let expected_start: i64 = 504901800;
+    // Sanity: the fixture really is a gap midnight in the checked-in tz data.
+    let tz: chrono_tz::Tz = tzname.parse().unwrap();
+    assert!(matches!(
+        tz.from_local_datetime(
+            &chrono::NaiveDate::from_ymd_opt(1986, 1, 1)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+        ),
+        chrono::LocalResult::None
+    ));
+    let history = vec![row(1, first_ts, first_ts)];
+    let all = refs(&history);
+    let in_range = rows_in_output_range(&all, 0, end_ts);
+    let block = pace(&all, &in_range, 0, end_ts, tzname);
+    assert_eq!(block.window_start_ts, expected_start);
+    assert_eq!(block.window_end_ts, end_ts);
+    let expected_days = 171900.0 / 86_400.0;
+    assert!((block.window_days - expected_days).abs() < 1e-9);
+    assert!((block.commits_per_day - 1.0 / expected_days).abs() < 1e-9);
+    assert_eq!(block.first_day, "1986-01-01");
+    assert_eq!(block.daily, vec![1, 0]);
+    assert_eq!(block.daily.iter().sum::<u64>(), 1);
+    check_output_invariants(&measured(1, block)).unwrap();
+}
+
+#[test]
+fn monrovia_midnight_gap_ends_at_non_minute_boundary() {
+    let tzname = "Africa/Monrovia";
+    // 1972-01-07 midnight does not exist; the first valid instant is
+    // 00:44:30 (+00:00), timestamp 63593070.
+    let tz: chrono_tz::Tz = tzname.parse().unwrap();
+    assert!(matches!(
+        tz.from_local_datetime(
+            &chrono::NaiveDate::from_ymd_opt(1972, 1, 7)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+        ),
+        chrono::LocalResult::None
+    ));
+    let first_ts: i64 = 63594000;
+    let end_ts: i64 = 63676800;
+    let expected_start: i64 = 63593070;
+    let history = vec![row(1, first_ts, first_ts)];
+    let all = refs(&history);
+    let in_range = rows_in_output_range(&all, 0, end_ts);
+    let block = pace(&all, &in_range, 0, end_ts, tzname);
+    assert_eq!(block.window_start_ts, expected_start);
+    assert_eq!(block.first_day, "1972-01-07");
+    assert_eq!(block.daily, vec![1]);
+    assert_eq!(block.daily.iter().sum::<u64>(), 1);
+    // The sub-day elapsed window keeps the one-day floor for the rate.
+    assert!(block.window_days < 1.0);
+    assert_eq!(block.commits_per_day, 1.0);
+    check_output_invariants(&measured(1, block)).unwrap();
+}
+
+#[test]
+fn ambiguous_midnight_uses_the_earlier_instant() {
+    let tzname = "America/Havana";
+    // 2023-11-05 midnight is ambiguous (fall-back at 01:00 -> 00:00).
+    let tz: chrono_tz::Tz = tzname.parse().unwrap();
+    let midnight = chrono::NaiveDate::from_ymd_opt(2023, 11, 5)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap();
+    let (earlier, later) = match tz.from_local_datetime(&midnight) {
+        chrono::LocalResult::Ambiguous(first, second) => (
+            first.timestamp().min(second.timestamp()),
+            first.timestamp().max(second.timestamp()),
+        ),
+        other => panic!("expected ambiguous Havana midnight, got {other:?}"),
+    };
+    assert_eq!(earlier, 1699156800);
+    assert_eq!(later, 1699160400);
+    let noon: i64 = 1699203600;
+    let end_ts: i64 = 1699246800;
+    let history = vec![row(1, noon, noon)];
+    let all = refs(&history);
+    let in_range = rows_in_output_range(&all, 0, end_ts);
+    let block = pace(&all, &in_range, 0, end_ts, tzname);
+    assert_eq!(block.window_start_ts, earlier);
+    assert_eq!(block.first_day, "2023-11-05");
+    check_output_invariants(&measured(1, block)).unwrap();
+}

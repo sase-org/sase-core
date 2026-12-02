@@ -98,8 +98,17 @@ fn start_of_local_day(date: NaiveDate, tz: Tz) -> Option<i64> {
             Some(earliest.timestamp().min(latest.timestamp()))
         }
         LocalResult::None => {
-            for hour in 1..24 {
-                let candidate = date.and_hms_opt(hour, 0, 0)?;
+            // Midnight falls in a DST gap: resolve the earliest valid local
+            // instant on this date with one-second precision. The bound is one
+            // full day, so transitions at non-hour and non-minute boundaries
+            // (for example Asia/Kathmandu 00:15 or Africa/Monrovia 00:44:30)
+            // resolve exactly instead of rounding up to the next whole hour.
+            for offset_secs in 1..86400 {
+                let candidate =
+                    midnight + chrono::Duration::seconds(offset_secs);
+                if candidate.date() != date {
+                    break;
+                }
                 match tz.from_local_datetime(&candidate) {
                     LocalResult::Single(datetime) => {
                         return Some(datetime.timestamp());
