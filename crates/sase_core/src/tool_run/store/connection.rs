@@ -7,7 +7,7 @@
 
 use super::super::wire::{
     TOOL_RUN_DEFAULT_BUSY_TIMEOUT, TOOL_RUN_MAX_BUSY_TIMEOUT,
-    TOOL_RUN_WIRE_SCHEMA_VERSION,
+    TOOL_RUN_WAL_TRUNCATE_THRESHOLD_BYTES, TOOL_RUN_WIRE_SCHEMA_VERSION,
 };
 use super::super::{lock_paths, ToolRunError};
 use crate::store_lock::{acquire_store_lock, LockMode, StoreLockError};
@@ -367,6 +367,14 @@ struct BusyConnection {
 }
 
 impl BusyConnection {
+    /// Point the SQLite busy handler at a new absolute deadline.
+    ///
+    /// The handler holds a raw pointer into this boxed `Instant`, so the
+    /// update happens in place and the pointer stays valid.
+    fn reset_deadline(&mut self, deadline: Instant) {
+        *self.deadline = deadline;
+    }
+
     fn new(
         connection: Connection,
         deadline: Instant,
@@ -464,6 +472,23 @@ fn contention_backoff(budget: &BusyBudget, attempt: u32) {
 pub(super) fn with_write_store<T>(
     store_path: &Path,
     busy_timeout: Duration,
+    operation: impl FnMut(&mut Connection) -> Result<T, ToolRunError>,
+) -> Result<T, ToolRunError> {
+    with_write_store_inner(
+        store_path,
+        busy_timeout,
+        TOOL_RUN_WAL_TRUNCATE_THRESHOLD_BYTES,
+        operation,
+    )
+}
+
+/// Test-injectable write boundary. Production callers use
+/// `TOOL_RUN_WAL_TRUNCATE_THRESHOLD_BYTES` through `with_write_store`;
+/// tests pass a small limit so the truncation path runs fast.
+pub(super) fn with_write_store_inner<T>(
+    store_path: &Path,
+    busy_timeout: Duration,
+    wal_limit_bytes: u64,
     mut operation: impl FnMut(&mut Connection) -> Result<T, ToolRunError>,
 ) -> Result<T, ToolRunError> {
     let budget = BusyBudget::new(busy_timeout);
@@ -481,14 +506,25 @@ pub(super) fn with_write_store<T>(
             }));
         }
         attempt_owed = false;
-        match open_write_store(store_path, &budget)
-            .and_then(|mut conn| operation(&mut conn))
-        {
+        match open_write_store(store_path, &budget, wal_limit_bytes).and_then(
+            |mut conn| {
+                let value = operation(&mut conn)?;
+                maintain_wal_bounded(
+                    &mut conn,
+                    store_path,
+                    &budget,
+                    wal_limit_bytes,
+                );
+                Ok(value)
+            },
+        ) {
             Ok(value) => return Ok(value),
             Err(error) if is_transient_contention(&error) => {
                 // Replay is safe: callers commit inside `operation`, and a
                 // rusqlite `Transaction` rolls back on drop when commit did
                 // not succeed. Busy never means a committed effect.
+                // Maintenance runs after commit and never returns an error,
+                // so it cannot trigger this retry.
                 last_busy = Some(error);
                 attempt = attempt.saturating_add(1);
                 contention_backoff(&budget, attempt);
@@ -507,6 +543,48 @@ pub(super) fn with_write_store<T>(
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Short allowance for the post-commit TRUNCATE checkpoint. While a
+/// TRUNCATE checkpoint waits for readers it holds the WAL writer lock, so
+/// an unbounded wait would stall other writers. The cap keeps maintenance
+/// from consuming the operation's remaining budget.
+const WAL_CHECKPOINT_ALLOWANCE: Duration = Duration::from_millis(25);
+
+/// Best-effort post-commit WAL truncation. Runs on the same connection
+/// after `operation` committed, when the `-wal` file exceeds the limit.
+///
+/// Never changes the operation's result: a busy or failed checkpoint, or a
+/// checkpoint that reports `busy = 1` because a reader holds its snapshot,
+/// is silently ignored, and the operation is never retried for maintenance.
+fn maintain_wal_bounded(
+    conn: &mut BusyConnection,
+    store_path: &Path,
+    budget: &BusyBudget,
+    wal_limit_bytes: u64,
+) {
+    let wal_path = sqlite_sidecar_path(store_path, "-wal");
+    let size = match fs::metadata(&wal_path) {
+        Ok(metadata) => metadata.len(),
+        Err(_) => return,
+    };
+    if size <= wal_limit_bytes {
+        return;
+    }
+    let remaining = budget.remaining();
+    if remaining.is_zero() {
+        return;
+    }
+    conn.reset_deadline(
+        Instant::now() + remaining.min(WAL_CHECKPOINT_ALLOWANCE),
+    );
+    let checkpoint: Result<(i64, i64, i64), rusqlite::Error> =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        });
+    // Best effort: ignore busy, failed, and reader-blocked (`busy = 1`)
+    // checkpoints alike. The next write retries when the WAL is still large.
+    let _ = checkpoint;
 }
 
 pub(crate) fn with_read_store<T>(
@@ -635,6 +713,7 @@ fn sqlite_sidecar_path(store_path: &Path, suffix: &str) -> PathBuf {
 fn open_write_store(
     store_path: &Path,
     budget: &BusyBudget,
+    wal_limit_bytes: u64,
 ) -> Result<BusyConnection, ToolRunError> {
     if let Some(parent) = store_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -648,6 +727,10 @@ fn open_write_store(
     enable_wal_mode(&conn, budget.deadline)?;
     conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    // Cap the WAL file's high-water mark so ordinary WAL restarts also
+    // shrink the file. Frame size is `page_size + 24`; the limit is a byte
+    // count, matching the post-commit truncation threshold.
+    conn.pragma_update(None, "journal_size_limit", wal_limit_bytes as i64)?;
     ensure_current_schema(&mut conn, true)?;
     Ok(conn)
 }

@@ -23,11 +23,24 @@ pub const TOOL_RUN_MAX_BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 /// WAL recovery, and last-connection checkpoint, and `sqlite3_open_v2`
 /// returns that busy without honoring `busy_timeout`. Production opens skip
 /// checkpoint-on-close (with persist-WAL) so last-close is not that lock.
-/// 250 ms is ~100× the measured recovery window once an already-current
-/// store skips redundant schema writes, and stays inside interactive
-/// latency. Callers that pass `Duration::ZERO` receive this default.
-/// Increasing the timeout alone is not the contention fix.
+///
+/// WAL recovery time scales with WAL length (about 0.34 ms/MB measured:
+/// 0.284 s for an 826 MB WAL). The 250 ms budget assumes the bounded WAL
+/// this store maintains: post-commit `wal_checkpoint(TRUNCATE)` above
+/// `TOOL_RUN_WAL_TRUNCATE_THRESHOLD_BYTES` plus `journal_size_limit` keep
+/// cold opens to single-digit milliseconds. Without the bound, recovery
+/// alone exceeds the budget, so the truncation — not a larger timeout —
+/// is the contention fix. Callers that pass `Duration::ZERO` receive this
+/// default.
 pub const TOOL_RUN_DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// WAL size above which a write connection runs a best-effort
+/// `wal_checkpoint(TRUNCATE)` after its commit.
+///
+/// Frame size is `page_size + 24` bytes, so a plain file-size check is
+/// sufficient: truncation brings the file back to zero, and the high-water
+/// mark only grows between truncations.
+pub const TOOL_RUN_WAL_TRUNCATE_THRESHOLD_BYTES: u64 = 16 * 1024 * 1024;
 
 pub const TOOL_RUN_DEFAULT_SUMMARY_DAYS: u32 = 180;
 pub const TOOL_RUN_DEFAULT_DETAIL_DAYS: u32 = 60;

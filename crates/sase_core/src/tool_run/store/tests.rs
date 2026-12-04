@@ -33,6 +33,7 @@ mod reconcile_owner;
 mod staged_join;
 mod triage;
 mod triage_stage;
+mod wal_bound;
 
 fn definition() -> ToolDefinitionWire {
     ToolDefinitionWire {
