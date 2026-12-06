@@ -127,6 +127,11 @@ enum ResolverLiveness {
 }
 
 /// Decide how to repair a resolving hijack record.
+///
+/// A `vacated` successor observation — the reserved successor exited without
+/// acknowledging and no live process holds the workspace — returns to held
+/// once the resolver is dead and the record passes the stale threshold, the
+/// same gates that guard every other return-to-held arm.
 pub fn hijack_recovery_reconcile(
     record: &AgentHijackRecordWire,
     facts: &AgentHijackReconcileFactsWire,
@@ -181,9 +186,12 @@ pub fn hijack_recovery_reconcile(
     }
 
     let successor = &facts.successor;
-    // A proven-not-dispatched observation carries no successor evidence to
-    // mistake for a name; it must reach the return-to-held branch below.
-    if successor.name_only && successor.kind != HIJACK_SUCCESSOR_NOT_DISPATCHED
+    // A proven-not-dispatched or vacated observation carries no successor
+    // evidence to mistake for a name; it must reach the return-to-held branch
+    // below.
+    if successor.name_only
+        && successor.kind != HIJACK_SUCCESSOR_NOT_DISPATCHED
+        && successor.kind != HIJACK_SUCCESSOR_VACATED
     {
         return Ok(retain(
             "uncertain",
@@ -254,6 +262,11 @@ pub fn hijack_recovery_reconcile(
         HIJACK_SUCCESSOR_NOT_DISPATCHED => Ok(return_to_held_with_code(
             "not_dispatched",
             "the admission journal proves the reserved request was never dispatched; return to held",
+            record,
+        )),
+        HIJACK_SUCCESSOR_VACATED => Ok(return_to_held_with_code(
+            "successor_vacated",
+            "the reserved successor exited without acknowledging and no live process holds the workspace; return to held",
             record,
         )),
         other => Ok(retain(
@@ -645,5 +658,74 @@ mod tests {
         let decision = hijack_recovery_reconcile(&record, &observed).unwrap();
         assert_eq!(decision.outcome, HIJACK_RECONCILE_KEEP_RESOLVING);
         assert_eq!(decision.code.as_deref(), Some("too_young"));
+    }
+
+    #[test]
+    fn vacated_dead_resolver_returns_to_held() {
+        let mut record = resolving();
+        record.launch_identity = Some("launch-abc".to_owned());
+        record.admission_request_id = Some("req-1".to_owned());
+        let mut observed = facts();
+        observed.successor = AgentHijackSuccessorObservationWire {
+            kind: HIJACK_SUCCESSOR_VACATED.to_owned(),
+            name: Some("agent.2".to_owned()),
+            ..Default::default()
+        };
+        let decision = hijack_recovery_reconcile(&record, &observed).unwrap();
+        assert_eq!(decision.outcome, HIJACK_RECONCILE_RETURN_TO_HELD);
+        assert_eq!(decision.code.as_deref(), Some("successor_vacated"));
+    }
+
+    #[test]
+    fn vacated_live_resolver_keeps_resolving() {
+        let mut record = resolving();
+        record.launch_identity = Some("launch-abc".to_owned());
+        let mut observed = facts();
+        observed.resolver.pid_live = true;
+        observed.resolver.identity_matches = true;
+        observed.resolver.observed_pid = Some(99);
+        observed.resolver.observed_identity_token =
+            Some("boot:12345".to_owned());
+        observed.successor = AgentHijackSuccessorObservationWire {
+            kind: HIJACK_SUCCESSOR_VACATED.to_owned(),
+            name: Some("agent.2".to_owned()),
+            ..Default::default()
+        };
+        let decision = hijack_recovery_reconcile(&record, &observed).unwrap();
+        assert_eq!(decision.outcome, HIJACK_RECONCILE_KEEP_RESOLVING);
+        assert_eq!(decision.code.as_deref(), Some("live_resolver"));
+    }
+
+    #[test]
+    fn vacated_young_record_waits() {
+        let mut record = resolving();
+        record.launch_identity = Some("launch-abc".to_owned());
+        let mut observed = facts();
+        observed.resolving_age_seconds = 5.0;
+        observed.successor = AgentHijackSuccessorObservationWire {
+            kind: HIJACK_SUCCESSOR_VACATED.to_owned(),
+            name: Some("agent.2".to_owned()),
+            ..Default::default()
+        };
+        let decision = hijack_recovery_reconcile(&record, &observed).unwrap();
+        assert_eq!(decision.outcome, HIJACK_RECONCILE_KEEP_RESOLVING);
+        assert_eq!(decision.code.as_deref(), Some("too_young"));
+    }
+
+    #[test]
+    fn vacated_name_only_returns_to_held() {
+        let mut record = resolving();
+        record.launch_identity = Some("launch-abc".to_owned());
+        record.admission_request_id = Some("req-1".to_owned());
+        let mut observed = facts();
+        observed.successor = AgentHijackSuccessorObservationWire {
+            kind: HIJACK_SUCCESSOR_VACATED.to_owned(),
+            name: Some("agent.2".to_owned()),
+            name_only: true,
+            ..Default::default()
+        };
+        let decision = hijack_recovery_reconcile(&record, &observed).unwrap();
+        assert_eq!(decision.outcome, HIJACK_RECONCILE_RETURN_TO_HELD);
+        assert_eq!(decision.code.as_deref(), Some("successor_vacated"));
     }
 }

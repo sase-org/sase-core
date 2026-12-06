@@ -101,6 +101,12 @@ pub const HIJACK_SUCCESSOR_UNCERTAIN: &str = "uncertain";
 /// (missing, cancelled, or terminally failed/rejected) and no ack, child
 /// metadata, or successor artifacts exist.
 pub const HIJACK_SUCCESSOR_NOT_DISPATCHED: &str = "not_dispatched";
+/// The admission request is terminal (`launched`, not in flight), no bootstrap
+/// ack exists, the reserved successor's process is proven gone or was never
+/// located, and the held workspace has no live owner other than the recorded
+/// held owner. Classified by sase, which observes and classifies while Rust
+/// decides.
+pub const HIJACK_SUCCESSOR_VACATED: &str = "vacated";
 
 /// Reconciliation outcomes. `retain_with_error` keeps custody.
 pub const HIJACK_RECONCILE_KEEP_RESOLVING: &str = "keep_resolving";
