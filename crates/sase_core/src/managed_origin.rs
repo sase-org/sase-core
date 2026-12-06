@@ -6,6 +6,7 @@ pub const MANAGED_ORIGIN_RECONCILIATION_WIRE_SCHEMA_VERSION: u32 = 1;
 
 pub const MANAGED_ORIGIN_ACTION_NONE: &str = "none";
 pub const MANAGED_ORIGIN_ACTION_REWRITE: &str = "rewrite";
+pub const MANAGED_ORIGIN_ACTION_RESTORE: &str = "restore";
 pub const MANAGED_ORIGIN_ACTION_FAIL: &str = "fail";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +29,8 @@ pub struct ManagedOriginReconciliationRequestWire {
     pub origin_url: Option<String>,
     #[serde(default)]
     pub origin_read_error: Option<String>,
+    #[serde(default)]
+    pub origin_missing: bool,
     #[serde(default)]
     pub origin_points_at_primary: bool,
     #[serde(default)]
@@ -75,18 +78,6 @@ pub fn decide_managed_origin_reconciliation(
         );
     }
 
-    let origin = clean_option(&request.origin_url);
-    if origin.is_none() {
-        return fail(
-            format!(
-                "managed checkout origin for {} could not be read{}",
-                format_checkout(&request.checkout_dir),
-                format_error_suffix(&request.origin_read_error)
-            ),
-            vec![format_checkout_diagnostic(request)],
-        );
-    }
-
     let canonical = clean_option(&request.canonical_remote_url);
     let Some(canonical) = canonical else {
         return fail(
@@ -104,6 +95,38 @@ pub fn decide_managed_origin_reconciliation(
             format!(
                 "primary checkout origin for {} resolves to the primary checkout path; fix the primary checkout's origin before using managed workspaces",
                 format_checkout(&request.primary_checkout_dir)
+            ),
+            vec![format_checkout_diagnostic(request)],
+        );
+    }
+
+    if request.origin_missing {
+        return ManagedOriginReconciliationDecisionWire {
+            schema_version: MANAGED_ORIGIN_RECONCILIATION_WIRE_SCHEMA_VERSION,
+            action: MANAGED_ORIGIN_ACTION_RESTORE.to_string(),
+            reason: format!(
+                "managed checkout origin for {} is missing; restore from primary checkout origin before provider selection",
+                format_checkout(&request.checkout_dir)
+            ),
+            rewrite_origin_url: Some(canonical.to_string()),
+            rewrite_push_urls: vec![],
+            diagnostics: vec![
+                format_checkout_diagnostic(request),
+                format!(
+                    "missing origin for checkout {}",
+                    format_checkout(&request.checkout_dir)
+                ),
+            ],
+        };
+    }
+
+    let origin = clean_option(&request.origin_url);
+    if origin.is_none() {
+        return fail(
+            format!(
+                "managed checkout origin for {} could not be read{}",
+                format_checkout(&request.checkout_dir),
+                format_error_suffix(&request.origin_read_error)
             ),
             vec![format_checkout_diagnostic(request)],
         );
@@ -355,6 +378,74 @@ mod tests {
     #[test]
     fn primary_origin_resolving_to_primary_fails() {
         let mut req = request();
+        req.canonical_remote_points_at_primary = true;
+
+        let decision = decide_managed_origin_reconciliation(&req);
+
+        assert_eq!(decision.action, MANAGED_ORIGIN_ACTION_FAIL);
+        assert!(decision
+            .reason
+            .contains("resolves to the primary checkout path"));
+    }
+
+    #[test]
+    fn missing_origin_is_restored_from_canonical_remote() {
+        let mut req = request();
+        req.origin_url = None;
+        req.origin_read_error = Some("origin missing".to_string());
+        req.origin_missing = true;
+        req.origin_matches_canonical = false;
+        req.effective_push_urls = vec![];
+        req.effective_push_urls_pointing_at_primary = vec![];
+        req.explicit_push_urls = vec![];
+        req.explicit_push_urls_pointing_at_primary = vec![];
+
+        let decision = decide_managed_origin_reconciliation(&req);
+
+        assert_eq!(decision.action, MANAGED_ORIGIN_ACTION_RESTORE);
+        assert_eq!(
+            decision.rewrite_origin_url.as_deref(),
+            Some("git@github.com:org/repo.git")
+        );
+        assert!(decision.rewrite_push_urls.is_empty());
+        assert!(decision
+            .diagnostics
+            .iter()
+            .any(|value| value.contains("/work/repo_2")));
+    }
+
+    #[test]
+    fn unreadable_origin_without_missing_flag_still_fails() {
+        let mut req = request();
+        req.origin_url = None;
+        req.origin_read_error = Some("could not read".to_string());
+        req.origin_missing = false;
+
+        let decision = decide_managed_origin_reconciliation(&req);
+
+        assert_eq!(decision.action, MANAGED_ORIGIN_ACTION_FAIL);
+        assert!(decision.reason.contains("could not be read"));
+    }
+
+    #[test]
+    fn missing_origin_with_unavailable_canonical_fails() {
+        let mut req = request();
+        req.origin_url = None;
+        req.origin_missing = true;
+        req.canonical_remote_url = None;
+        req.canonical_remote_error = Some("no origin".to_string());
+
+        let decision = decide_managed_origin_reconciliation(&req);
+
+        assert_eq!(decision.action, MANAGED_ORIGIN_ACTION_FAIL);
+        assert!(decision.reason.contains("primary checkout's origin"));
+    }
+
+    #[test]
+    fn missing_origin_with_primary_pointing_canonical_fails() {
+        let mut req = request();
+        req.origin_url = None;
+        req.origin_missing = true;
         req.canonical_remote_points_at_primary = true;
 
         let decision = decide_managed_origin_reconciliation(&req);
