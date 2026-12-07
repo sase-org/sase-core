@@ -41,13 +41,14 @@ use super::wire::{
     AgentArtifactRecordWire, AgentArtifactScanOptionsWire,
     AgentArtifactScanStatsWire, AgentArtifactScanWire, AgentClanContextWire,
     AgentMetaWire, AgentSessionTurnGateWire, AgentSessionTurnMonitorWire,
-    AgentSessionTurnWire, CreatedEpicWire, DoneMarkerWire,
+    AgentSessionTurnWire, BareWaitWire, CreatedEpicWire, DoneMarkerWire,
     FinalizerStatusInstanceWire, FinalizerStatusRunnerWire,
     FinalizerStatusSummaryWire, GateExecutionFailureWire,
     ImportedSourceOwnerWire, OutputVariableValue, PendingQuestionMarkerWire,
     PlanPathMarkerWire, PromptStepMarkerWire, RunningMarkerWire, UsedMacroWire,
-    WaitEpicFollowEntryWire, WaitTurnBindingWire, WaitingMarkerWire,
-    WorkflowStateWire, WorkflowStepStateWire, AGENT_SCAN_WIRE_SCHEMA_VERSION,
+    WaitEpicFollowEntryWire, WaitIdentityTargetWire, WaitTurnBindingWire,
+    WaitingMarkerWire, WorkflowStateWire, WorkflowStepStateWire,
+    AGENT_SCAN_WIRE_SCHEMA_VERSION,
 };
 use crate::project_spec::{
     list_project_records, preferred_project_spec_path,
@@ -2235,6 +2236,152 @@ fn coerce_wait_turn_bindings(
     bindings
 }
 
+/// Maximum `wait_identity_targets` entries kept on the scan wire.
+const WAIT_IDENTITY_TARGETS_MAX_ENTRIES: usize = 64;
+
+const BARE_WAIT_RULE_PREVIOUS_PROMPT: &str = "previous_prompt";
+const BARE_WAIT_RULE_LATEST_NAMED: &str = "latest_named";
+
+fn wait_identity_target_from_object(
+    obj: &Map<String, Value>,
+) -> Option<WaitIdentityTargetWire> {
+    Some(WaitIdentityTargetWire {
+        artifact_dir: trimmed_nonempty(obj.get("artifact_dir"))?,
+        name: trimmed_nonempty(obj.get("name")),
+        requested: trimmed_nonempty(obj.get("requested")),
+        target: trimmed_nonempty(obj.get("target")),
+        project_name: trimmed_nonempty(obj.get("project_name")),
+        timestamp: trimmed_nonempty(obj.get("timestamp")),
+    })
+}
+
+fn wait_identity_target_from_record(
+    value: &Value,
+) -> Option<WaitIdentityTargetWire> {
+    let obj = value.as_object()?;
+    if coerce_bool_truthy(obj.get("history_only")) {
+        return None;
+    }
+    wait_identity_target_from_object(obj)
+}
+
+fn push_unique_wait_identity_target(
+    targets: &mut Vec<WaitIdentityTargetWire>,
+    seen: &mut BTreeSet<String>,
+    target: WaitIdentityTargetWire,
+) -> bool {
+    if !seen.insert(target.artifact_dir.clone()) {
+        return targets.len() >= WAIT_IDENTITY_TARGETS_MAX_ENTRIES;
+    }
+    targets.push(target);
+    targets.len() >= WAIT_IDENTITY_TARGETS_MAX_ENTRIES
+}
+
+/// Coerce `wait_identity_targets` leniently. An explicit compact field
+/// wins when present; otherwise the scanner derives from
+/// `wait_for_artifacts`. `history_only` records are skipped. First
+/// `artifact_dir` wins; cap 64. A malformed entry never fails the scan.
+fn coerce_wait_identity_targets(
+    data: &Map<String, Value>,
+) -> Vec<WaitIdentityTargetWire> {
+    if let Some(value) = data.get("wait_identity_targets") {
+        return match value {
+            Value::Array(items) => {
+                let mut targets = Vec::new();
+                let mut seen = BTreeSet::new();
+                for item in items {
+                    let Some(obj) = item.as_object() else {
+                        continue;
+                    };
+                    let Some(target) = wait_identity_target_from_object(obj)
+                    else {
+                        continue;
+                    };
+                    if push_unique_wait_identity_target(
+                        &mut targets,
+                        &mut seen,
+                        target,
+                    ) {
+                        break;
+                    }
+                }
+                targets
+            }
+            _ => Vec::new(),
+        };
+    }
+    let mut targets = Vec::new();
+    let mut seen = BTreeSet::new();
+    let Some(Value::Array(items)) = data.get("wait_for_artifacts") else {
+        return targets;
+    };
+    for item in items {
+        let Some(target) = wait_identity_target_from_record(item) else {
+            continue;
+        };
+        if push_unique_wait_identity_target(&mut targets, &mut seen, target) {
+            return targets;
+        }
+    }
+    targets
+}
+
+fn bare_wait_from_object(obj: &Map<String, Value>) -> Option<BareWaitWire> {
+    let rule = trimmed_nonempty(obj.get("rule"))?;
+    if rule != BARE_WAIT_RULE_PREVIOUS_PROMPT
+        && rule != BARE_WAIT_RULE_LATEST_NAMED
+    {
+        return None;
+    }
+    let name = trimmed_nonempty(obj.get("name"));
+    let artifact_dir = trimmed_nonempty(obj.get("artifact_dir"));
+    if name.is_none() && artifact_dir.is_none() {
+        return None;
+    }
+    Some(BareWaitWire {
+        rule,
+        name,
+        artifact_dir,
+        project_name: trimmed_nonempty(obj.get("project_name")),
+        timestamp: trimmed_nonempty(obj.get("timestamp")),
+    })
+}
+
+fn synthesize_bare_wait_from_predecessor(
+    obj: &Map<String, Value>,
+) -> Option<BareWaitWire> {
+    let name = trimmed_nonempty(obj.get("name"));
+    let artifact_dir = trimmed_nonempty(obj.get("artifact_dir"));
+    if name.is_none() && artifact_dir.is_none() {
+        return None;
+    }
+    Some(BareWaitWire {
+        rule: BARE_WAIT_RULE_PREVIOUS_PROMPT.to_string(),
+        name,
+        artifact_dir,
+        project_name: trimmed_nonempty(obj.get("project_name")),
+        timestamp: trimmed_nonempty(obj.get("timestamp")),
+    })
+}
+
+/// Coerce `bare_wait` leniently. An explicit field wins when present,
+/// including a malformed value (dropped, never synthesized). Otherwise
+/// the scanner synthesizes `previous_prompt` from
+/// `batch_predecessor_context`. Unknown `rule` values are dropped. At
+/// least one of `name` / `artifact_dir` is required.
+fn coerce_bare_wait(data: &Map<String, Value>) -> Option<BareWaitWire> {
+    if let Some(value) = data.get("bare_wait") {
+        return match value {
+            Value::Object(obj) => bare_wait_from_object(obj),
+            _ => None,
+        };
+    }
+    match data.get("batch_predecessor_context") {
+        Some(Value::Object(obj)) => synthesize_bare_wait_from_predecessor(obj),
+        _ => None,
+    }
+}
+
 /// Read and validate the stored `%tab` placement for one meta object.
 ///
 /// The raw value is canonicalized (trimmed, lowercased) through
@@ -2440,6 +2587,8 @@ pub(super) fn agent_meta_from_object(
         autonomy,
         auto_restart: coerce_object(data.get("auto_restart")),
         wait_turn_bindings: coerce_wait_turn_bindings(data),
+        wait_identity_targets: coerce_wait_identity_targets(data),
+        bare_wait: coerce_bare_wait(data),
     }
 }
 
@@ -2811,6 +2960,7 @@ fn waiting_marker_from_object(data: &Map<String, Value>) -> WaitingMarkerWire {
             data.get("wait_epic_follows"),
         ),
         wait_turn_bindings: coerce_wait_turn_bindings(data),
+        wait_identity_targets: coerce_wait_identity_targets(data),
     }
 }
 
@@ -5173,6 +5323,240 @@ mod tests {
                 turn_name: "16h--gate".to_string(),
             }]
         );
+    }
+
+    #[test]
+    fn scanner_derives_wait_identity_targets_from_artifacts() {
+        let artifact_dir =
+            "/tmp/projects/sase/artifacts/ace-run/202612/06/20261206205348";
+        let meta = meta_from_pairs(&[(
+            "wait_for_artifacts",
+            json!([
+                {
+                    "schema_version": 1,
+                    "project_name": "sase",
+                    "timestamp": "261206_205348",
+                    "artifact_dir": artifact_dir,
+                    "future_field": true,
+                },
+                {
+                    "name": "planner",
+                    "target": "session",
+                },
+                {
+                    "artifact_dir": artifact_dir,
+                    "name": "should-not-win",
+                },
+                42,
+            ]),
+        )]);
+        assert_eq!(meta.name.as_deref(), Some("probe"));
+        assert_eq!(
+            meta.wait_identity_targets,
+            vec![WaitIdentityTargetWire {
+                artifact_dir: artifact_dir.to_string(),
+                name: None,
+                requested: None,
+                target: None,
+                project_name: Some("sase".to_string()),
+                timestamp: Some("261206_205348".to_string()),
+            }]
+        );
+    }
+
+    #[test]
+    fn scanner_skips_history_only_identity_targets() {
+        let live = "/tmp/live";
+        let hist = "/tmp/hist";
+        let meta = meta_from_pairs(&[(
+            "wait_for_artifacts",
+            json!([
+                {
+                    "artifact_dir": live,
+                    "name": "live",
+                },
+                {
+                    "artifact_dir": hist,
+                    "name": "hist",
+                    "history_only": true,
+                },
+            ]),
+        )]);
+        assert_eq!(
+            meta.wait_identity_targets,
+            vec![WaitIdentityTargetWire {
+                artifact_dir: live.to_string(),
+                name: Some("live".to_string()),
+                requested: None,
+                target: None,
+                project_name: None,
+                timestamp: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn scanner_caps_wait_identity_targets() {
+        let records: Vec<Value> = (0..70)
+            .map(|i| json!({"artifact_dir": format!("/tmp/t{i}")}))
+            .collect();
+        let meta = meta_from_pairs(&[("wait_for_artifacts", json!(records))]);
+        assert_eq!(meta.wait_identity_targets.len(), 64);
+        assert_eq!(meta.wait_identity_targets[0].artifact_dir, "/tmp/t0");
+        assert_eq!(meta.wait_identity_targets[63].artifact_dir, "/tmp/t63");
+    }
+
+    #[test]
+    fn scanner_prefers_explicit_wait_identity_targets() {
+        let meta = meta_from_pairs(&[
+            (
+                "wait_identity_targets",
+                json!([{
+                    "artifact_dir": "/tmp/explicit",
+                    "name": "1ks",
+                }]),
+            ),
+            (
+                "wait_for_artifacts",
+                json!([{
+                    "artifact_dir": "/tmp/derived",
+                    "name": "other",
+                }]),
+            ),
+        ]);
+        assert_eq!(
+            meta.wait_identity_targets,
+            vec![WaitIdentityTargetWire {
+                artifact_dir: "/tmp/explicit".to_string(),
+                name: Some("1ks".to_string()),
+                requested: None,
+                target: None,
+                project_name: None,
+                timestamp: None,
+            }]
+        );
+        for value in [json!("/tmp/x"), json!(42), json!(null), json!({})] {
+            assert!(meta_from_pairs(&[("wait_identity_targets", value)])
+                .wait_identity_targets
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn scanner_drops_malformed_wait_identity_targets() {
+        let meta = meta_from_pairs(&[(
+            "wait_identity_targets",
+            json!([
+                {"name": "no-dir"},
+                {"artifact_dir": "  "},
+                42,
+                {"artifact_dir": "/tmp/ok", "requested": "1ks"},
+            ]),
+        )]);
+        assert_eq!(
+            meta.wait_identity_targets,
+            vec![WaitIdentityTargetWire {
+                artifact_dir: "/tmp/ok".to_string(),
+                name: None,
+                requested: Some("1ks".to_string()),
+                target: None,
+                project_name: None,
+                timestamp: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn scanner_projects_wait_identity_targets_on_waiting_marker() {
+        let mut data = Map::new();
+        data.insert(
+            "wait_for_artifacts".to_string(),
+            json!([{
+                "artifact_dir": "/tmp/pred",
+                "project_name": "sase",
+                "timestamp": "261206_205348",
+            }]),
+        );
+        let waiting = waiting_marker_from_object(&data);
+        assert_eq!(
+            waiting.wait_identity_targets,
+            vec![WaitIdentityTargetWire {
+                artifact_dir: "/tmp/pred".to_string(),
+                name: None,
+                requested: None,
+                target: None,
+                project_name: Some("sase".to_string()),
+                timestamp: Some("261206_205348".to_string()),
+            }]
+        );
+    }
+
+    #[test]
+    fn scanner_synthesizes_bare_wait_from_batch_predecessor_context() {
+        let artifact_dir =
+            "/tmp/projects/sase/artifacts/ace-run/202612/06/20261206205348";
+        let meta = meta_from_pairs(&[(
+            "batch_predecessor_context",
+            json!({
+                "schema_version": 1,
+                "project_name": "sase",
+                "timestamp": "261206_205348",
+                "artifact_dir": artifact_dir,
+                "name": null,
+            }),
+        )]);
+        assert_eq!(
+            meta.bare_wait,
+            Some(BareWaitWire {
+                rule: "previous_prompt".to_string(),
+                name: None,
+                artifact_dir: Some(artifact_dir.to_string()),
+                project_name: Some("sase".to_string()),
+                timestamp: Some("261206_205348".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn scanner_prefers_explicit_bare_wait_over_synthesis() {
+        let meta = meta_from_pairs(&[
+            (
+                "bare_wait",
+                json!({
+                    "rule": "latest_named",
+                    "name": "1ks",
+                    "artifact_dir": "/tmp/named",
+                }),
+            ),
+            (
+                "batch_predecessor_context",
+                json!({
+                    "artifact_dir": "/tmp/pred",
+                    "name": "1kr",
+                }),
+            ),
+        ]);
+        assert_eq!(
+            meta.bare_wait,
+            Some(BareWaitWire {
+                rule: "latest_named".to_string(),
+                name: Some("1ks".to_string()),
+                artifact_dir: Some("/tmp/named".to_string()),
+                project_name: None,
+                timestamp: None,
+            })
+        );
+        for value in [
+            json!("latest_named"),
+            json!(42),
+            json!(null),
+            json!({"rule": "unknown", "name": "1ks"}),
+            json!({"rule": "latest_named"}),
+        ] {
+            assert!(meta_from_pairs(&[("bare_wait", value)])
+                .bare_wait
+                .is_none());
+        }
     }
 
     #[test]

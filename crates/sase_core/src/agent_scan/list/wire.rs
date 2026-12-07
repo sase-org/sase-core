@@ -13,8 +13,9 @@ use serde_json::{Map, Value};
 use crate::agent_scan::wire::{
     AgentArtifactIndexCompletenessWire, AgentArtifactIndexWindowWire,
     AgentArtifactScanOptionsWire, AgentArtifactScanStatsWire,
-    AgentClanContextWire, CreatedEpicWire, ImportedSourceOwnerWire,
-    WaitEpicFollowEntryWire, WaitTurnBindingWire,
+    AgentClanContextWire, BareWaitWire, CreatedEpicWire,
+    ImportedSourceOwnerWire, WaitEpicFollowEntryWire, WaitIdentityTargetWire,
+    WaitTurnBindingWire,
 };
 
 /// Schema version for the additive compact list snapshot.
@@ -208,6 +209,10 @@ pub struct AgentArtifactListMetaWire {
     #[serde(default)]
     pub wait_turn_bindings: Vec<WaitTurnBindingWire>,
     #[serde(default)]
+    pub wait_identity_targets: Vec<WaitIdentityTargetWire>,
+    #[serde(default)]
+    pub bare_wait: Option<BareWaitWire>,
+    #[serde(default)]
     pub wait_duration: Option<f64>,
     #[serde(default)]
     pub wait_until: Option<String>,
@@ -390,6 +395,8 @@ pub struct AgentArtifactListWaitingWire {
     pub wait_epic_follows: Vec<WaitEpicFollowEntryWire>,
     #[serde(default)]
     pub wait_turn_bindings: Vec<WaitTurnBindingWire>,
+    #[serde(default)]
+    pub wait_identity_targets: Vec<WaitIdentityTargetWire>,
     #[serde(default)]
     pub wait_duration: Option<f64>,
     #[serde(default)]

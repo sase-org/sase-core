@@ -781,6 +781,18 @@ pub struct AgentMetaWire {
     /// stay byte-stable and no schema bump is needed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wait_turn_bindings: Vec<WaitTurnBindingWire>,
+    /// Identity-only wait targets (`wire` phase). Projected from
+    /// `wait_for_artifacts` records with a non-empty `artifact_dir`.
+    /// Additive serde-default and omitted when empty, so existing scan
+    /// payloads stay byte-stable and no schema bump is needed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wait_identity_targets: Vec<WaitIdentityTargetWire>,
+    /// Immutable provenance for a bare `%wait`. When the meta has no
+    /// `bare_wait` the scanner synthesizes `previous_prompt` from
+    /// `batch_predecessor_context`. Additive serde-default and omitted
+    /// when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bare_wait: Option<BareWaitWire>,
 }
 
 /// One entry of `agent_meta.json`'s `created_epics` record.
@@ -842,6 +854,48 @@ pub struct WaitTurnBindingWire {
     pub name: String,
     #[serde(default)]
     pub turn_name: String,
+}
+
+/// One identity-only wait target, projected for TUI display (`wire`
+/// phase).
+///
+/// `artifact_dir` is required and non-empty. Optional label fields are
+/// omitted when absent. Projected from `wait_for_artifacts` records
+/// that have a non-empty `artifact_dir`; `history_only` records are
+/// skipped. Additive serde-default so existing scan payloads stay
+/// byte-stable and no schema bump is needed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WaitIdentityTargetWire {
+    #[serde(default)]
+    pub artifact_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+}
+
+/// Immutable provenance for a bare `%wait` (`previous_prompt` or
+/// `latest_named`). Unknown `rule` values are dropped by readers. At
+/// least one of `name` / `artifact_dir` is present. Additive
+/// serde-default and omitted when absent, so no schema bump is needed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BareWaitWire {
+    #[serde(default)]
+    pub rule: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
 }
 
 /// Runner that executed the finalizer phase (plan §3.3 C5).
@@ -1197,6 +1251,11 @@ pub struct WaitingMarkerWire {
     /// omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wait_turn_bindings: Vec<WaitTurnBindingWire>,
+    /// Identity-only wait targets (`wire` phase). Trailing for the same
+    /// key-order stability; additive serde-default and omitted when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wait_identity_targets: Vec<WaitIdentityTargetWire>,
 }
 
 impl WaitingMarkerWire {
@@ -2211,6 +2270,48 @@ mod tests {
         let encoded = serde_json::to_value(&meta).unwrap();
         assert_eq!(encoded["wait_turn_bindings"][0]["name"], "16h");
         assert_eq!(encoded["wait_turn_bindings"][0]["turn_name"], "16h--gate");
+        let decoded: AgentMetaWire = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, meta);
+    }
+
+    #[test]
+    fn agent_meta_wire_omits_empty_wait_identity_targets_and_bare_wait() {
+        let encoded = serde_json::to_value(AgentMetaWire::default()).unwrap();
+        assert!(encoded.get("wait_identity_targets").is_none());
+        assert!(encoded.get("bare_wait").is_none());
+        let waiting =
+            serde_json::to_value(WaitingMarkerWire::default()).unwrap();
+        assert!(waiting.get("wait_identity_targets").is_none());
+    }
+
+    #[test]
+    fn agent_meta_wire_round_trips_wait_identity_targets_and_bare_wait() {
+        let meta = AgentMetaWire {
+            wait_identity_targets: vec![WaitIdentityTargetWire {
+                artifact_dir: "/tmp/pred".to_string(),
+                name: None,
+                requested: None,
+                target: None,
+                project_name: Some("sase".to_string()),
+                timestamp: Some("261206_205348".to_string()),
+            }],
+            bare_wait: Some(BareWaitWire {
+                rule: "latest_named".to_string(),
+                name: Some("1ks".to_string()),
+                artifact_dir: Some("/tmp/pred".to_string()),
+                project_name: Some("sase".to_string()),
+                timestamp: Some("261206_205348".to_string()),
+            }),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(&meta).unwrap();
+        assert_eq!(
+            encoded["wait_identity_targets"][0]["artifact_dir"],
+            "/tmp/pred"
+        );
+        assert!(encoded["wait_identity_targets"][0].get("name").is_none());
+        assert_eq!(encoded["bare_wait"]["rule"], "latest_named");
+        assert_eq!(encoded["bare_wait"]["name"], "1ks");
         let decoded: AgentMetaWire = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, meta);
     }
