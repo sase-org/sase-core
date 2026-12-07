@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.4](https://github.com/sase-org/sase-core/compare/v0.46.3...v0.46.4) - 2026-12-07
+
+### Added
+
+- *(agent-scan)* add wait identity targets and bare_wait wire
+- *(managed-origin)* restore missing origin from primary URL
+
 ## [0.46.3](https://github.com/sase-org/sase-core/compare/v0.46.2...v0.46.3) - 2026-12-06
 
 ### Added
