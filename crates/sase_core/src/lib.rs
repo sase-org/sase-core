@@ -68,6 +68,7 @@ pub mod disk_pressure;
 pub mod editor;
 pub mod effort;
 pub mod effort_override;
+pub mod escalation_incident;
 pub mod external_pr;
 pub mod feature_flag_state;
 pub mod fenced_code;

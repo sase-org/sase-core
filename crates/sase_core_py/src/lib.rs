@@ -43,6 +43,7 @@ mod config;
 mod continuation;
 mod editor_completion;
 mod editor_content;
+mod escalation_incident;
 mod fleet;
 mod fleet_attention;
 mod footprint;
@@ -105,6 +106,7 @@ fn sase_core_rs(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     bead_decisions::register_bead_decisions(m)?;
     beads::register_beads(m)?;
     capability_rung::register_capability_rung(m)?;
+    escalation_incident::register_escalation_incident(m)?;
     clan_waves::register_clan_waves(m)?;
     note_attachment::register_note_attachment(m)?;
     plans::register_plans(m)?;
