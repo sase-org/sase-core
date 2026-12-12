@@ -362,6 +362,17 @@ fn py_finalizer_json_digest(value: &Bound<'_, PyAny>) -> PyResult<String> {
     core_finalizer_digest_json_value(&value).map_err(finalizer_error_to_pyerr)
 }
 
+/// Return the bounded provenance id for the config layer that declared a
+/// finalizer.
+///
+/// The id is `<layer>:<path>` (or `<layer>`) when it fits the protocol limit,
+/// and `<layer>:sha256:<digest>` otherwise.
+#[pyfunction]
+#[pyo3(name = "finalizer_provenance_id", signature = (layer, path=None))]
+fn py_finalizer_provenance_id(layer: &str, path: Option<&str>) -> String {
+    sase_core::finalizer::finalizer_provenance_id(layer, path)
+}
+
 /// Project one finalizer node view from collected artifact text.
 ///
 /// *request* must be a `FinalizerNodeViewRequestWire`-shape dict. The
@@ -849,6 +860,7 @@ pub(crate) fn register_bead_decisions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(py_assess_repository_landing_proof, m)?)?;
     m.add_function(wrap_pyfunction!(py_finalizer_json_digest, m)?)?;
+    m.add_function(wrap_pyfunction!(py_finalizer_provenance_id, m)?)?;
     m.add_function(wrap_pyfunction!(py_aggregate_finalizer_outcomes, m)?)?;
     m.add_function(wrap_pyfunction!(py_project_finalizer_node_view, m)?)?;
     m.add_function(wrap_pyfunction!(py_unscanned_wire_schema_version, m)?)?;

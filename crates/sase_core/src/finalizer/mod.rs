@@ -9,6 +9,7 @@ pub mod digest;
 pub mod handoff;
 pub mod landing;
 pub mod outcome;
+pub mod provenance;
 pub mod remaining;
 pub mod run_view;
 pub mod selection;
@@ -37,6 +38,7 @@ pub use landing::{
 pub use outcome::{
     aggregate_finalizer_outcomes, validate_finalizer_instance_results,
 };
+pub use provenance::finalizer_provenance_id;
 pub use remaining::{
     select_remaining_commit_obligations, ExecutedCommitObligationFactWire,
     RemainingCommitObligationFactWire, RemainingCommitWorkOutcomeWire,

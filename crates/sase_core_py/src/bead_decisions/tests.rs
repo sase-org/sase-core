@@ -356,6 +356,44 @@ fn finalizer_bindings_round_trip_json_shapes() {
 }
 
 #[test]
+fn provenance_id_binding_returns_ids_the_instance_spec_accepts() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let binding = module.getattr("finalizer_provenance_id").unwrap();
+        let long_path = format!("/{}/sase.yml", "d".repeat(300));
+
+        for (path, expected) in [
+            (None, Some("local")),
+            (Some("/tmp/sase.yml"), Some("local:/tmp/sase.yml")),
+            (Some(long_path.as_str()), None),
+        ] {
+            let id: String =
+                binding.call1(("local", path)).unwrap().extract().unwrap();
+            match expected {
+                Some(expected) => assert_eq!(id, expected),
+                None => assert!(id.starts_with("local:sha256:")),
+            }
+            let spec_obj = json_value_to_py(
+                py,
+                &json!({
+                    "schema_version": 2,
+                    "instance_id": "commit",
+                    "provider_ref": "builtin@commit",
+                    "provenance_id": id
+                }),
+            )
+            .unwrap();
+            py_validate_finalizer_instance_spec(
+                spec_obj.bind(py).downcast::<PyDict>().unwrap(),
+            )
+            .unwrap();
+        }
+    });
+}
+
+#[test]
 fn node_view_binding_round_trips_a_planned_run() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {
