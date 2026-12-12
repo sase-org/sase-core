@@ -304,6 +304,10 @@ pub struct AgentArtifactListMetaWire {
     pub auto_restart: Option<Map<String, Value>>,
     #[serde(default)]
     pub agent_session_turn: Option<AgentArtifactListTurnWire>,
+    /// Escalation ancestry copied from full meta. Additive and omitted
+    /// when absent so existing compact payloads stay byte-stable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalation_lineage: Option<Map<String, Value>>,
 }
 
 /// Compact done-marker facts for list paint and status overrides.

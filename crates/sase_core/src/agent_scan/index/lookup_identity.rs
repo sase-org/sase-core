@@ -9,8 +9,9 @@ use crate::agent_identity::parse_agent_session_name;
 use crate::agent_scan::context::clan_key_from_meta;
 use crate::agent_scan::wire::AgentMetaWire;
 
-const PLAN_CHAIN_SUFFIXES: &[&str] =
-    &["--plan", "--code", "--epic", "--commit", "--mon", "--gate"];
+const PLAN_CHAIN_SUFFIXES: &[&str] = &[
+    "--plan", "--code", "--epic", "--commit", "--mon", "--gate", "--esc",
+];
 const LEGACY_DOTTED_SUFFIXES: &[&str] = &[".plan", ".code", ".epic", ".commit"];
 
 /// Effective session relation used by targeted identity lookups.
@@ -141,6 +142,15 @@ mod tests {
     fn member_name_matching_workflow_is_session() {
         let value = meta(Some("lane-a--mon"), Some("lane-a"), None, None);
         assert_eq!(lookup_session_from_meta(&value).as_deref(), Some("lane-a"));
+    }
+
+    #[test]
+    fn esc_suffix_marks_plan_chain() {
+        let value =
+            meta(Some("lane-a--esc"), Some("lane-a"), None, Some("--esc"));
+        assert!(is_plan_chain_artifact_meta(&value));
+        assert_eq!(lookup_session_from_meta(&value).as_deref(), Some("lane-a"));
+        assert!(PLAN_CHAIN_SUFFIXES.contains(&"--esc"));
     }
 
     #[test]

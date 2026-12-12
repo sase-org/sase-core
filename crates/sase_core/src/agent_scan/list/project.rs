@@ -174,6 +174,7 @@ fn project_meta(
         finalizer_status: meta.finalizer_status.as_ref().map(project_finalizer),
         auto_restart: meta.auto_restart.clone(),
         agent_session_turn: meta.agent_session_turn.as_ref().map(project_turn),
+        escalation_lineage: meta.escalation_lineage.clone(),
     }
 }
 

@@ -709,6 +709,43 @@ fn compact_source_scans_project_before_returning() {
 }
 
 #[test]
+fn compact_projection_copies_escalation_lineage_from_agent_meta() {
+    let tmp = tempdir().unwrap();
+    let projects = tmp.path().join("projects");
+    let dir = artifact(&projects, "20261212130000");
+    write_json(
+        &dir.join("agent_meta.json"),
+        json!({
+            "name": "demo--esc",
+            "role_suffix": "--esc",
+            "escalation_lineage": {
+                "incident_id": "inc-1",
+                "trigger": "question",
+                "from_rung": "@medium",
+                "to_rung": "@xlarge",
+                "predecessor": "demo"
+            }
+        }),
+    );
+
+    let full_scan = scan_agent_artifacts(
+        &projects,
+        AgentArtifactScanOptionsWire::default(),
+    );
+    let compact = project_record_for_list_compact(&full_scan.records[0]);
+    let lineage = compact
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.escalation_lineage.as_ref())
+        .expect("compact meta should carry escalation lineage");
+    assert_eq!(lineage["incident_id"], "inc-1");
+    assert_eq!(lineage["to_rung"], "@xlarge");
+    assert_eq!(lineage["trigger"], "question");
+    assert_eq!(lineage["from_rung"], "@medium");
+    assert_eq!(lineage["predecessor"], "demo");
+}
+
+#[test]
 fn compact_projection_preserves_monitor_identity_and_bounds_output_facts() {
     let tmp = tempdir().unwrap();
     let projects = tmp.path().join("projects");

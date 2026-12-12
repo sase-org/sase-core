@@ -2589,6 +2589,7 @@ pub(super) fn agent_meta_from_object(
         wait_turn_bindings: coerce_wait_turn_bindings(data),
         wait_identity_targets: coerce_wait_identity_targets(data),
         bare_wait: coerce_bare_wait(data),
+        escalation_lineage: coerce_object(data.get("escalation_lineage")),
     }
 }
 
@@ -5070,6 +5071,34 @@ mod tests {
         assert_eq!(decoded.auto_restart, None);
     }
 
+    fn meta_with_escalation_lineage(value: Value) -> AgentMetaWire {
+        let mut data = Map::new();
+        data.insert("name".to_string(), json!("probe"));
+        data.insert("escalation_lineage".to_string(), value);
+        agent_meta_from_object(&data)
+    }
+
+    #[test]
+    fn scanner_reads_escalation_lineage_object() {
+        let meta = meta_with_escalation_lineage(json!({
+            "incident_id": "inc-1",
+            "trigger": "question",
+            "from_rung": "@medium",
+            "to_rung": "@xlarge",
+            "predecessor": "demo",
+        }));
+        let lineage = meta.escalation_lineage.as_ref().unwrap();
+        assert_eq!(lineage["incident_id"], "inc-1");
+        assert_eq!(lineage["to_rung"], "@xlarge");
+        for value in [json!("not-an-object"), json!(7), json!(null), json!([])]
+        {
+            assert_eq!(
+                meta_with_escalation_lineage(value).escalation_lineage,
+                None
+            );
+        }
+    }
+
     #[test]
     fn scanner_round_trips_auto_restart_through_snapshot() {
         let tmp = tempdir().unwrap();
@@ -5101,6 +5130,39 @@ mod tests {
         let provenance = meta.auto_restart.as_ref().unwrap();
         assert_eq!(provenance["episode_id"], "sase@9fd8a08");
         assert_eq!(provenance["to_rev"], "9fd8a08");
+    }
+
+    #[test]
+    fn scanner_round_trips_escalation_lineage_through_snapshot() {
+        let tmp = tempdir().unwrap();
+        let projects = tmp.path().join("projects");
+        let artifact = projects
+            .join("proj")
+            .join("artifacts")
+            .join("ace-run")
+            .join("20261212120000");
+        write_json(
+            &artifact.join("agent_meta.json"),
+            json!({
+                "name": "demo--esc",
+                "escalation_lineage": {
+                    "incident_id": "inc-1",
+                    "trigger": "question",
+                    "from_rung": "@medium",
+                    "to_rung": "@xlarge",
+                    "predecessor": "demo"
+                }
+            }),
+        );
+        let snapshot = scan_agent_artifacts(
+            &projects,
+            AgentArtifactScanOptionsWire::default(),
+        );
+        assert_eq!(snapshot.records.len(), 1);
+        let meta = snapshot.records[0].agent_meta.as_ref().unwrap();
+        let lineage = meta.escalation_lineage.as_ref().unwrap();
+        assert_eq!(lineage["incident_id"], "inc-1");
+        assert_eq!(lineage["to_rung"], "@xlarge");
     }
 
     #[test]

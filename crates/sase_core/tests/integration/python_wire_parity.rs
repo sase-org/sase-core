@@ -542,6 +542,7 @@ fn agent_meta_created_epics_field_order_matches_python_wire() {
 fn agent_meta_auto_restart_is_omitted_when_absent() {
     let absent = serde_json::to_string(&AgentMetaWire::default()).unwrap();
     assert!(!absent.contains("auto_restart"));
+    assert!(!absent.contains("escalation_lineage"));
     let present: AgentMetaWire = serde_json::from_str(
         r#"{"name":"restarted","auto_restart":{"episode_id":"sase@9fd8a08"}}"#,
     )

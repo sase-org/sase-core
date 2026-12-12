@@ -793,6 +793,13 @@ pub struct AgentMetaWire {
     /// when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bare_wait: Option<BareWaitWire>,
+    /// Escalation ancestry (`agent_meta.escalation_lineage`). Trailing
+    /// additive serde-default and omitted when absent, so existing scan
+    /// payloads stay byte-stable and no schema bump is needed. Compact
+    /// list projection copies this through so the Agents-tab chip does
+    /// not reopen `agent_meta.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalation_lineage: Option<Map<String, Value>>,
 }
 
 /// One entry of `agent_meta.json`'s `created_epics` record.
@@ -2247,6 +2254,30 @@ mod tests {
     fn agent_meta_wire_omits_absent_auto_restart() {
         let encoded = serde_json::to_value(AgentMetaWire::default()).unwrap();
         assert!(encoded.get("auto_restart").is_none());
+    }
+
+    #[test]
+    fn agent_meta_wire_round_trips_escalation_lineage() {
+        let mut lineage = serde_json::Map::new();
+        lineage.insert("incident_id".to_string(), serde_json::json!("inc-1"));
+        lineage.insert("trigger".to_string(), serde_json::json!("question"));
+        lineage.insert("from_rung".to_string(), serde_json::json!("@medium"));
+        lineage.insert("to_rung".to_string(), serde_json::json!("@xlarge"));
+        lineage.insert("predecessor".to_string(), serde_json::json!("demo"));
+        let meta = AgentMetaWire {
+            escalation_lineage: Some(lineage),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(&meta).unwrap();
+        assert_eq!(encoded["escalation_lineage"]["to_rung"], "@xlarge");
+        let decoded: AgentMetaWire = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, meta);
+    }
+
+    #[test]
+    fn agent_meta_wire_omits_absent_escalation_lineage() {
+        let encoded = serde_json::to_value(AgentMetaWire::default()).unwrap();
+        assert!(encoded.get("escalation_lineage").is_none());
     }
 
     #[test]
