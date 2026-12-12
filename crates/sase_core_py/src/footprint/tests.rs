@@ -119,6 +119,16 @@ fn footprint_bindings_round_trip() {
         let evidence = py_to_json_value(evidence.bind(py)).unwrap();
         assert_eq!(evidence["row"]["id"], json!("cli:bead.list"));
         assert_eq!(evidence["row"]["state"], json!("used"));
+        assert!(evidence["row"].get("measured_from").is_none());
+
+        let days = PyDict::new_bound(py);
+        days.set_item("cli:bead.*", "2026-10-01").unwrap();
+        request.set_item("measured_from", &days).unwrap();
+        let evidence = py_footprint_card(py, &request, 5_000).unwrap();
+        let evidence = py_to_json_value(evidence.bind(py)).unwrap();
+        assert_eq!(evidence["row"]["measured_from"], json!("2026-10-01"));
+        days.set_item("cli:bead.*", "soon").unwrap();
+        assert!(py_footprint_card(py, &request, 5_000).is_err());
 
         let decided = py_footprint_decide(
             py,

@@ -2590,6 +2590,7 @@ pub(super) fn agent_meta_from_object(
         wait_identity_targets: coerce_wait_identity_targets(data),
         bare_wait: coerce_bare_wait(data),
         escalation_lineage: coerce_object(data.get("escalation_lineage")),
+        prompt_origin: coerce_str(data.get("prompt_origin")),
     }
 }
 
@@ -5163,6 +5164,17 @@ mod tests {
         let lineage = meta.escalation_lineage.as_ref().unwrap();
         assert_eq!(lineage["incident_id"], "inc-1");
         assert_eq!(lineage["to_rung"], "@xlarge");
+    }
+
+    #[test]
+    fn scanner_reads_prompt_origin_tolerantly() {
+        let meta = meta_from_pairs(&[("prompt_origin", json!("generated"))]);
+        assert_eq!(meta.prompt_origin.as_deref(), Some("generated"));
+        assert_eq!(meta_from_pairs(&[]).prompt_origin, None);
+        for value in [json!(7), json!(null), json!([]), json!({})] {
+            let meta = meta_from_pairs(&[("prompt_origin", value)]);
+            assert_eq!(meta.prompt_origin, None);
+        }
     }
 
     #[test]

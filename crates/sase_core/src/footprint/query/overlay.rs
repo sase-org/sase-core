@@ -1,11 +1,10 @@
 //! Overlay matching for report and card queries.
 
-use std::collections::BTreeMap;
-
 use serde_json::Value;
 
 use super::super::catalog::validate_overlay_shape;
 use super::super::FootprintError;
+use super::keys::FeatureKeyIndex;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OverlayFeature {
@@ -15,8 +14,7 @@ pub(crate) struct OverlayFeature {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OverlayIndex {
-    exact: BTreeMap<String, OverlayFeature>,
-    globs: Vec<(String, OverlayFeature)>,
+    features: FeatureKeyIndex<OverlayFeature>,
     retire_with: Vec<Vec<String>>,
 }
 
@@ -30,17 +28,11 @@ impl OverlayIndex {
         if let Some(features) =
             object.get("features").and_then(Value::as_object)
         {
-            for (key, value) in features {
-                let parsed = parse_feature(value);
-                if let Some(prefix) = key.strip_suffix('*') {
-                    index.globs.push((prefix.to_string(), parsed));
-                } else {
-                    index.exact.insert(key.clone(), parsed);
-                }
-            }
-            index
-                .globs
-                .sort_by_key(|item| std::cmp::Reverse(item.0.len()));
+            index.features = FeatureKeyIndex::from_entries(
+                features
+                    .iter()
+                    .map(|(key, value)| (key.clone(), parse_feature(value))),
+            );
         }
         if let Some(groups) =
             object.get("retire_with").and_then(Value::as_array)
@@ -63,13 +55,7 @@ impl OverlayIndex {
     }
 
     pub(crate) fn get(&self, feature_id: &str) -> Option<&OverlayFeature> {
-        if let Some(feature) = self.exact.get(feature_id) {
-            return Some(feature);
-        }
-        self.globs
-            .iter()
-            .find(|(prefix, _)| feature_id.starts_with(prefix.as_str()))
-            .map(|(_, feature)| feature)
+        self.features.get(feature_id)
     }
 
     pub(crate) fn retire_with(&self, feature_id: &str) -> Vec<String> {

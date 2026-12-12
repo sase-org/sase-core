@@ -502,13 +502,17 @@ pub const MACRO_USAGE_WIRE_SCHEMA_VERSION: u32 = 1;
 ///
 /// `ts` is the Unix launch timestamp so Python can bucket by the configured
 /// local calendar day. `has_parent` is true when the launch had a parent
-/// agent. `n` is the reference count on that launch.
+/// agent. `n` is the reference count on that launch. `prompt_origin` says who
+/// authored the launch prompt (`typed`, `generated`, or `unknown`) and is
+/// omitted for rows indexed before the origin was projected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacroUsageRowWire {
     pub ts: i64,
     pub name: String,
     pub has_parent: bool,
     pub n: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_origin: Option<String>,
 }
 
 /// Compact launch-boundary macro usage for Footprint derived rows.

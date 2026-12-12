@@ -322,7 +322,8 @@ fn query_macro_usage_splits_parent_launches_from_human_launches() {
         "20260710010000",
         json!({
             "name": "human-root",
-            "run_started_at": "2026-07-10T01:00:00Z"
+            "run_started_at": "2026-07-10T01:00:00Z",
+            "prompt_origin": "generated"
         }),
         None,
         false,
@@ -381,19 +382,28 @@ fn query_macro_usage_splits_parent_launches_from_human_launches() {
     let result = query_macro_usage(&index).unwrap();
     assert_eq!(result.schema_version, 1);
     assert_eq!(result.malformed_rows_skipped, 0);
-    let mut names: Vec<(&str, bool, u64)> = result
+    let mut names: Vec<(&str, bool, u64, Option<&str>)> = result
         .rows
         .iter()
-        .map(|row| (row.name.as_str(), row.has_parent, row.n))
+        .map(|row| {
+            let origin = row.prompt_origin.as_deref();
+            (row.name.as_str(), row.has_parent, row.n, origin)
+        })
         .collect();
     names.sort_unstable();
     assert_eq!(
         names,
         vec![
-            ("custom-user-macro", true, 1),
-            ("research", false, 1),
-            ("research", true, 1),
+            ("custom-user-macro", true, 1, None),
+            ("research", false, 1, Some("generated")),
+            ("research", true, 1, None),
         ]
     );
     assert!(result.rows.iter().all(|row| row.ts > 0));
+
+    let encoded = serde_json::to_value(&result.rows).unwrap();
+    for row in encoded.as_array().unwrap() {
+        let has_parent = row["has_parent"] == true;
+        assert_eq!(row.get("prompt_origin").is_none(), has_parent);
+    }
 }

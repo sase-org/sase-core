@@ -108,6 +108,7 @@ impl Fixture {
             calibration_days: 0,
             fading_days: 30,
             limit: None,
+            measured_from: BTreeMap::new(),
         }
     }
 }
@@ -343,6 +344,50 @@ fn dead_paths_stay_local() {
     )
     .unwrap();
     assert_eq!(evidence.row.days_used, 5);
+}
+
+#[test]
+fn evidence_rules_survive_an_import() {
+    let fx = Fixture::new();
+    fx.add_feature("cli:bead.list", "command");
+    fx.add_feature("auto:axe.hooks", "auto");
+    fx.add_feature("auto:axe.hooks.cleanup", "auto");
+    fx.add_feature("config:ace.page_size", "config");
+    fx.add_feature("tui:copy.agents.name", "mode_key");
+    fx.add_feature("tui:app.zoom", "action");
+    for surface in ["cli", "auto", "config", "tui"] {
+        fx.cover("2026-10-19", surface);
+    }
+    let conn = open_write_store(&fx.store, BUSY).unwrap();
+    conn.execute(
+        "UPDATE features SET parent = 'auto:axe.hooks' WHERE feature_id = 'auto:axe.hooks.cleanup'",
+        [],
+    )
+    .unwrap();
+    let incoming = pack(
+        "r_abababababababababababababababab",
+        W43,
+        4,
+        vec![PackFeatureWire {
+            id: "cli:bead.list".into(),
+            actor: "human".into(),
+            days: 4,
+            n: "2-5".into(),
+        }],
+    );
+    import(&fx.store, &[incoming], TODAY, false, BUSY).unwrap();
+    let mut request = fx.request("cold");
+    request.actor = "everyone".into();
+    request.min_catalog_days = 60;
+    request
+        .measured_from
+        .insert("tui:copy.*".into(), "2026-10-01".into());
+    let cold = report(&request, BUSY).unwrap();
+    assert_eq!(cold.header.imported_pack_count, 1);
+    let ids: Vec<&str> = cold.rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, vec!["auto:axe.hooks", "tui:app.zoom"]);
+    assert_eq!(cold.tiles.used, 1);
+    assert_eq!(cold.tiles.not_measured, 2);
 }
 
 #[test]

@@ -543,6 +543,7 @@ fn agent_meta_auto_restart_is_omitted_when_absent() {
     let absent = serde_json::to_string(&AgentMetaWire::default()).unwrap();
     assert!(!absent.contains("auto_restart"));
     assert!(!absent.contains("escalation_lineage"));
+    assert!(!absent.contains("prompt_origin"));
     let present: AgentMetaWire = serde_json::from_str(
         r#"{"name":"restarted","auto_restart":{"episode_id":"sase@9fd8a08"}}"#,
     )

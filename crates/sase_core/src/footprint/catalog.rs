@@ -277,7 +277,7 @@ pub fn validate_overlay_shape(overlay: &Value) -> Result<(), FootprintError> {
             FootprintError::validation("overlay.features must be an object")
         })?;
         for (key, value) in features {
-            validate_overlay_key(key)?;
+            validate_feature_key(key, "overlay")?;
             validate_overlay_feature(value, key)?;
         }
     }
@@ -313,16 +313,21 @@ pub fn validate_overlay_shape(overlay: &Value) -> Result<(), FootprintError> {
     Ok(())
 }
 
-fn validate_overlay_key(key: &str) -> Result<(), FootprintError> {
+/// Validate an exact feature ID or trailing-`*` glob; `label` names the
+/// source in errors.
+pub(crate) fn validate_feature_key(
+    key: &str,
+    label: &str,
+) -> Result<(), FootprintError> {
     if let Some(prefix) = key.strip_suffix('*') {
         if prefix.is_empty() {
-            return Err(FootprintError::validation(
-                "overlay glob must have a non-empty prefix",
-            ));
+            return Err(FootprintError::validation(format!(
+                "{label} glob must have a non-empty prefix"
+            )));
         }
         if prefix.contains('*') {
             return Err(FootprintError::validation(format!(
-                "overlay glob {key} may only use a trailing *"
+                "{label} glob {key} may only use a trailing *"
             )));
         }
         Ok(())
@@ -330,7 +335,7 @@ fn validate_overlay_key(key: &str) -> Result<(), FootprintError> {
         Ok(())
     } else {
         Err(FootprintError::validation(format!(
-            "overlay feature key {key} is not an id or trailing-* glob"
+            "{label} feature key {key} is not an id or trailing-* glob"
         )))
     }
 }

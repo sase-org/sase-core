@@ -800,6 +800,13 @@ pub struct AgentMetaWire {
     /// not reopen `agent_meta.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalation_lineage: Option<Map<String, Value>>,
+    /// Who authored the launch prompt (`agent_meta.prompt_origin`:
+    /// `typed`, `generated`, or `unknown`). Trailing additive
+    /// serde-default and omitted when absent, so existing scan payloads
+    /// stay byte-stable and no schema bump is needed. Index rows written
+    /// before this field existed simply have no origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_origin: Option<String>,
 }
 
 /// One entry of `agent_meta.json`'s `created_epics` record.
@@ -2278,6 +2285,21 @@ mod tests {
     fn agent_meta_wire_omits_absent_escalation_lineage() {
         let encoded = serde_json::to_value(AgentMetaWire::default()).unwrap();
         assert!(encoded.get("escalation_lineage").is_none());
+    }
+
+    #[test]
+    fn agent_meta_wire_round_trips_prompt_origin_and_omits_absence() {
+        let meta = AgentMetaWire {
+            prompt_origin: Some("generated".to_string()),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(&meta).unwrap();
+        assert_eq!(encoded["prompt_origin"], "generated");
+        let decoded: AgentMetaWire = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, meta);
+
+        let absent = serde_json::to_value(AgentMetaWire::default()).unwrap();
+        assert!(absent.get("prompt_origin").is_none());
     }
 
     #[test]

@@ -19,6 +19,7 @@ use super::super::wire::{
     SURFACES,
 };
 use super::super::FootprintError;
+use super::keys::{measured_from_index, FeatureKeyIndex};
 use super::merge::{
     load_imported, merge_feature_week_days, merge_surface_days,
     overlapping_weeks, ImportedData, LocalFeatureDays,
@@ -185,6 +186,7 @@ pub(crate) struct FeatureStats {
     pub decision_reason: Option<String>,
     pub decided_day: Option<String>,
     pub snooze_until: Option<String>,
+    pub measured_from: Option<String>,
 }
 
 impl FeatureStats {
@@ -197,6 +199,32 @@ impl FeatureStats {
             + self.uses.agent
             + self.uses.automation
             + self.uses.unknown
+    }
+
+    /// Whether a lack of recorded use says nothing about actual use.
+    ///
+    /// Scheduler jobs (`auto` with a parent routine) have no run counter, and
+    /// config rows record only overrides while defaults are read every run.
+    fn non_use_is_unobservable(&self) -> bool {
+        match self.kind.as_str() {
+            "auto" => self.parent.is_some(),
+            "config" => true,
+            _ => false,
+        }
+    }
+
+    /// Whether `via` is this feature's keyboard path.
+    fn is_keyboard_via(&self, via: &str) -> bool {
+        via == "key" || (via == "mode" && self.kind == "mode_key")
+    }
+
+    /// First day from which a lack of recorded use counts as evidence.
+    fn observable_since(&self) -> Option<&str> {
+        let first = self.first_in_catalog.as_deref()?;
+        Some(match self.measured_from.as_deref() {
+            Some(measured_from) => first.max(measured_from),
+            None => first,
+        })
     }
 
     fn is_agent_only(&self) -> bool {
@@ -274,6 +302,7 @@ impl Engine {
             ));
         }
         let overlay = OverlayIndex::parse(&request.overlay)?;
+        let measured_from = measured_from_index(&request.measured_from)?;
         let timeout = bounded_busy_timeout(busy_timeout);
         let store_path = Path::new(&request.store_path);
         if !store_path.exists() {
@@ -335,7 +364,7 @@ impl Engine {
             coverage_rows: coverage,
             daily,
         };
-        engine.build_stats(features);
+        engine.build_stats(features, &measured_from);
         engine.apply_imports(&imported);
         Ok(engine)
     }
@@ -378,10 +407,15 @@ impl Engine {
         }
     }
 
-    fn build_stats(&mut self, features: Vec<FeatureRec>) {
+    fn build_stats(
+        &mut self,
+        features: Vec<FeatureRec>,
+        measured_from: &FeatureKeyIndex<String>,
+    ) {
         let mut stats: BTreeMap<String, FeatureStats> = BTreeMap::new();
         for feature in features {
             let overlay = self.overlay.get(&feature.id);
+            let measured_from = measured_from.get(&feature.id).cloned();
             stats.insert(
                 feature.id.clone(),
                 FeatureStats {
@@ -396,6 +430,7 @@ impl Engine {
                     last_in_catalog: feature.last_in_catalog,
                     protected: overlay.and_then(|item| item.protected.clone()),
                     overlay_keep: overlay.and_then(|item| item.keep.clone()),
+                    measured_from,
                     ..FeatureStats::default()
                 },
             );
@@ -443,7 +478,7 @@ impl Engine {
                 *entry.via.entry(row.via.clone()).or_insert(0) += row.n;
                 *entry.outcome.entry(row.outcome.clone()).or_insert(0) += row.n;
                 entry.dur_ms_sum += row.dur_ms_sum;
-                if row.via == "key" {
+                if entry.is_keyboard_via(&row.via) {
                     entry.via_key += row.n;
                 } else {
                     entry.via_other += row.n;
@@ -608,7 +643,9 @@ impl Engine {
         let row = area_row(area, &features, self.today);
         let mut unused: Vec<&FeatureStats> = features
             .into_iter()
-            .filter(|item| item.uses_anyone() == 0)
+            .filter(|item| {
+                item.uses_anyone() == 0 && item.state != "not_measured"
+            })
             .collect();
         unused.sort_by(|left, right| {
             right
@@ -975,6 +1012,7 @@ pub(crate) fn feature_row(stats: &FeatureStats) -> FeatureRowWire {
         snooze_until: stats.snooze_until.clone(),
         friction_ratio_bps: stats.friction_ratio_bps(),
         parent_days: None,
+        measured_from: stats.measured_from.clone(),
     }
 }
 
@@ -1013,14 +1051,17 @@ fn evidence_state(
     if row.protected.is_some() {
         return "rare_by_design".to_string();
     }
-    let catalog_days = catalog_age_days(row.first_in_catalog.as_deref(), today);
-    if catalog_days < min_catalog_days || gate_active < min_active_days {
+    if row.non_use_is_unobservable() {
+        return "not_measured".to_string();
+    }
+    let observable_days = age_days(row.observable_since(), today);
+    if observable_days < min_catalog_days || gate_active < min_active_days {
         return "too_new".to_string();
     }
     "no_recorded_use".to_string()
 }
 
-fn catalog_age_days(first: Option<&str>, today: &str) -> u32 {
+fn age_days(first: Option<&str>, today: &str) -> u32 {
     let Some(first) = first else {
         return 0;
     };

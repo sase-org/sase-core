@@ -267,7 +267,8 @@ fn agent_stats_query_macro_usage_binding_returns_parent_split() {
             serde_json::to_vec(&json!({
                 "name": "child",
                 "run_started_at": "100",
-                "parent_agent_name": "root"
+                "parent_agent_name": "root",
+                "prompt_origin": "generated"
             }))
             .unwrap(),
         )
@@ -297,6 +298,7 @@ fn agent_stats_query_macro_usage_binding_returns_parent_split() {
         assert_eq!(result["rows"][0]["name"], json!("research"));
         assert_eq!(result["rows"][0]["has_parent"], json!(true));
         assert_eq!(result["rows"][0]["n"], json!(1));
+        assert_eq!(result["rows"][0]["prompt_origin"], json!("generated"));
     });
 }
 

@@ -1,8 +1,9 @@
 //! Compact launch-boundary macro usage for Footprint derived rows.
 //!
 //! Walks the artifact index once and emits identity-free rows: launch
-//! timestamp, macro name, whether the launch had a parent agent, and the
-//! reference count. Callers bucket timestamps into local calendar days.
+//! timestamp, macro name, whether the launch had a parent agent, who authored
+//! its prompt, and the reference count. Callers bucket timestamps into local
+//! calendar days.
 
 use std::path::Path;
 
@@ -83,6 +84,7 @@ pub fn query_macro_usage(
             continue;
         };
         let has_parent = has_parent_agent(&record);
+        let prompt_origin = prompt_origin(&record);
         let ts = launch_ts.round() as i64;
         for used in &record.used_macros {
             if used.name.is_empty() {
@@ -93,6 +95,7 @@ pub fn query_macro_usage(
                 name: used.name.clone(),
                 has_parent,
                 n: used.references.max(1),
+                prompt_origin: prompt_origin.clone(),
             });
         }
     }
@@ -105,6 +108,13 @@ fn has_parent_agent(record: &AgentArtifactRecordWire) -> bool {
             || non_empty(&meta.parent_agent_timestamp)
             || non_empty(&meta.parent_timestamp)
     })
+}
+
+fn prompt_origin(record: &AgentArtifactRecordWire) -> Option<String> {
+    let meta = record.agent_meta.as_ref()?;
+    meta.prompt_origin
+        .clone()
+        .filter(|origin| !origin.trim().is_empty())
 }
 
 fn non_empty(value: &Option<String>) -> bool {

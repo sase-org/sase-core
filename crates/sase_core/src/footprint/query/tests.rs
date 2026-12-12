@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -167,6 +168,7 @@ impl Fixture {
             calibration_days: 3,
             fading_days: 30,
             limit: None,
+            measured_from: BTreeMap::new(),
         }
     }
 
@@ -693,6 +695,7 @@ fn missing_store_returns_an_empty_report() {
         calibration_days: 3,
         fading_days: 30,
         limit: None,
+        measured_from: BTreeMap::new(),
     };
     let empty = report(&request, BUSY).unwrap();
     assert_eq!(empty.tiles.total, 0);
@@ -732,4 +735,285 @@ fn overlay_keep_counts_as_decided() {
     let evidence = card(&request, BUSY).unwrap();
     assert_eq!(evidence.row.decision.as_deref(), Some("keep"));
     assert_eq!(evidence.row.state, "no_recorded_use");
+}
+
+fn measured_from(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+    entries
+        .iter()
+        .map(|(key, day)| (key.to_string(), day.to_string()))
+        .collect()
+}
+
+fn card_row(
+    request: &QueryRequestWire,
+    id: &str,
+) -> super::super::wire::FeatureRowWire {
+    let request = QueryRequestWire {
+        lens: "map".into(),
+        feature_id: Some(id.into()),
+        ..request.clone()
+    };
+    card(&request, BUSY).unwrap().row
+}
+
+#[test]
+fn measured_from_restarts_the_evidence_clock() {
+    let fx = Fixture::new();
+    fx.cover_range("tui", "2026-09-25", 33, 1);
+    for name in ["boundary", "restarted", "expired", "used", "plain"] {
+        fx.add_feature(
+            &format!("tui:app.{name}"),
+            "tui.app",
+            "action",
+            name,
+            None,
+            5,
+            "2026-08-01",
+            TODAY,
+        );
+    }
+    fx.hit("2026-10-20", "tui:app.used", "human", "key", "ok", 1, 0);
+    let mut request = fx.request("cold");
+    // TODAY is day 60 counted from 2026-08-29.
+    request.measured_from = measured_from(&[
+        ("tui:app.boundary", "2026-08-29"),
+        ("tui:app.restarted", "2026-08-30"),
+        ("tui:app.expired", "2026-01-01"),
+        ("tui:app.used", "2026-10-26"),
+    ]);
+    let cold = report(&request, BUSY).unwrap();
+    assert_eq!(
+        ids(&cold.rows),
+        vec!["tui:app.boundary", "tui:app.expired", "tui:app.plain"]
+    );
+    assert_eq!(cold.tiles.candidates, 3);
+
+    // Past the catalog gate, but still inside its measured_from window.
+    let restarted = card_row(&request, "tui:app.restarted");
+    assert_eq!(restarted.state, "too_new");
+    assert_eq!(restarted.measured_from.as_deref(), Some("2026-08-30"));
+    // Recorded use outranks the restarted clock.
+    let used = card_row(&request, "tui:app.used");
+    assert_eq!(used.state, "used");
+    assert_eq!(used.measured_from.as_deref(), Some("2026-10-26"));
+
+    let plain = card_row(&request, "tui:app.plain");
+    assert_eq!(plain.state, "no_recorded_use");
+    assert_eq!(plain.measured_from, None);
+    let encoded = serde_json::to_value(&plain).unwrap();
+    assert!(encoded.get("measured_from").is_none());
+}
+
+#[test]
+fn measured_from_never_shortens_the_catalog_gate() {
+    let fx = Fixture::new();
+    fx.mature_cli();
+    fx.add_feature(
+        "cli:recent",
+        "cli.test",
+        "command",
+        "Recent",
+        None,
+        5,
+        "2026-10-01",
+        TODAY,
+    );
+    let mut request = fx.request("cold");
+    request.measured_from = measured_from(&[("cli:recent", "2026-01-01")]);
+    assert_eq!(card_row(&request, "cli:recent").state, "too_new");
+}
+
+#[test]
+fn measured_from_prefers_exact_then_longest_glob() {
+    let fx = Fixture::new();
+    for id in [
+        "tui:copy.agents.name",
+        "tui:copy.agents.id",
+        "tui:copy.prs.id",
+    ] {
+        fx.add_feature(
+            id,
+            "tui.copy",
+            "mode_key",
+            id,
+            Some("tui:app.start_copy_mode"),
+            1,
+            "2026-08-01",
+            TODAY,
+        );
+    }
+    let mut request = fx.request("map");
+    request.measured_from = measured_from(&[
+        ("tui:*", "2026-10-01"),
+        ("tui:copy.agents.*", "2026-10-02"),
+        ("tui:copy.agents.name", "2026-10-03"),
+    ]);
+    let day = |id: &str| card_row(&request, id).measured_from.unwrap();
+    assert_eq!(day("tui:copy.agents.name"), "2026-10-03");
+    assert_eq!(day("tui:copy.agents.id"), "2026-10-02");
+    assert_eq!(day("tui:copy.prs.id"), "2026-10-01");
+}
+
+#[test]
+fn measured_from_rejects_bad_keys_and_days() {
+    let fx = Fixture::new();
+    for (key, day, message) in [
+        ("*", "2026-10-01", "measured_from glob must have"),
+        ("tui:*.name", "2026-10-01", "measured_from feature key"),
+        ("tui:*.*", "2026-10-01", "may only use a trailing *"),
+        ("Not An ID", "2026-10-01", "measured_from feature key"),
+        ("tui:copy.*", "2026-13-01", "has invalid day"),
+        ("tui:copy.*", "2026-1-1", "has invalid day"),
+        ("tui:copy.*", "", "has invalid day"),
+    ] {
+        let mut request = fx.request("cold");
+        request.measured_from = measured_from(&[(key, day)]);
+        let error = report(&request, BUSY).unwrap_err().to_string();
+        assert!(error.contains(message), "{key} {day}: {error}");
+    }
+}
+
+#[test]
+fn measured_from_is_optional_on_the_request() {
+    let request: QueryRequestWire = serde_json::from_value(json!({
+        "store_path": "/nonexistent/footprint.sqlite",
+        "today": TODAY
+    }))
+    .unwrap();
+    assert!(request.measured_from.is_empty());
+}
+
+fn add_unobservable_features(fx: &Fixture) {
+    for surface in ["auto", "config"] {
+        fx.cover_range(surface, "2026-09-25", 33, 1);
+    }
+    for (id, kind, parent) in [
+        ("auto:axe.hooks", "auto", None),
+        ("auto:axe.idle", "auto", None),
+        ("auto:axe.hooks.cleanup", "auto", Some("auto:axe.hooks")),
+        ("config:ace.page_size", "config", None),
+        ("config:ace.theme", "config", None),
+    ] {
+        let area = if kind == "auto" {
+            "auto.axe"
+        } else {
+            "config.ace"
+        };
+        fx.add_feature(id, area, kind, id, parent, 5, "2026-08-01", TODAY);
+    }
+    fx.hit(
+        "2026-10-20",
+        "auto:axe.hooks",
+        "automation",
+        "auto",
+        "ok",
+        9,
+        0,
+    );
+    fx.hit(
+        "2026-10-20",
+        "config:ace.theme",
+        "human",
+        "config",
+        "ok",
+        1,
+        0,
+    );
+}
+
+#[test]
+fn unobservable_non_use_is_not_measured() {
+    let fx = Fixture::new();
+    add_unobservable_features(&fx);
+    let mut request = fx.request("cold");
+    request.actor = "everyone".into();
+    let state = |id: &str| card_row(&request, id).state;
+    assert_eq!(state("auto:axe.hooks.cleanup"), "not_measured");
+    assert_eq!(state("config:ace.page_size"), "not_measured");
+    // Routines are counted, and an override is a recorded use.
+    assert_eq!(state("auto:axe.hooks"), "used");
+    assert_eq!(state("auto:axe.idle"), "no_recorded_use");
+    assert_eq!(state("config:ace.theme"), "used");
+
+    let cold = report(&request, BUSY).unwrap();
+    assert_eq!(ids(&cold.rows), vec!["auto:axe.idle"]);
+    assert_eq!(cold.tiles.candidates, 1);
+    assert_eq!(cold.tiles.not_measured, 2);
+
+    // Not too_new either while the gate is still filling.
+    request.min_active_days = 99;
+    assert_eq!(
+        card_row(&request, "auto:axe.hooks.cleanup").state,
+        "not_measured"
+    );
+    assert_eq!(card_row(&request, "auto:axe.idle").state, "too_new");
+}
+
+#[test]
+fn protected_outranks_unobservable_non_use() {
+    let fx = Fixture::new();
+    add_unobservable_features(&fx);
+    let request = fx.request_overlay(
+        "cold",
+        json!({
+            "schema": "sase.footprint.overlay/1",
+            "features": {"auto:axe.hooks*": {"protected": "infra"}}
+        }),
+    );
+    assert_eq!(
+        card_row(&request, "auto:axe.hooks.cleanup").state,
+        "rare_by_design"
+    );
+}
+
+#[test]
+fn area_summary_does_not_call_unmeasured_features_unused() {
+    let fx = Fixture::new();
+    add_unobservable_features(&fx);
+    let mut request = fx.request("map");
+    request.actor = "everyone".into();
+    let unused = |area: &str| {
+        let request = QueryRequestWire {
+            area: Some(area.into()),
+            ..request.clone()
+        };
+        let summary = card(&request, BUSY).unwrap().area_summary.unwrap();
+        let ids: Vec<String> = summary
+            .unused_by_loc
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        (ids, summary.recency_not_measured)
+    };
+    assert_eq!(unused("auto.axe"), (vec!["auto:axe.idle".into()], 1));
+    assert_eq!(unused("config.ace"), (vec![], 1));
+}
+
+#[test]
+fn dead_paths_count_mode_keys_as_keyboard_use() {
+    let fx = Fixture::new();
+    fx.cover_range("tui", "2026-09-25", 33, 1);
+    for name in ["pressed", "palette_only", "both", "never"] {
+        fx.add_feature(
+            &format!("tui:leader.{name}"),
+            "tui.leader",
+            "mode_key",
+            name,
+            Some("tui:app.start_leader_mode"),
+            5,
+            "2026-08-01",
+            TODAY,
+        );
+    }
+    for (name, via) in [
+        ("pressed", "mode"),
+        ("palette_only", "palette"),
+        ("both", "mode"),
+        ("both", "palette"),
+    ] {
+        let id = format!("tui:leader.{name}");
+        fx.hit("2026-10-20", &id, "human", via, "ok", 7, 0);
+    }
+    let dead = report(&fx.request("dead-paths"), BUSY).unwrap();
+    assert_eq!(ids(&dead.rows), vec!["tui:leader.palette_only"]);
 }

@@ -95,6 +95,7 @@ pub fn card(
                 snooze_until: None,
                 friction_ratio_bps: None,
                 parent_days: None,
+                measured_from: None,
             },
             daily_series: Vec::new(),
             first_in_catalog: None,

@@ -362,6 +362,11 @@ pub struct QueryRequestWire {
     pub fading_days: u32,
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Days from which a feature's non-use counts, keyed by feature ID or
+    /// trailing-`*` glob. A request field and not an overlay field: released
+    /// cores reject unknown overlay fields but ignore unknown request fields.
+    #[serde(default)]
+    pub measured_from: BTreeMap<String, String>,
 }
 
 /// Trust header on a report.
@@ -462,6 +467,9 @@ pub struct FeatureRowWire {
     pub friction_ratio_bps: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_days: Option<u32>,
+    /// The request's matched `measured_from` day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_from: Option<String>,
 }
 
 /// One day in a card series.
