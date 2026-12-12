@@ -36,6 +36,7 @@ mod autonomy;
 mod axe;
 mod bead_decisions;
 mod beads;
+mod capability_rung;
 mod clan_waves;
 mod command_line;
 mod config;
@@ -103,6 +104,7 @@ fn sase_core_rs(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     agent_hijack::register_agent_hijack(m)?;
     bead_decisions::register_bead_decisions(m)?;
     beads::register_beads(m)?;
+    capability_rung::register_capability_rung(m)?;
     clan_waves::register_clan_waves(m)?;
     note_attachment::register_note_attachment(m)?;
     plans::register_plans(m)?;

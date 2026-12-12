@@ -2,14 +2,18 @@
 //!
 //! Pure policy: rung lookup, then target selection. Python resolves
 //! `alias_candidates` from `models.yml` (already filtered for provider
-//! disables); this module only orders and compares plain data.
+//! disables); this module only orders and compares plain data. Rung ranking
+//! is shared with escalation floors through
+//! [`crate::capability_rung`].
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::capability_rung::RungRankingInputs;
+
 /// Wire schema version for the escalation request/result types.
-pub const AGENT_HIJACK_ESCALATION_WIRE_SCHEMA_VERSION: u32 = 1;
+pub const AGENT_HIJACK_ESCALATION_WIRE_SCHEMA_VERSION: u32 = 2;
 
 /// Model facts recorded at hijack time, mirroring `agent_meta.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +48,11 @@ pub struct AgentHijackEscalationRequestWire {
     pub lineage_to_rung: Option<String>,
     #[serde(default)]
     pub stalled_concrete: Option<String>,
+    /// Configured above-ladder model patterns (for example
+    /// `claude/claude-fable-*`), which rank at the top rung. Added in
+    /// schema version 2; older payloads omit it.
+    #[serde(default)]
+    pub top_models: Vec<String>,
 }
 
 /// Escalation result: either a concrete target or a disabled reason.
@@ -150,63 +159,25 @@ fn stalled_concrete_for(request: &AgentHijackEscalationRequestWire) -> String {
     }
 }
 
-/// Rung lookup, in order: lineage, then highest ladder rung in
-/// alias/alias_trail, then highest rung whose candidate set contains the
-/// stalled concrete. Returns the ladder index of the current rung, if known.
+/// Shared rung lookup: the maximum of successor lineage, the highest
+/// ladder rung in alias/alias-trail, concrete dominance, and configured
+/// `top_models`. Returns the ladder index of the current rung, if known.
 fn current_rung_index(
     request: &AgentHijackEscalationRequestWire,
 ) -> Option<usize> {
-    let ladder: Vec<String> = request
-        .ladder
-        .iter()
-        .map(|r| normalize_hijack_rung(r))
-        .collect();
-    if ladder.is_empty() {
-        return None;
-    }
-    // 1. Successor lineage.
-    if let Some(lineage) = request.lineage_to_rung.as_deref() {
-        let normalized = normalize_hijack_rung(lineage);
-        if let Some(index) =
-            ladder.iter().position(|entry| *entry == normalized)
-        {
-            return Some(index);
-        }
-    }
-    // 2. Highest configured ladder rung in alias / trail (aliases stored
-    // without `@`).
     let facts = &request.model_facts;
-    let mut candidates: Vec<String> = Vec::new();
-    if let Some(alias) = facts.alias.as_deref() {
-        candidates.push(alias.to_owned());
-    }
-    candidates.extend(facts.alias_trail.iter().cloned());
-    let mut best: Option<usize> = None;
-    for candidate in candidates {
-        let normalized = normalize_hijack_rung(&candidate);
-        if let Some(index) = ladder.iter().position(|e| *e == normalized) {
-            best = Some(best.map_or(index, |b: usize| b.max(index)));
-        }
-    }
-    if best.is_some() {
-        return best;
-    }
-    // 3. Highest rung whose candidate set contains the stalled concrete.
-    let stalled = stalled_concrete_for(request);
-    if !stalled.is_empty() {
-        for (index, rung) in ladder.iter().enumerate().rev() {
-            let key_variants =
-                [rung.clone(), rung.trim_start_matches('@').to_owned()];
-            for key in key_variants {
-                if let Some(list) = request.alias_candidates.get(&key) {
-                    if list.iter().any(|c| c.trim() == stalled.trim()) {
-                        return Some(index);
-                    }
-                }
-            }
-        }
-    }
-    None
+    crate::capability_rung::capability_rung_index(RungRankingInputs {
+        ladder: &request.ladder,
+        alias: facts.alias.as_deref(),
+        alias_trail: &facts.alias_trail,
+        lineage_to_rung: request.lineage_to_rung.as_deref(),
+        provider: facts.provider.as_deref(),
+        model: facts.model.as_deref(),
+        effort: facts.effort.as_deref(),
+        stalled_concrete: request.stalled_concrete.as_deref(),
+        alias_candidates: &request.alias_candidates,
+        top_models: &request.top_models,
+    })
 }
 
 fn candidates_for<'a>(
@@ -330,6 +301,17 @@ mod tests {
         lineage: Option<&str>,
         stalled: Option<&str>,
     ) -> AgentHijackEscalationRequestWire {
+        req_top(facts, ladder, candidates, lineage, stalled, vec![])
+    }
+
+    fn req_top(
+        facts: AgentHijackModelFactsWire,
+        ladder: Vec<&str>,
+        candidates: Vec<(&str, Vec<&str>)>,
+        lineage: Option<&str>,
+        stalled: Option<&str>,
+        top_models: Vec<&str>,
+    ) -> AgentHijackEscalationRequestWire {
         AgentHijackEscalationRequestWire {
             schema_version: AGENT_HIJACK_ESCALATION_WIRE_SCHEMA_VERSION,
             model_facts: facts,
@@ -342,6 +324,7 @@ mod tests {
                 .collect(),
             lineage_to_rung: lineage.map(str::to_owned),
             stalled_concrete: stalled.map(str::to_owned),
+            top_models: top_models.into_iter().map(str::to_owned).collect(),
         }
     }
 
@@ -499,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_provenance_goes_to_first_rung() {
+    fn truly_unknown_provenance_goes_to_first_rung() {
         let r = req(
             facts(None, vec![], None, None, None),
             vec!["@large", "@xlarge"],
@@ -511,6 +494,50 @@ mod tests {
         assert!(out.available);
         assert_eq!(out.kind.as_deref(), Some("escalate"));
         assert_eq!(out.to_rung.as_deref(), Some("@large"));
+    }
+
+    #[test]
+    fn opus_max_effort_dominance_ranks_top_rung() {
+        // opus@max dominates the @xlarge opus@xhigh candidate, so the run
+        // already ranks at the top: Escalate becomes a provider Switch.
+        let r = req(
+            facts(None, vec![], Some("claude"), Some("opus"), Some("max")),
+            vec!["@large", "@xlarge"],
+            ladder_candidates(),
+            None,
+            Some("claude/opus@max"),
+        );
+        let out = agent_hijack_escalation_target(&r);
+        assert!(out.available);
+        assert_eq!(out.kind.as_deref(), Some("switch"));
+        assert_eq!(out.from_rung.as_deref(), Some("@xlarge"));
+        assert_eq!(out.to_rung.as_deref(), Some("@xlarge"));
+        assert_eq!(out.concrete.as_deref(), Some("codex/gpt-6.1-sol@xhigh"));
+    }
+
+    #[test]
+    fn fable_top_model_ranks_top_rung() {
+        // Fable matches the configured top-model pattern, so the run ranks
+        // at the top even though it is in no candidate list.
+        let r = req_top(
+            facts(
+                None,
+                vec![],
+                Some("claude"),
+                Some("claude-fable-5"),
+                Some("xhigh"),
+            ),
+            vec!["@large", "@xlarge"],
+            ladder_candidates(),
+            None,
+            Some("claude/claude-fable-5@xhigh"),
+            vec!["claude/claude-fable-*"],
+        );
+        let out = agent_hijack_escalation_target(&r);
+        assert!(out.available);
+        assert_eq!(out.kind.as_deref(), Some("switch"));
+        assert_eq!(out.from_rung.as_deref(), Some("@xlarge"));
+        assert_eq!(out.to_rung.as_deref(), Some("@xlarge"));
     }
 
     #[test]
@@ -530,8 +557,10 @@ mod tests {
 
     #[test]
     fn identical_candidate_is_skipped() {
-        // On @large with stalled a/b@high, the @xlarge first candidate is
-        // identical, so escalate skips it for the next one.
+        // Rank takes the maximum: stalled a/b@high is an @xlarge candidate,
+        // so the run already ranks at the top and the identical first
+        // candidate is skipped for the next one under Switch.
+        // (codex/grok @large = @xlarge behave the same way.)
         let mut map = BTreeMap::new();
         map.insert(
             "@large".to_owned(),
@@ -554,10 +583,12 @@ mod tests {
             alias_candidates: map,
             lineage_to_rung: None,
             stalled_concrete: Some("a/b@high".to_owned()),
+            top_models: vec![],
         };
         let out = agent_hijack_escalation_target(&r);
         assert!(out.available);
-        assert_eq!(out.kind.as_deref(), Some("escalate"));
+        assert_eq!(out.kind.as_deref(), Some("switch"));
+        assert_eq!(out.from_rung.as_deref(), Some("@xlarge"));
         assert_eq!(out.to_rung.as_deref(), Some("@xlarge"));
         assert_eq!(out.concrete.as_deref(), Some("e/f@xhigh"));
     }
@@ -579,6 +610,7 @@ mod tests {
             alias_candidates: map,
             lineage_to_rung: None,
             stalled_concrete: Some("only/one@xhigh".to_owned()),
+            top_models: vec![],
         };
         let out = agent_hijack_escalation_target(&r);
         assert!(!out.available);

@@ -52,6 +52,7 @@ pub mod axe_overrun;
 pub mod axe_status;
 pub mod bead;
 pub mod bead_action;
+pub mod capability_rung;
 pub mod clan_waves;
 pub mod command_line;
 pub mod commit_footer;

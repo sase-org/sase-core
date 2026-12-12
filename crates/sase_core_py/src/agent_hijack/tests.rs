@@ -74,11 +74,11 @@ fn hijack_bindings_are_registered() {
         assert!(module.getattr("hijack_recovery_validate_execution").is_ok());
         assert!(module.getattr("hijack_recovery_confirm").is_ok());
         assert!(module.getattr("hijack_recovery_rollback").is_ok());
-        assert_eq!(py_agent_hijack_escalation_wire_schema_version(), 1);
         assert_eq!(py_agent_hijack_continuation_wire_schema_version(), 1);
         assert_eq!(py_hijack_recovery_preview_wire_schema_version(), 1);
         assert_eq!(py_hijack_recovery_reconcile_wire_schema_version(), 1);
         assert_eq!(py_hijack_recovery_execution_wire_schema_version(), 1);
+        assert_eq!(py_agent_hijack_escalation_wire_schema_version(), 2);
         assert_eq!(py_agent_hijack_latch_wire_schema_version(), 1);
     });
 }
@@ -165,6 +165,38 @@ fn escalation_binding_escalates() {
         assert_eq!(value["kind"], json!("escalate"));
         assert_eq!(value["to_rung"], json!("@xlarge"));
         assert_eq!(value["concrete"], json!("claude/opus@xhigh"));
+    });
+}
+
+#[test]
+fn escalation_binding_accepts_v1_payload_without_top_models() {
+    // Schema version 1 payloads omit `top_models`; the v2 wire defaults it.
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let mut raw = escalation_request();
+        raw["top_models"] = json!(["claude/claude-fable-*"]);
+        let with_top =
+            py_agent_hijack_escalation_target(py, &dict(py, raw)).unwrap();
+        let with_top = py_to_json_value(with_top.bind(py)).unwrap();
+        assert_eq!(with_top["kind"], json!("escalate"));
+
+        let mut fable = escalation_request();
+        fable["model_facts"] = json!({
+            "alias": null,
+            "alias_trail": [],
+            "origin": null,
+            "provider": "claude",
+            "model": "claude-fable-5",
+            "effort": "xhigh",
+        });
+        fable["stalled_concrete"] = json!("claude/claude-fable-5@xhigh");
+        fable["top_models"] = json!(["claude/claude-fable-*"]);
+        let result =
+            py_agent_hijack_escalation_target(py, &dict(py, fable)).unwrap();
+        let value = py_to_json_value(result.bind(py)).unwrap();
+        assert_eq!(value["kind"], json!("switch"));
+        assert_eq!(value["from_rung"], json!("@xlarge"));
+        assert_eq!(value["schema_version"], json!(2));
     });
 }
 
