@@ -22,6 +22,7 @@ fn note_attachment_bindings_are_registered() {
             "attachment_should_auto_fetch",
             "attachment_sensitive_path_reason",
             "attachment_audience_decision",
+            "prompt_capture_audience_decision",
             "attachment_scan_file",
             "attachment_scanner_rules_version",
             "attachment_canonical_extension",
@@ -437,6 +438,60 @@ fn audience_and_object_bindings_round_trip() {
         let value = py_to_json_value(scan.bind(py)).unwrap();
         assert_eq!(value["outcome"], json!("clean"));
         assert_eq!(value["rules_version"], json!(2));
+    });
+}
+
+#[test]
+fn prompt_capture_audience_binding_round_trips() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let decide = |facts: serde_json::Value| {
+            let facts = json_value_to_py(py, &facts).unwrap();
+            let facts = facts.bind(py).downcast::<PyDict>().unwrap();
+            let decision =
+                py_prompt_capture_audience_decision(py, facts).unwrap();
+            py_to_json_value(decision.bind(py)).unwrap()
+        };
+        assert_eq!(
+            decide(json!({
+                "destination_visibility": "public",
+                "path": "/work/repo/README.md",
+                "home": "/home/user",
+                "sase_home": "/home/user/.sase",
+                "extra_sensitive_patterns": [],
+                "checkout": {
+                    "root": "/work/repo",
+                    "remote_visibility": "public",
+                    "ignored": false,
+                    "tracked_identical_to_remote": true,
+                },
+            })),
+            json!({
+                "publishable": true,
+                "rule": "public_evidence",
+                "reason": "already public",
+            })
+        );
+        assert_eq!(
+            decide(json!({
+                "destination_visibility": "public",
+                "path": "/home/user/note.md",
+                "home": "/home/user",
+                "sase_home": "/home/user/.sase",
+                "checkout": null,
+            })),
+            json!({
+                "publishable": false,
+                "rule": "no_public_evidence",
+                "reason": "no public evidence",
+            })
+        );
+        // An unrecognized visibility is an error, never a silent default.
+        let invalid =
+            json_value_to_py(py, &json!({"destination_visibility": "maybe"}))
+                .unwrap();
+        let invalid = invalid.bind(py).downcast::<PyDict>().unwrap();
+        py_prompt_capture_audience_decision(py, invalid).unwrap_err();
     });
 }
 

@@ -2,6 +2,7 @@
 //! manifests, tombstones, and policy.
 
 mod audience;
+mod capture;
 mod extensions;
 mod manifest;
 mod names;
@@ -21,6 +22,10 @@ pub use audience::{
     AttachmentAudienceFactsWire, AttachmentAudienceOutcomeWire,
     AttachmentAudienceRequestWire, AttachmentAudienceRuleWire,
     AttachmentRemoteVisibilityWire,
+};
+pub use capture::{
+    prompt_capture_audience_decision, PromptCaptureAudienceDecisionWire,
+    PromptCaptureAudienceFactsWire, PromptCaptureAudienceRuleWire,
 };
 pub use extensions::{classify_attachment, extension_mime_for};
 pub use extensions::{AttachmentClassWire, AttachmentClassificationWire};

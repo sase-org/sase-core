@@ -1,6 +1,7 @@
 //! Unit and corpus tests for note attachments.
 
 mod audience;
+mod capture;
 mod manifest;
 mod secret_scanner;
 mod visibility;

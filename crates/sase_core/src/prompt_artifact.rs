@@ -17,6 +17,20 @@ pub const PROMPT_ARTIFACT_MANIFEST_SCHEMA_VERSION: u64 = 2;
 const ARTIFACT_BASENAME_MAX_BYTES: usize = 120;
 const ORIGINAL_NAME_HASH_LEN: usize = 8;
 
+/// Where captured bytes were already committed when they were pooled.
+///
+/// Recorded only when the bytes equal the blob at `relpath` on the source
+/// repository's remote default branch, at commit `revision`. `origin_url` is
+/// a credential-free `https://host/owner/repo` URL. This is evidence about
+/// pooled bytes, unlike `vcs_repo`/`vcs_relpath`/`vcs_revision`, which mark a
+/// row that has no pooled bytes at all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptArtifactSourceProvenance {
+    pub origin_url: String,
+    pub relpath: String,
+    pub revision: String,
+}
+
 /// One staged reference from a prompt-artifact manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptArtifactRecord {
@@ -59,6 +73,8 @@ pub struct PromptArtifactRecord {
     pub object_relpath: Option<String>,
     #[serde(default)]
     pub sidecar_visibility: Option<String>,
+    #[serde(default)]
+    pub source_provenance: Option<PromptArtifactSourceProvenance>,
 }
 
 /// Rewritten prompt text and the manifest rows that produced live links.
@@ -374,6 +390,7 @@ mod tests {
             origin: None,
             object_relpath: None,
             sidecar_visibility: None,
+            source_provenance: None,
         }
     }
 
@@ -422,6 +439,28 @@ mod tests {
             parse_prompt_artifact_manifest(manifest.as_bytes()),
             vec![expected]
         );
+    }
+
+    #[test]
+    fn manifest_keeps_source_provenance_and_defaults_older_rows() {
+        let mut proven = record("@file:README.md", Some(&"a".repeat(64)));
+        proven.source_provenance = Some(PromptArtifactSourceProvenance {
+            origin_url: "https://github.com/example/widgets".to_string(),
+            relpath: "README.md".to_string(),
+            revision: "b".repeat(40),
+        });
+        let line = render_prompt_artifact_record(&proven).unwrap();
+        assert_eq!(
+            parse_prompt_artifact_manifest(line.as_bytes()),
+            vec![proven.clone()]
+        );
+
+        let mut older: serde_json::Value = serde_json::from_str(&line).unwrap();
+        older.as_object_mut().unwrap().remove("source_provenance");
+        let parsed =
+            parse_prompt_artifact_manifest(older.to_string().as_bytes());
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].source_provenance, None);
     }
 
     #[test]

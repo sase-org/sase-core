@@ -452,7 +452,12 @@ fn prompt_artifact_bindings_round_trip_manifest_shapes() {
             "authored_path": null,
             "origin": null,
             "object_relpath": null,
-            "sidecar_visibility": null
+            "sidecar_visibility": null,
+            "source_provenance": {
+                "origin_url": "https://github.com/example/widgets",
+                "relpath": "docs/diagram.png",
+                "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
         });
         let record_object = json_value_to_py(py, &record_value).unwrap();
         let record = record_object.bind(py).downcast::<PyDict>().unwrap();
