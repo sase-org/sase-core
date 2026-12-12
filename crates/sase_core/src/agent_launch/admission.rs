@@ -296,6 +296,32 @@ pub fn next_admission_actions_with_holds(
     wait_facts: &[LaunchAdmissionWaitFactWire],
     hold_blocks: &[LaunchAdmissionHoldBlockWire],
 ) -> Vec<LaunchAdmissionActionWire> {
+    next_admission_actions_with_settlement(
+        plan,
+        states,
+        wait_facts,
+        hold_blocks,
+        false,
+    )
+}
+
+/// Plan the next actions, choosing when a same-plan wait is satisfied.
+///
+/// With `require_settled_waits`, a wait on another unit of this plan resolves
+/// only once that unit has settled: at once when it will never run, and
+/// otherwise when the caller supplies a resolved `logical` wait fact for the
+/// launched agent or proc. Units dispatched to another machine have no local
+/// terminal record, so they still resolve at launch.
+///
+/// Released callers never send `logical` facts, and requiring them would park
+/// those callers forever. Passing `false` keeps the launch-time rule for them.
+pub fn next_admission_actions_with_settlement(
+    plan: &LaunchPlanWire,
+    states: &BTreeMap<String, LaunchAdmissionUnitStateWire>,
+    wait_facts: &[LaunchAdmissionWaitFactWire],
+    hold_blocks: &[LaunchAdmissionHoldBlockWire],
+    require_settled_waits: bool,
+) -> Vec<LaunchAdmissionActionWire> {
     let facts = facts_by_key(wait_facts);
     let holds = hold_blocks_by_logical_id(hold_blocks);
     let mut actions = Vec::new();
@@ -311,9 +337,13 @@ pub fn next_admission_actions_with_holds(
                     });
                 }
                 LaunchUnitPhaseWire::Waiting => {
-                    if let Some(waited) =
-                        resolved_wait_outcomes(unit, states, &facts)
-                    {
+                    if let Some(waited) = resolved_wait_outcomes(
+                        plan,
+                        unit,
+                        states,
+                        &facts,
+                        require_settled_waits,
+                    ) {
                         if proc_unit_held(unit, &holds) {
                             continue;
                         }
@@ -580,32 +610,65 @@ fn proc_unit_held(
 }
 
 fn resolved_wait_outcomes(
+    plan: &LaunchPlanWire,
     unit: &super::LaunchUnitWire,
     states: &BTreeMap<String, LaunchAdmissionUnitStateWire>,
     facts: &BTreeMap<String, LaunchAdmissionWaitFactWire>,
+    require_settled_waits: bool,
 ) -> Option<Vec<WaitedOutcomeWire>> {
     let mut waited = Vec::new();
     for target in &unit.waits {
-        waited.push(resolved_wait_outcome(target, states, facts)?);
+        waited.push(match target {
+            WaitTargetWire::Logical { logical_id, .. } => {
+                resolved_logical_wait_outcome(
+                    plan,
+                    target,
+                    states.get(logical_id)?,
+                    facts,
+                    require_settled_waits,
+                )?
+            }
+            _ => resolved_fact_outcome(target, facts)?,
+        });
     }
     Some(waited)
 }
 
-fn resolved_wait_outcome(
+fn resolved_logical_wait_outcome(
+    plan: &LaunchPlanWire,
     target: &WaitTargetWire,
-    states: &BTreeMap<String, LaunchAdmissionUnitStateWire>,
+    producer: &LaunchAdmissionUnitStateWire,
+    facts: &BTreeMap<String, LaunchAdmissionWaitFactWire>,
+    require_settled_waits: bool,
+) -> Option<WaitedOutcomeWire> {
+    let outcome = producer.phase.outcome()?;
+    if require_settled_waits {
+        match producer.phase {
+            LaunchUnitPhaseWire::Eligible => return None,
+            LaunchUnitPhaseWire::Launched
+                if !launched_remotely(plan, &producer.logical_id) =>
+            {
+                let mut settled = resolved_fact_outcome(target, facts)?;
+                if settled.identity.is_none() {
+                    settled.identity.clone_from(&producer.identity);
+                }
+                return Some(settled);
+            }
+            _ => {}
+        }
+    }
+    Some(WaitedOutcomeWire {
+        target: target.clone(),
+        outcome,
+        identity: producer.identity.clone(),
+        message: producer.message.clone(),
+    })
+}
+
+fn resolved_fact_outcome(
+    target: &WaitTargetWire,
     facts: &BTreeMap<String, LaunchAdmissionWaitFactWire>,
 ) -> Option<WaitedOutcomeWire> {
-    if let WaitTargetWire::Logical { logical_id, .. } = target {
-        let state = states.get(logical_id)?;
-        let outcome = state.phase.outcome()?;
-        return Some(WaitedOutcomeWire {
-            target: target.clone(),
-            outcome,
-            identity: state.identity.clone(),
-            message: state.message.clone(),
-        });
-    }
     let fact = facts.get(&wait_target_key(target))?;
     if !fact.resolved {
         return None;
@@ -616,6 +679,12 @@ fn resolved_wait_outcome(
         identity: fact.identity.clone(),
         message: fact.message.clone(),
     })
+}
+
+fn launched_remotely(plan: &LaunchPlanWire, logical_id: &str) -> bool {
+    plan.units
+        .iter()
+        .any(|unit| unit.logical_id == logical_id && unit_is_remote_agent(unit))
 }
 
 #[cfg(test)]
@@ -1075,6 +1144,178 @@ mod tests {
                 );
             }
             other => panic!("expected eligible, got {other:?}"),
+        }
+    }
+
+    fn logical_wait(logical_id: &str) -> WaitTargetWire {
+        WaitTargetWire::Logical {
+            logical_id: logical_id.to_string(),
+            source: Some("%wait".to_string()),
+        }
+    }
+
+    /// Plan one tick for a `waiting` unit whose only wait is on `producer`.
+    fn waited_on_producer(
+        producer: LaunchUnitWire,
+        producer_phase: LaunchUnitPhaseWire,
+        facts: &[LaunchAdmissionWaitFactWire],
+        require_settled_waits: bool,
+    ) -> Option<WaitedOutcomeWire> {
+        let mut states = BTreeMap::new();
+        for (logical_id, phase, identity) in [
+            (
+                producer.logical_id.clone(),
+                producer_phase,
+                Some("producer-identity".to_string()),
+            ),
+            ("dependent".to_string(), LaunchUnitPhaseWire::Waiting, None),
+        ] {
+            states.insert(
+                logical_id.clone(),
+                LaunchAdmissionUnitStateWire {
+                    logical_id,
+                    phase,
+                    identity,
+                    last_seq: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        // Declared first, so the wait is also a forward reference.
+        let mut dependent = agent_unit("dependent", 0);
+        dependent.waits = vec![logical_wait(&producer.logical_id)];
+        next_admission_actions_with_settlement(
+            &plan_with(vec![dependent, producer]),
+            &states,
+            facts,
+            &[],
+            require_settled_waits,
+        )
+        .into_iter()
+        .find_map(|action| match action {
+            LaunchAdmissionActionWire::Eligible {
+                logical_id,
+                waited_outcomes,
+            } if logical_id == "dependent" => {
+                waited_outcomes.into_iter().next()
+            }
+            _ => None,
+        })
+    }
+
+    fn producer_fact(
+        resolved: bool,
+        outcome: Option<LaunchOutcomeWire>,
+    ) -> LaunchAdmissionWaitFactWire {
+        LaunchAdmissionWaitFactWire {
+            target: logical_wait("producer"),
+            resolved,
+            outcome,
+            identity: None,
+            message: Some("settled".to_string()),
+        }
+    }
+
+    #[test]
+    fn settled_waits_need_a_terminal_fact_for_a_launched_producer() {
+        for producer in [proc_unit("producer", 1), agent_unit("producer", 1)] {
+            let wait = |facts: &[LaunchAdmissionWaitFactWire]| {
+                waited_on_producer(
+                    producer.clone(),
+                    LaunchUnitPhaseWire::Launched,
+                    facts,
+                    true,
+                )
+            };
+            assert_eq!(wait(&[]), None);
+            assert_eq!(wait(&[producer_fact(false, None)]), None);
+            for outcome in
+                [LaunchOutcomeWire::Launched, LaunchOutcomeWire::LaunchError]
+            {
+                let waited =
+                    wait(&[producer_fact(true, Some(outcome))]).unwrap();
+                assert_eq!(waited.outcome, outcome);
+                assert_eq!(waited.message.as_deref(), Some("settled"));
+                assert_eq!(
+                    waited.identity.as_deref(),
+                    Some("producer-identity")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settled_waits_never_resolve_on_an_eligible_producer() {
+        assert_eq!(
+            waited_on_producer(
+                proc_unit("producer", 1),
+                LaunchUnitPhaseWire::Eligible,
+                &[producer_fact(true, Some(LaunchOutcomeWire::Launched))],
+                true,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn settled_waits_resolve_at_once_when_the_producer_never_runs() {
+        for (phase, outcome) in [
+            (LaunchUnitPhaseWire::Skipped, LaunchOutcomeWire::Skipped),
+            (
+                LaunchUnitPhaseWire::ConditionError,
+                LaunchOutcomeWire::ConditionError,
+            ),
+            (
+                LaunchUnitPhaseWire::LaunchError,
+                LaunchOutcomeWire::LaunchError,
+            ),
+            (LaunchUnitPhaseWire::Cancelled, LaunchOutcomeWire::Cancelled),
+        ] {
+            let waited =
+                waited_on_producer(proc_unit("producer", 1), phase, &[], true)
+                    .unwrap();
+            assert_eq!(waited.outcome, outcome);
+        }
+    }
+
+    #[test]
+    fn settled_waits_resolve_a_remote_producer_at_launch() {
+        let mut producer = agent_unit("producer", 1);
+        match &mut producer.payload {
+            LaunchUnitPayloadWire::Agent(agent) => {
+                agent.dispatch_target = Some("apollo".to_string());
+            }
+            other => panic!("expected agent payload, got {other:?}"),
+        }
+        let waited = waited_on_producer(
+            producer.clone(),
+            LaunchUnitPhaseWire::Launched,
+            &[],
+            true,
+        )
+        .unwrap();
+        assert_eq!(waited.outcome, LaunchOutcomeWire::Launched);
+        assert_eq!(
+            waited_on_producer(
+                producer,
+                LaunchUnitPhaseWire::Eligible,
+                &[],
+                true
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn callers_without_settlement_facts_keep_launch_time_waits() {
+        for (phase, outcome) in [
+            (LaunchUnitPhaseWire::Eligible, LaunchOutcomeWire::Eligible),
+            (LaunchUnitPhaseWire::Launched, LaunchOutcomeWire::Launched),
+        ] {
+            let waited =
+                waited_on_producer(proc_unit("producer", 1), phase, &[], false)
+                    .unwrap();
+            assert_eq!(waited.outcome, outcome);
         }
     }
 

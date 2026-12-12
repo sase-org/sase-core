@@ -1,6 +1,6 @@
 use super::*;
 use crate::json_bridge::{json_value_to_py, py_to_json_value};
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[test]
 fn hold_directive_bindings_collect_format_and_expand() {
@@ -207,5 +207,80 @@ fn pin_and_checked_release_claim_bindings_round_trip() {
             .as_str()
             .unwrap()
             .contains("RUNNING:"));
+    });
+}
+
+#[test]
+fn next_admission_actions_binding_keeps_old_callers_on_launch_time_waits() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let unit = |logical_id: &str, source_order: u32, waits: Value| {
+            json!({
+                "logical_id": logical_id,
+                "source_order": source_order,
+                "waits": waits,
+                "payload": {"kind": "agent", "prompt": "Do work"}
+            })
+        };
+        let wait = json!({"kind": "logical", "logical_id": "unit-1"});
+        let plan = json!({
+            "schema_version": 2,
+            "launch_kind": "multi_prompt",
+            "units": [
+                unit("unit-1", 0, json!([])),
+                unit("unit-2", 1, json!([wait.clone()]))
+            ],
+            "content_digest": "d".repeat(64)
+        });
+        let states = json!({
+            "unit-1": {
+                "logical_id": "unit-1",
+                "phase": "launched",
+                "identity": "builder",
+                "last_seq": 1
+            },
+            "unit-2": {
+                "logical_id": "unit-2",
+                "phase": "waiting",
+                "last_seq": 2
+            }
+        });
+        let next_actions =
+            wrap_pyfunction_bound!(py_next_admission_actions, py)
+                .unwrap()
+                .into_any();
+        let call = |facts: Value, settled: Option<bool>| {
+            let arguments = [&plan, &states, &facts, &json!([])]
+                .map(|value| json_value_to_py(py, value).unwrap());
+            let keywords = pyo3::types::PyDict::new_bound(py);
+            if let Some(settled) = settled {
+                keywords.set_item("require_settled_waits", settled).unwrap();
+            }
+            let [plan, states, facts, holds] = arguments;
+            let actions = next_actions
+                .call((plan, states, facts, holds), Some(&keywords))
+                .unwrap();
+            py_to_json_value(&actions).unwrap()
+        };
+
+        let released_caller = call(json!([]), None);
+        assert_eq!(released_caller[0]["kind"], json!("eligible"));
+        assert_eq!(
+            released_caller[0]["waited_outcomes"][0]["outcome"],
+            json!("launched")
+        );
+
+        assert_eq!(call(json!([]), Some(true)), json!([]));
+        let fact = json!({
+            "target": wait,
+            "resolved": true,
+            "outcome": "launch_error",
+            "message": "failed"
+        });
+        let settled = call(json!([fact]), Some(true));
+        let waited = &settled[0]["waited_outcomes"][0];
+        assert_eq!(waited["outcome"], json!("launch_error"));
+        assert_eq!(waited["message"], json!("failed"));
+        assert_eq!(waited["identity"], json!("builder"));
     });
 }

@@ -115,7 +115,6 @@ pub(crate) use sase_core::agent_launch::{
     launch_unit_hold_armer as core_launch_unit_hold_armer,
     launch_unit_hold_key as core_launch_unit_hold_key,
     list_workspace_claims_from_content as core_list_workspace_claims_from_content,
-    next_admission_actions_with_holds as core_next_admission_actions_with_holds,
     parse_proc_duration_seconds as core_parse_proc_duration_seconds,
     plan_agent_launch_fanout as core_plan_agent_launch_fanout,
     plan_claim_workspace_from_content as core_plan_claim_workspace_from_content,

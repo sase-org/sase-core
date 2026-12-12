@@ -309,13 +309,14 @@ fn py_reconcile_admission_journal<'py>(
 }
 
 #[pyfunction]
-#[pyo3(name = "next_admission_actions", signature = (plan, states, wait_facts, hold_blocks = None))]
+#[pyo3(name = "next_admission_actions", signature = (plan, states, wait_facts, hold_blocks = None, require_settled_waits = false))]
 fn py_next_admission_actions<'py>(
     py: Python<'py>,
     plan: &Bound<'_, PyAny>,
     states: &Bound<'_, PyAny>,
     wait_facts: &Bound<'_, PyAny>,
     hold_blocks: Option<&Bound<'_, PyAny>>,
+    require_settled_waits: bool,
 ) -> PyResult<PyObject> {
     let plan: LaunchPlanWire = serde_json::from_value(py_to_json_value(plan)?)
         .map_err(|err| {
@@ -344,12 +345,14 @@ fn py_next_admission_actions<'py>(
             })?,
         None => Vec::new(),
     };
-    let actions = core_next_admission_actions_with_holds(
-        &plan,
-        &states,
-        &wait_facts,
-        &hold_blocks,
-    );
+    let actions =
+        sase_core::agent_launch::next_admission_actions_with_settlement(
+            &plan,
+            &states,
+            &wait_facts,
+            &hold_blocks,
+            require_settled_waits,
+        );
     let value = serde_json::to_value(&actions).map_err(|err| {
         PyValueError::new_err(format!("internal serialize error: {err}"))
     })?;
