@@ -87,6 +87,33 @@ fn reserved() -> EscalationIncidentWire {
     apply(None, &reserve_event())
 }
 
+#[test]
+fn reserve_preserves_application_owned_payload_fields() {
+    let mut event = reserve_event();
+    event.payload = Some(BTreeMap::from([
+        ("project".to_owned(), serde_json::json!("demo")),
+        ("bead_id".to_owned(), serde_json::json!("sase-demo.1")),
+        (
+            "last_turn_artifact_dir".to_owned(),
+            serde_json::json!("/tmp/agent-a"),
+        ),
+        ("cause".to_owned(), serde_json::json!("kept")),
+    ]));
+
+    let incident = apply(None, &event);
+
+    assert_eq!(incident.payload["project"], serde_json::json!("demo"));
+    assert_eq!(
+        incident.payload["bead_id"],
+        serde_json::json!("sase-demo.1")
+    );
+    assert_eq!(
+        incident.payload["last_turn_artifact_dir"],
+        serde_json::json!("/tmp/agent-a")
+    );
+    assert_eq!(incident.payload["cause"], serde_json::json!("kept"));
+}
+
 fn launched() -> EscalationIncidentWire {
     let reserved = reserved();
     apply(

@@ -223,19 +223,12 @@ impl EscalationEpisodeKeyWire {
     }
 }
 
-/// Stored boundary: questions JSON, or a plan path and tier.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EscalationBoundaryPayloadWire {
-    #[serde(default)]
-    pub questions_json: Option<serde_json::Value>,
-    #[serde(default)]
-    pub plan_path: Option<String>,
-    #[serde(default)]
-    pub plan_tier: Option<String>,
-    #[serde(default)]
-    pub bead_id: Option<String>,
-}
+/// Application-owned incident details carried through pure core transitions.
+///
+/// The transition layer owns incident identity and state, while callers own
+/// boundary and strand payload fields. Keep this map opaque so a frontend can
+/// add durable facts without requiring a core schema change for every field.
+pub type EscalationBoundaryPayloadWire = BTreeMap<String, serde_json::Value>;
 
 /// One durable escalation incident.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
