@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.5](https://github.com/sase-org/sase-core/compare/v0.46.4...v0.46.5) - 2026-12-12
+
+### Added
+
+- *(agent-launch)* let callers require settled same-plan waits
+- *(note-attachment)* decide whether prompt captures may be published
+- *(footprint)* report only features whose non-use is observable
+- *(agent-scan)* project escalation_lineage and recognize --esc
+- *(escalation-incident)* preserve application payload fields
+- *(escalation-incident)* add incident transitions and strand eligibility
+- *(capability-rung)* shared rung policy with typed floor decisions (fixes sase-1x3)
+
 ## [0.46.4](https://github.com/sase-org/sase-core/compare/v0.46.3...v0.46.4) - 2026-12-07
 
 ### Added
