@@ -1,6 +1,7 @@
 //! Table-driven tests for the project tag lexer, resolver, expander,
 //! trigger, and accept algorithm.
 
+mod add;
 mod cluster;
 
 use super::resolve::resolve_project_tag;

@@ -13,6 +13,7 @@
 use crate::editor::alternation::{
     alternation_body_ranges, position_in_alternation,
 };
+use crate::editor::CompletionAcceptStatusWire;
 
 use super::prompt_start::{
     is_segment_separator, prompt_start, prompt_start_context,
@@ -80,8 +81,8 @@ pub fn project_tag_trigger(
 /// plain text and stay; literal zones are never touched. Returns the new
 /// text and the caret byte offset just past the insertion.
 ///
-/// An invalid trigger span degrades to the input text with the caret clamped
-/// into range; it never panics.
+/// An invalid trigger span is refused: the input text comes back with the
+/// caret clamped into range.
 pub fn apply_project_tag_selection(
     text: &str,
     trigger_span: (usize, usize),
@@ -89,6 +90,13 @@ pub fn apply_project_tag_selection(
     workflow_names: &[String],
     targets: &[ProjectTagTargetWire],
 ) -> ProjectTagApplyWire {
+    if !valid_trigger_span(text, trigger_span.0, trigger_span.1) {
+        return refused_selection(
+            text,
+            trigger_span.0,
+            "There is no `+` query to complete here".to_string(),
+        );
+    }
     let (primary, additional) = project_tag_selection_edits(
         text,
         trigger_span,
@@ -97,8 +105,7 @@ pub fn apply_project_tag_selection(
         targets,
     );
     // The insertion lands at the destination edit (the one carrying
-    // `insertion`); the trigger deletion only clears the typed query. The
-    // invalid-span fallback carries no insertion, so the caret stays clamped.
+    // `insertion`); the trigger deletion only clears the typed query.
     let mut edits: Vec<(&ProjectTagSelectionEdit, bool)> = vec![(
         &primary,
         primary.new_text == insertion && !insertion.is_empty(),
@@ -125,7 +132,26 @@ pub fn apply_project_tag_selection(
         pos = edit.end.max(pos);
     }
     out.push_str(text.get(pos..).unwrap_or_default());
-    ProjectTagApplyWire { text: out, cursor }
+    ProjectTagApplyWire {
+        text: out,
+        cursor,
+        status: CompletionAcceptStatusWire::Applied,
+        message: None,
+    }
+}
+
+/// An accept that leaves `text` alone, with the caret clamped into range.
+pub(crate) fn refused_selection(
+    text: &str,
+    cursor: usize,
+    message: String,
+) -> ProjectTagApplyWire {
+    ProjectTagApplyWire {
+        text: text.to_string(),
+        cursor: cursor.min(text.len()),
+        status: CompletionAcceptStatusWire::Refused,
+        message: Some(message),
+    }
 }
 
 /// One byte-range replacement behind [`apply_project_tag_selection`].
@@ -460,7 +486,7 @@ fn lone_line_region(
 /// `---` separator (frontmatter delimiters split segments too), so only
 /// whitespace and directives remain before the insertion point. A leading
 /// whole `%{…}` group may be prose, so the row goes in front of it.
-fn segment_leading_insert_offset(
+pub(crate) fn segment_leading_insert_offset(
     text: &str,
     segment_start: usize,
     segment_end: usize,

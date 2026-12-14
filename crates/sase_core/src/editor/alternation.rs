@@ -159,6 +159,38 @@ fn alt_branch_spans(
     (separators, branch_names)
 }
 
+/// Byte span of each branch's trimmed value, past any `name=` label.
+///
+/// A blank branch yields an empty span.
+pub(crate) fn alternation_branch_values(
+    text: &str,
+    record: &AlternationScanWire,
+    close: usize,
+) -> Vec<(usize, usize)> {
+    let mut starts = vec![record.opener_end];
+    starts.extend(record.separators.iter().map(|separator| separator + 1));
+    let ends = record.separators.iter().copied().chain([close]);
+    starts
+        .into_iter()
+        .zip(ends)
+        .map(|(start, end)| {
+            let label_end = record
+                .branch_names
+                .iter()
+                .find(|(name_start, name_end)| {
+                    start <= *name_start && *name_end <= end
+                })
+                .and_then(|(_, name_end)| {
+                    text[*name_end..end].find('=').map(|eq| name_end + eq + 1)
+                });
+            let start = label_end.unwrap_or(start);
+            let value = &text[start..end];
+            let lead = value.len() - value.trim_start().len();
+            (start + lead, start + lead + value.trim().len())
+        })
+        .collect()
+}
+
 /// Byte ranges covering each closed alternation directive in `text`.
 ///
 /// A range starts at the `%` marker and ends one past the matching close
@@ -181,17 +213,6 @@ pub(crate) fn alternation_body_ranges(text: &str) -> Vec<(usize, usize)> {
 /// Whether byte offset `pos` sits inside any alternation body in `text`.
 pub(crate) fn position_in_alternation(text: &str, pos: usize) -> bool {
     position_in_ranges(pos, &alternation_body_ranges(text))
-}
-
-/// Whether the `[start, end)` span touches any alternation body in `text`.
-pub(crate) fn span_in_alternation(
-    text: &str,
-    start: usize,
-    end: usize,
-) -> bool {
-    alternation_body_ranges(text)
-        .iter()
-        .any(|(body_start, body_end)| start < *body_end && *body_start < end)
 }
 
 #[cfg(test)]
@@ -256,12 +277,10 @@ mod tests {
     }
 
     #[test]
-    fn detects_positions_and_spans() {
+    fn detects_positions() {
         let text = "%{%m:opus | %m:sonnet} Use =la";
         assert!(position_in_alternation(text, 3));
         assert!(!position_in_alternation(text, 24));
-        assert!(span_in_alternation(text, 3, 9));
-        assert!(!span_in_alternation(text, 24, 27));
     }
 
     #[test]

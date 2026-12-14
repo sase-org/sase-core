@@ -198,7 +198,7 @@ fn directive_name_len(rest: &str) -> Option<usize> {
 
 /// End of a colon argument: everything up to whitespace, except that
 /// backtick literals and alternations keep the whitespace inside them.
-fn colon_value_end(head: &str, start: usize) -> Option<usize> {
+pub(crate) fn colon_value_end(head: &str, start: usize) -> Option<usize> {
     let mut pos = start;
     while let Some(ch) = head[pos..].chars().next() {
         if ch.is_whitespace() {

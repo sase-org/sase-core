@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-use crate::agent_launch::directive_occurrences;
 use crate::bead::validate_model_value;
+use crate::effort::split_model_effort;
 use crate::model_completion::{
     filter_model_completion_entries, ModelCompletionEntryWire,
 };
@@ -10,12 +10,16 @@ use crate::project_tag::{
     trigger_strip_region,
 };
 
-use super::alternation::{
-    alternation_body_ranges, position_in_alternation, span_in_alternation,
+use super::accept_mode::{
+    CompletionAcceptModeWire, CompletionAcceptStatusWire,
 };
+use super::alternation::{position_in_alternation, scan_alternations};
 use super::directive::detect_directive_context_at_position;
 use super::exclusion::{
     excluded_literal_and_definition_ranges, position_in_ranges,
+};
+use super::model_choice::{
+    plan_model_addition, position_in_model_value, segment_models, ModelAddition,
 };
 use super::placeholder::detect_placeholder_context_at_position;
 use super::token::DocumentSnapshot;
@@ -85,6 +89,11 @@ pub struct ModelAliasShortcutContextWire {
 /// planned before this field existed deserialize unchanged and old readers
 /// that apply only `edit` keep working (they delete the shortcut token and
 /// leave any pre-existing directives in place).
+///
+/// `status` and `message` say what the accept did. An already-present model
+/// only deletes the shortcut token. A refused accept carries an `edit` that
+/// changes nothing, with `caret` where it was. `message` is one sentence for
+/// the user, set unless the status is `applied`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelShortcutEditWire {
     pub schema_version: u32,
@@ -95,6 +104,10 @@ pub struct ModelShortcutEditWire {
     pub caret: EditorPosition,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_edits: Vec<EditorTextEdit>,
+    #[serde(default)]
+    pub status: CompletionAcceptStatusWire,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// One validated edit set that expands a `=alias` shortcut to `%m:@alias`.
@@ -113,6 +126,7 @@ pub struct ModelShortcutEditWire {
 /// `additional_edits` carries the destination replacement plus the remaining
 /// removals, mirroring [`ModelShortcutEditWire`]; `additional_edits` is
 /// serde-defaulted and skipped when empty so older responses keep working.
+/// `status` and `message` mean the same as on [`ModelShortcutEditWire`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelAliasShortcutEditWire {
     pub schema_version: u32,
@@ -122,6 +136,10 @@ pub struct ModelAliasShortcutEditWire {
     pub caret: EditorPosition,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_edits: Vec<EditorTextEdit>,
+    #[serde(default)]
+    pub status: CompletionAcceptStatusWire,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,11 +201,35 @@ pub fn filter_explicit_model_shortcut_entries(
         .collect()
 }
 
+/// Plan accepting a shortcut row as the prompt segment's only model.
 pub fn model_shortcut_edit(
     text: &str,
     position: EditorPosition,
     entries: &[ModelCompletionEntryWire],
     selected_value: &str,
+) -> Option<ModelShortcutEditWire> {
+    model_shortcut_edit_with_mode(
+        text,
+        position,
+        entries,
+        selected_value,
+        CompletionAcceptModeWire::Replace,
+    )
+}
+
+/// Plan accepting a shortcut row, either as the segment's only model or, in
+/// add mode, beside the ones it already picks.
+///
+/// Adding wraps a lone value (`%m:opus` becomes `%m:%{opus | haiku}`) or
+/// appends a branch to an existing `%m:%{…}` value or `%{%m:… | %m:…}`
+/// group. With no model to join it is the same as replacing. A shortcut
+/// typed inside an alternation branch expands in place in both modes.
+pub fn model_shortcut_edit_with_mode(
+    text: &str,
+    position: EditorPosition,
+    entries: &[ModelCompletionEntryWire],
+    selected_value: &str,
+    mode: CompletionAcceptModeWire,
 ) -> Option<ModelShortcutEditWire> {
     let document = DocumentSnapshot::new(text);
     let detected = detect_model_shortcut_in_document(&document, position)?;
@@ -197,15 +239,80 @@ pub fn model_shortcut_edit(
         &detected.wire.query,
         selected_value,
     )?;
-    let replacement = model_directive_replacement(&value);
-    let trigger_end = clamp_trigger_end(text, detected.start, detected.end);
-    if let Some(planned) = plan_segment_model_accept(
-        text,
-        &document,
-        &detected,
-        trigger_end,
-        &replacement,
-    ) {
+    // A branch of `%m:%{…}` already sits behind `%m:`, so it takes the bare
+    // value.
+    let in_model_value = position_in_model_value(text, detected.start);
+    let replacement = if in_model_value {
+        value.clone()
+    } else {
+        model_directive_replacement(&value)
+    };
+    let trigger = (
+        detected.start,
+        clamp_trigger_end(text, detected.start, detected.end),
+    );
+    let planned =
+        if in_model_value || position_in_alternation(text, detected.start) {
+            None
+        } else {
+            let segment = segment_containing(text, detected.start);
+            let addition = match mode {
+                CompletionAcceptModeWire::Replace => ModelAddition::NoModel,
+                CompletionAcceptModeWire::Add => plan_model_addition(
+                    text,
+                    segment,
+                    (detected.start, detected.end),
+                    &value,
+                    |left, right| names_same_model(entries, left, right),
+                ),
+            };
+            match addition {
+                ModelAddition::NoModel => plan_segment_model_accept(
+                    text,
+                    &document,
+                    &detected,
+                    trigger,
+                    segment,
+                    &replacement,
+                ),
+                ModelAddition::Rewrite {
+                    start,
+                    end,
+                    new_text,
+                } => Some(plan_destination_accept(
+                    text,
+                    &document,
+                    trigger,
+                    (start, end),
+                    &new_text,
+                    &[],
+                )?),
+                ModelAddition::AlreadyPresent => {
+                    let (start, end) =
+                        trigger_strip_region(text, trigger.0, trigger.1);
+                    return Some(unapplied_edit(
+                        detected.wire.kind,
+                        CompletionAcceptStatusWire::AlreadyPresent,
+                        format!("{value} is already included"),
+                        value,
+                        document.byte_range_to_range(start, end)?,
+                    ));
+                }
+                ModelAddition::Refused { reason } => {
+                    return Some(unapplied_edit(
+                        detected.wire.kind,
+                        CompletionAcceptStatusWire::Refused,
+                        reason,
+                        value,
+                        EditorRange {
+                            start: position,
+                            end: position,
+                        },
+                    ));
+                }
+            }
+        };
+    if let Some(planned) = planned {
         return Some(ModelShortcutEditWire {
             schema_version: MODEL_SHORTCUT_WIRE_SCHEMA_VERSION,
             kind: detected.wire.kind,
@@ -214,15 +321,12 @@ pub fn model_shortcut_edit(
             edit: planned.primary,
             caret: planned.caret,
             additional_edits: planned.additional,
+            status: CompletionAcceptStatusWire::Applied,
+            message: None,
         });
     }
     let (new_text, edit_text, edit_end, caret_byte) =
-        apply_replacement_preview(
-            text,
-            detected.start,
-            trigger_end,
-            &replacement,
-        )?;
+        apply_replacement_preview(text, trigger.0, trigger.1, &replacement)?;
     let caret =
         DocumentSnapshot::new(new_text).byte_offset_to_position(caret_byte)?;
     let edit_range = document.byte_range_to_range(detected.start, edit_end)?;
@@ -238,16 +342,67 @@ pub fn model_shortcut_edit(
         },
         caret,
         additional_edits: Vec::new(),
+        status: CompletionAcceptStatusWire::Applied,
+        message: None,
     })
 }
 
+/// An accept that writes no model: it deletes `range`, which is empty when
+/// the accept is refused, and leaves the caret there.
+fn unapplied_edit(
+    kind: ModelShortcutKind,
+    status: CompletionAcceptStatusWire,
+    message: String,
+    value: String,
+    range: EditorRange,
+) -> ModelShortcutEditWire {
+    ModelShortcutEditWire {
+        schema_version: MODEL_SHORTCUT_WIRE_SCHEMA_VERSION,
+        kind,
+        value,
+        replacement: String::new(),
+        edit: EditorTextEdit {
+            range,
+            new_text: String::new(),
+        },
+        caret: range.start,
+        additional_edits: Vec::new(),
+        status,
+        message: Some(message),
+    }
+}
+
+/// [`model_shortcut_edit`] for `=alias` rows only.
 pub fn plan_model_alias_shortcut_edit(
     text: &str,
     position: EditorPosition,
     entries: &[ModelCompletionEntryWire],
     selected_alias: &str,
 ) -> Option<ModelAliasShortcutEditWire> {
-    let edit = model_shortcut_edit(text, position, entries, selected_alias)?;
+    plan_model_alias_shortcut_edit_with_mode(
+        text,
+        position,
+        entries,
+        selected_alias,
+        CompletionAcceptModeWire::Replace,
+    )
+}
+
+/// [`model_shortcut_edit_with_mode`] for `=alias` rows only.
+pub fn plan_model_alias_shortcut_edit_with_mode(
+    text: &str,
+    position: EditorPosition,
+    entries: &[ModelCompletionEntryWire],
+    selected_alias: &str,
+    mode: CompletionAcceptModeWire,
+) -> Option<ModelAliasShortcutEditWire> {
+    let edit = model_shortcut_edit_with_mode(
+        text,
+        position,
+        entries,
+        selected_alias,
+        mode,
+    )?;
     if edit.kind != ModelShortcutKind::Alias {
         return None;
     }
@@ -258,7 +413,45 @@ pub fn plan_model_alias_shortcut_edit(
         edit: edit.edit,
         caret: edit.caret,
         additional_edits: edit.additional_edits,
+        status: edit.status,
+        message: edit.message,
     })
+}
+
+/// Whether two model spellings start the same run.
+///
+/// `claude/opus` and `opus` do when `claude` is the only provider that lists
+/// `opus`. An `@alias` stays distinct from its current target, and so do two
+/// efforts of one model.
+fn names_same_model(
+    entries: &[ModelCompletionEntryWire],
+    left: &str,
+    right: &str,
+) -> bool {
+    without_sole_provider(entries, left)
+        == without_sole_provider(entries, right)
+}
+
+fn without_sole_provider<'a>(
+    entries: &[ModelCompletionEntryWire],
+    value: &'a str,
+) -> &'a str {
+    let Some((provider, name)) = value.split_once('/') else {
+        return value;
+    };
+    let (model, _) = split_model_effort(name);
+    let mut providers = entries
+        .iter()
+        .filter(|entry| entry.kind == "model" && entry.value == model)
+        .map(|entry| entry.provider.as_str())
+        .peekable();
+    let is_sole_provider = providers.peek().is_some()
+        && providers.all(|listed| listed.eq_ignore_ascii_case(provider));
+    if is_sole_provider {
+        name
+    } else {
+        value
+    }
 }
 
 /// A planned multi-edit acceptance: the trigger deletion plus the
@@ -271,6 +464,28 @@ struct PlannedSegmentAccept {
     caret: EditorPosition,
 }
 
+/// Clamp the trigger token's edit end so a token glued to alternation syntax
+/// never deletes it: neither the body it opens (`=la%{x | y}`) nor the
+/// separator or close of the branch it sits in (`%{opus | =la}`). Those are
+/// all ASCII, so the clamped offset stays a character boundary.
+fn clamp_trigger_end(text: &str, start: usize, end: usize) -> usize {
+    scan_alternations(text)
+        .into_iter()
+        .filter_map(|record| record.close.map(|close| (record, close)))
+        .flat_map(|(record, close)| {
+            let encloses = record.opener_end <= start && start < close;
+            let branch_ends = record
+                .separators
+                .into_iter()
+                .chain([close])
+                .filter(move |_| encloses);
+            branch_ends.chain([record.marker_start]).collect::<Vec<_>>()
+        })
+        .filter(|boundary| start < *boundary && *boundary < end)
+        .min()
+        .unwrap_or(end)
+}
+
 /// Plan the segment-scoped acceptance for a validated shortcut value.
 ///
 /// When the shortcut's `---` segment holds at least one eligible standalone
@@ -278,61 +493,51 @@ struct PlannedSegmentAccept {
 /// shortcut token is deleted, the destination is replaced with `replacement`
 /// at its own position, and every further eligible directive in the segment
 /// is removed so the segment keeps exactly one model directive. Returns
-/// `None` when the token-local expansion applies instead: the trigger sits
-/// inside an alternation body (an independent edit boundary), or no eligible
+/// `None` when the token-local expansion applies instead because no eligible
 /// directive exists.
 ///
-/// Eligibility mirrors the launch directive grammar (colon and parenthesized
-/// values, `%m` through the canonical alias table) rather than matching
-/// arbitrary `%m` text. Directives inside alternation bodies, literal zones
-/// (fenced/inline code, disabled regions), frontmatter, Jinja tags, other
-/// `---` segments, or overlapping the trigger token are never targets.
-/// Clamp the trigger token's edit end so a token glued to an alternation
-/// body never deletes body text. Returns `end` unchanged unless a body
-/// starts strictly inside `[start, end)`; the boundary itself is ASCII, so
-/// the clamped offset stays a character boundary.
-fn clamp_trigger_end(text: &str, start: usize, end: usize) -> usize {
-    alternation_body_ranges(text)
-        .into_iter()
-        .filter(|(body_start, _)| *body_start > start && *body_start < end)
-        .map(|(body_start, _)| body_start)
-        .min()
-        .unwrap_or(end)
-}
-
+/// [`segment_models`] decides eligibility, so a directive is always replaced
+/// or removed with its whole value.
 fn plan_segment_model_accept(
     text: &str,
     document: &DocumentSnapshot,
     detected: &DetectedShortcut,
-    trigger_end: usize,
+    trigger: (usize, usize),
+    segment: (usize, usize),
     replacement: &str,
 ) -> Option<PlannedSegmentAccept> {
-    if position_in_alternation(text, detected.start) {
-        return None;
-    }
-    let (segment_start, segment_end) = segment_containing(text, detected.start);
-    let ignored = excluded_literal_and_definition_ranges(text);
-    let mut targets: Vec<(usize, usize)> = directive_occurrences(text)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|occurrence| occurrence.canonical_name == "model")
-        .map(|occurrence| (occurrence.start, occurrence.end))
-        .filter(|(start, end)| {
-            *start >= segment_start
-                && *end <= segment_end
-                && !ignored.iter().any(|(low, high)| {
-                    ranges_overlap(*start, *end, *low, *high)
-                })
-                && !span_in_alternation(text, *start, *end)
-                && !ranges_overlap(*start, *end, detected.start, detected.end)
-        })
-        .collect();
+    let mut targets: Vec<(usize, usize)> =
+        segment_models(text, segment, (detected.start, detected.end))
+            .directives
+            .iter()
+            .map(|directive| (directive.start, directive.end))
+            .collect();
     targets.sort_unstable();
     targets.dedup();
-    let (dest_start, dest_end) = targets.first().copied()?;
+    let (destination, removals) = targets.split_first()?;
+    plan_destination_accept(
+        text,
+        document,
+        trigger,
+        *destination,
+        replacement,
+        removals,
+    )
+}
 
+/// Plan deleting the typed shortcut, replacing `destination`, and removing
+/// each of `removals`, as edits that never overlap.
+fn plan_destination_accept(
+    text: &str,
+    document: &DocumentSnapshot,
+    trigger: (usize, usize),
+    destination: (usize, usize),
+    replacement: &str,
+    removals: &[(usize, usize)],
+) -> Option<PlannedSegmentAccept> {
+    let (dest_start, dest_end) = destination;
     let (delete_start, delete_end) =
-        trigger_strip_region(text, detected.start, trigger_end);
+        trigger_strip_region(text, trigger.0, trigger.1);
     let (dest_text, dest_end) =
         destination_replacement(text, dest_end, replacement);
     let dest_start_range = (dest_start, dest_end);
@@ -351,12 +556,9 @@ fn plan_segment_model_accept(
         range: dest_range,
         new_text: dest_text.clone(),
     }];
-    for (start, end) in targets.into_iter().skip(1) {
+    for (start, end) in removals.iter().copied() {
         let (mut del_start, mut del_end) =
             orphan_strip_region(text, start, end);
-        if span_in_alternation(text, del_start, del_end) {
-            continue;
-        }
         // Adjacent directives share the single space between them: the
         // destination consumes one following space while the strip eats one
         // neighboring space, so the raw removal can overlap the trigger
@@ -1685,8 +1887,8 @@ mod tests {
             0,
             10,
             "@large",
-            "%alt(a %m:@large b) %model:old",
-            pos(0, 17),
+            "%alt(a %m:@large, b) %model:old",
+            pos(0, 16),
         );
         assert_accept(
             "%{Use ==gpt | other} %m:old",
@@ -1696,6 +1898,118 @@ mod tests {
             "%{Use %m:gpt-5.6-sol | other} %m:old",
             pos(0, 21),
         );
+    }
+
+    #[test]
+    fn local_expansion_keeps_the_branch_it_sits_in_closed() {
+        assert_accept(
+            "%{Use =la} now",
+            0,
+            9,
+            "@large",
+            "%{Use %m:@large} now",
+            pos(0, 15),
+        );
+        assert_accept(
+            "%{Use =la| other}",
+            0,
+            9,
+            "@large",
+            "%{Use %m:@large| other}",
+            pos(0, 15),
+        );
+    }
+
+    #[test]
+    fn trigger_inside_a_wrapped_value_becomes_a_bare_value() {
+        assert_accept(
+            "%m:%{opus | ==gpt} Fix it",
+            0,
+            17,
+            "gpt-5.6-sol",
+            "%m:%{opus | gpt-5.6-sol} Fix it",
+            pos(0, 23),
+        );
+        assert_accept(
+            "%m(%{opus | =la | sonnet})",
+            0,
+            15,
+            "@large",
+            "%m(%{opus | @large | sonnet})",
+            pos(0, 19),
+        );
+        // Still being typed: the closing brace is not there yet.
+        assert_accept(
+            "%m:%{opus | =la",
+            0,
+            15,
+            "@large",
+            "%m:%{opus | @large ",
+            pos(0, 19),
+        );
+    }
+
+    #[test]
+    fn replaces_a_wrapped_value_as_one_directive() {
+        for (text, selected, expected) in [
+            (
+                "%m:%{opus | sonnet} Fix ==gp",
+                "gpt-5.6-sol",
+                "%m:gpt-5.6-sol Fix ",
+            ),
+            ("%m:%{opus | sonnet} ==gp", "gpt-5.6-sol", "%m:gpt-5.6-sol "),
+            ("%m:%{opus | sonnet} Fix =la", "@large", "%m:@large Fix "),
+            ("%model:%(opus, sonnet) Fix =la", "@large", "%m:@large Fix "),
+            ("%m:%alt(opus, sonnet) Fix =la", "@large", "%m:@large Fix "),
+            ("%m(%{opus | sonnet}) Fix =la", "@large", "%m:@large Fix "),
+            (
+                "%m:claude/%{opus | sonnet} Fix =la",
+                "@large",
+                "%m:@large Fix ",
+            ),
+            (
+                "%m:%{opus | sonnet}@high Fix =la",
+                "@large",
+                "%m:@large Fix ",
+            ),
+            // A wrapped directive is also removed whole.
+            ("%m:a %m:%{b | c} Fix =la", "@large", "%m:@large Fix "),
+            (
+                "%m:%{a | b}\n%m:%{c | d}\nFix =la",
+                "@large",
+                "%m:@large \nFix ",
+            ),
+            // A value that names no model yet goes away too.
+            ("%m: Fix =la", "@large", "%m:@large Fix "),
+            ("%m:%{} Fix =la", "@large", "%m:@large Fix "),
+            // Prose punctuation after a plain value stays.
+            ("Use %m:opus. Fix =la", "@large", "Use %m:@large. Fix "),
+            ("%m:%{é | sonnet} Füx =la", "@large", "%m:@large Füx "),
+        ] {
+            let line = text.matches('\n').count() as u32;
+            let last = text.rsplit('\n').next().unwrap();
+            let character = last.encode_utf16().count() as u32;
+            let planned = accept(text, line, character, selected);
+            assert_eq!(apply_all(text, &planned), expected, "{text:?}");
+            assert_eq!(planned.status, CompletionAcceptStatusWire::Applied);
+            assert_eq!(planned.message, None);
+        }
+    }
+
+    #[test]
+    fn values_without_a_certain_end_are_left_alone() {
+        for text in [
+            "%m:%{opus | sonnet\nFix =la",
+            "%m:{{ model }}\nFix =la",
+            "%m(opus\nFix =la",
+        ] {
+            let planned = accept(text, 1, 7, "@large");
+            assert_eq!(
+                apply_all(text, &planned),
+                text.replace("=la", "%m:@large "),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

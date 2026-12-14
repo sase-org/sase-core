@@ -290,6 +290,7 @@ fn project_tag_apply_selection_binding_returns_char_cursor() {
             "+sase ",
             vec!["gh".to_string(), "git".to_string()],
             &targets,
+            "replace",
         )
         .unwrap();
         let value = py_to_json_value(applied.bind(py)).unwrap();
@@ -313,10 +314,69 @@ fn project_tag_apply_selection_binding_replaces_target_position() {
             "+sase ",
             vec!["gh".to_string(), "git".to_string()],
             &targets,
+            "replace",
         )
         .unwrap();
         let value = py_to_json_value(applied.bind(py)).unwrap();
         assert_eq!(value["text"], json!("+sase "));
         assert_eq!(value["cursor"], json!(6));
+    });
+}
+
+#[test]
+fn project_tag_apply_selection_binding_adds_beside_existing_tags() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        register_project_tag(&module).unwrap();
+        let apply = module.getattr("project_tag_apply_selection").unwrap();
+        let accept = |text: &str, span: (usize, usize), mode: Option<&str>| {
+            let workflows = vec!["gh", "git"];
+            let row = "+sase ";
+            let applied = match mode {
+                None => apply.call1((text, span, row, workflows, targets(py))),
+                Some(mode) => {
+                    apply.call1((text, span, row, workflows, targets(py), mode))
+                }
+            };
+            applied.map(|value| py_to_json_value(&value).unwrap())
+        };
+
+        assert_eq!(
+            accept("+notes é +sa", (9, 12), Some("add")).unwrap(),
+            json!({
+                "text": "+notes +sase é ",
+                "cursor": 13,
+                "status": "applied",
+                "message": null,
+            })
+        );
+        // Replace stays the default.
+        assert_eq!(
+            accept("+notes é +sa", (9, 12), None).unwrap(),
+            json!({
+                "text": "+sase é ",
+                "cursor": 6,
+                "status": "applied",
+                "message": null,
+            })
+        );
+        assert_eq!(
+            accept("+sase é +sa", (8, 11), Some("add")).unwrap(),
+            json!({
+                "text": "+sase é ",
+                "cursor": 8,
+                "status": "already_present",
+                "message": "+sase is already included",
+            })
+        );
+        let refused = accept("é #gh:x +sa", (8, 11), Some("add")).unwrap();
+        assert_eq!(refused["status"], json!("refused"));
+        assert_eq!(refused["text"], json!("é #gh:x +sa"));
+        assert_eq!(refused["cursor"], json!(11));
+        assert!(refused["message"].as_str().unwrap().contains("`#gh:x`"));
+
+        let error = accept("+sa", (0, 3), Some("append")).unwrap_err();
+        assert!(error.to_string().contains("\"replace\" or \"add\""));
     });
 }

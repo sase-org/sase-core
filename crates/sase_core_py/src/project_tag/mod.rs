@@ -7,15 +7,17 @@
 
 use crate::prelude::*;
 
+use crate::editor_completion::accept_mode_from_py;
 use crate::json_bridge::{json_value_to_py, py_to_json_value, serialize_to_py};
 
 use pyo3::wrap_pyfunction;
 
+use sase_core::editor::CompletionAcceptModeWire;
 use sase_core::project_tag::{
-    apply_project_tag_selection, expand_project_tags,
-    find_project_tag_clusters, project_tag_errors, project_tag_trigger,
-    resolve_project_tag, rewrite_project_tag_clusters, scan_project_tags,
-    ProjectTagClusterWire, ProjectTagTargetWire,
+    add_project_tag_selection, apply_project_tag_selection,
+    expand_project_tags, find_project_tag_clusters, project_tag_errors,
+    project_tag_trigger, resolve_project_tag, rewrite_project_tag_clusters,
+    scan_project_tags, ProjectTagClusterWire, ProjectTagTargetWire,
 };
 
 /// Convert a UTF-8 byte offset into a Python code-point offset.
@@ -244,12 +246,19 @@ fn py_project_tag_trigger(
     )
 }
 
-/// Apply an accepted row: replace the `trigger_span` token (code-point
-/// offsets) with `insertion` and delete other workspace targets in the same
-/// `---` segment. Returns `{text, cursor}` with a code-point cursor.
+/// Accept a row: remove the `trigger_span` token (code-point offsets) and put
+/// `insertion` in the trigger's `---` segment.
+///
+/// With `mode="replace"` the row becomes the segment's only workspace target;
+/// with `mode="add"` its project joins the tags already at the prompt start.
+/// Returns `{text, cursor, status, message}` with a code-point cursor.
+/// `status` is `"applied"`, `"already_present"`, or `"refused"`; `message` is
+/// `None` unless there is something to tell the user.
 #[pyfunction]
 #[pyo3(name = "project_tag_apply_selection")]
-#[pyo3(signature = (text, trigger_span, insertion, workflow_names, targets))]
+#[pyo3(signature = (
+    text, trigger_span, insertion, workflow_names, targets, mode="replace"
+))]
 fn py_project_tag_apply_selection(
     py: Python<'_>,
     text: &str,
@@ -257,8 +266,13 @@ fn py_project_tag_apply_selection(
     insertion: &str,
     workflow_names: Vec<String>,
     targets: &Bound<'_, PyList>,
+    mode: &str,
 ) -> PyResult<PyObject> {
     let targets = parse_targets(targets)?;
+    let accept = match accept_mode_from_py(mode)? {
+        CompletionAcceptModeWire::Replace => apply_project_tag_selection,
+        CompletionAcceptModeWire::Add => add_project_tag_selection,
+    };
     let (start, end) = trigger_span;
     let (Some(start), Some(end)) = (
         char_to_byte_offset(text, start),
@@ -266,18 +280,15 @@ fn py_project_tag_apply_selection(
     ) else {
         return Err(PyValueError::new_err("trigger_span is outside the text"));
     };
-    let applied = apply_project_tag_selection(
-        text,
-        (start, end),
-        insertion,
-        &workflow_names,
-        &targets,
-    );
+    let applied =
+        accept(text, (start, end), insertion, &workflow_names, &targets);
     json_value_to_py(
         py,
         &serde_json::json!({
             "text": applied.text,
             "cursor": byte_to_char_offset(&applied.text, applied.cursor),
+            "status": applied.status,
+            "message": applied.message,
         }),
     )
 }

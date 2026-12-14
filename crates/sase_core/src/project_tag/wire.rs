@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::editor::CompletionAcceptStatusWire;
+
 /// One project the tag catalog knows about: every non-sibling project record
 /// (enabled or disabled) plus the system `home` project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,12 +101,21 @@ pub struct ProjectTagTriggerWire {
     pub query: String,
 }
 
-/// Result of [`crate::project_tag::apply_project_tag_selection`].
+/// Result of [`crate::project_tag::apply_project_tag_selection`] and
+/// [`crate::project_tag::add_project_tag_selection`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectTagApplyWire {
+    /// The prompt after the accept; unchanged when refused.
     pub text: String,
-    /// Byte offset where the caret lands (just past the insertion).
+    /// Byte offset where the caret lands: just past the insertion, where the
+    /// query was when the project was already present, and just past the
+    /// query when refused.
     pub cursor: usize,
+    #[serde(default)]
+    pub status: CompletionAcceptStatusWire,
+    /// One sentence for the user, set unless the row was applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// Two or more side-by-side project tags at the start of one `---` segment.

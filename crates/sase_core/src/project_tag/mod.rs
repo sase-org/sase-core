@@ -11,6 +11,7 @@
 //! typed; only launch planning rewrites it, to a `%{#gh:a | #gh:b}` group.
 
 mod accept;
+mod add;
 mod check;
 mod cluster;
 mod expand;
@@ -24,6 +25,7 @@ mod wire;
 mod tests;
 
 pub use accept::{apply_project_tag_selection, project_tag_trigger};
+pub use add::add_project_tag_selection;
 pub use check::project_tag_errors;
 pub use cluster::{find_project_tag_clusters, rewrite_project_tag_clusters};
 pub use expand::expand_project_tags;
@@ -41,4 +43,5 @@ pub(crate) use accept::{
     orphan_strip_region, project_tag_selection_edits, ranges_overlap,
     segment_containing, trigger_strip_region, ProjectTagSelectionEdit,
 };
+pub(crate) use prompt_start::colon_value_end;
 pub use scan::is_tag_name;

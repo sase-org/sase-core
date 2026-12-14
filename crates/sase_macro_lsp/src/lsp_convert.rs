@@ -1395,6 +1395,8 @@ fn markdown_doc(value: String) -> Documentation {
 mod tests {
     use super::*;
 
+    use sase_core::editor::CompletionAcceptStatusWire;
+
     #[test]
     fn converts_editor_range_to_lsp_range() {
         let range = EditorRange {
@@ -1621,6 +1623,8 @@ mod tests {
                     new_text: String::new(),
                 },
             ],
+            status: CompletionAcceptStatusWire::Applied,
+            message: None,
         };
         let context = ModelAliasShortcutContextWire {
             schema_version: 1,
@@ -1685,6 +1689,8 @@ mod tests {
                 range: editor_range(0, 0, 0, 8),
                 new_text: "%m:opus ".to_string(),
             }],
+            status: CompletionAcceptStatusWire::Applied,
+            message: None,
         };
         let context = ModelShortcutContextWire {
             schema_version: 1,
@@ -1731,6 +1737,8 @@ mod tests {
                 character: 14,
             },
             additional_edits: Vec::new(),
+            status: CompletionAcceptStatusWire::Applied,
+            message: None,
         };
         let context = ModelAliasShortcutContextWire {
             schema_version: 1,

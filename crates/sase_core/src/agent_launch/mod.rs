@@ -54,8 +54,9 @@ pub use conditional::{
 pub(crate) use directive_scan::{
     alt_directive_starts, directive_occurrences, disabled_region_ranges,
     find_matching_delimiter, launch_inline_literal_ranges,
-    launch_literal_zone_ranges, split_top_level_arg_ranges,
-    top_level_eq_offset, AltDelimiter,
+    launch_literal_zone_ranges, split_named_directive_arg,
+    split_top_level_arg_ranges, top_level_eq_offset, AltDelimiter,
+    DirectiveOccurrence,
 };
 pub use fanout::{bind_batch_predecessor_waits, plan_agent_launch_fanout};
 pub(crate) use identity::{

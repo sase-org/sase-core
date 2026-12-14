@@ -1,4 +1,5 @@
 //! Editor services: completion, definition, diagnostics, and syntax edits.
+pub mod accept_mode;
 pub mod alternation;
 pub mod argument_spans;
 pub mod argument_syntax_edit;
@@ -16,10 +17,12 @@ pub mod jinja;
 pub mod macro_arg_choices;
 pub(crate) mod macro_args;
 pub mod model_alias_shortcut;
+mod model_choice;
 pub mod placeholder;
 pub mod token;
 pub mod wire;
 
+pub use accept_mode::{CompletionAcceptModeWire, CompletionAcceptStatusWire};
 pub use alternation::{
     scan_alternations, AlternationFormWire, AlternationScanWire,
 };
@@ -115,7 +118,8 @@ pub use model_alias_shortcut::{
     detect_model_alias_shortcut_context,
     filter_explicit_model_shortcut_entries,
     filter_model_alias_shortcut_entries, model_shortcut_context,
-    model_shortcut_edit, plan_model_alias_shortcut_edit,
+    model_shortcut_edit, model_shortcut_edit_with_mode,
+    plan_model_alias_shortcut_edit, plan_model_alias_shortcut_edit_with_mode,
     ModelAliasShortcutContextWire, ModelAliasShortcutEditWire,
     ModelShortcutContextWire, ModelShortcutEditWire, ModelShortcutKind,
     MODEL_ALIAS_SHORTCUT_WIRE_SCHEMA_VERSION,

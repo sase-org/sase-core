@@ -5,6 +5,8 @@ use crate::prelude::*;
 use sase_core::editor::wire::{MacroAssistEntry, MacroInputHint};
 use sase_core::editor::{
     extract_macro_argument_spans, extract_macro_argument_spans_with_catalog,
+    model_shortcut_edit_with_mode, plan_model_alias_shortcut_edit_with_mode,
+    CompletionAcceptModeWire,
 };
 use sase_core::macro_catalog::{
     resolve_macro_skill_definition, MacroCatalogLoadOptions,
@@ -266,20 +268,46 @@ fn py_model_shortcut_context(
         .transpose()
 }
 
+/// Plan accepting a `=alias`/`==model` row, or `None` when the row or the
+/// shortcut is stale.
+///
+/// `mode` is `"replace"` (the row becomes the only model) or `"add"` (it
+/// joins the current ones). The dict's `status` is `"applied"`,
+/// `"already_present"`, or `"refused"`, with a `message` for the last two.
 #[pyfunction]
 #[pyo3(name = "model_shortcut_edit")]
+#[pyo3(signature = (text, position, entries, selected_value, mode="replace"))]
 fn py_model_shortcut_edit(
     py: Python<'_>,
     text: &str,
     position: &Bound<'_, PyAny>,
     entries: &Bound<'_, PyList>,
     selected_value: &str,
+    mode: &str,
 ) -> PyResult<Option<PyObject>> {
     let position = editor_position_from_py(position)?;
     let entries = model_completion_entries_from_py_list(entries)?;
-    core_model_shortcut_edit(text, position, &entries, selected_value)
-        .map(|edit| serialize_to_py(py, &edit))
-        .transpose()
+    let mode = accept_mode_from_py(mode)?;
+    model_shortcut_edit_with_mode(
+        text,
+        position,
+        &entries,
+        selected_value,
+        mode,
+    )
+    .map(|edit| serialize_to_py(py, &edit))
+    .transpose()
+}
+
+/// Parse a completion accept mode, `"replace"` or `"add"`.
+pub(crate) fn accept_mode_from_py(
+    mode: &str,
+) -> PyResult<CompletionAcceptModeWire> {
+    serde_json::from_value(serde_json::Value::from(mode)).map_err(|_| {
+        PyValueError::new_err(format!(
+            "mode must be \"replace\" or \"add\", not {mode:?}"
+        ))
+    })
 }
 
 #[pyfunction]
@@ -379,22 +407,27 @@ fn py_model_alias_shortcut_context(
         .transpose()
 }
 
+/// `model_shortcut_edit` for `=alias` rows only.
 #[pyfunction]
 #[pyo3(name = "model_alias_shortcut_edit")]
+#[pyo3(signature = (text, position, entries, selected_alias, mode="replace"))]
 fn py_model_alias_shortcut_edit(
     py: Python<'_>,
     text: &str,
     position: &Bound<'_, PyAny>,
     entries: &Bound<'_, PyList>,
     selected_alias: &str,
+    mode: &str,
 ) -> PyResult<Option<PyObject>> {
     let position = editor_position_from_py(position)?;
     let entries = model_completion_entries_from_py_list(entries)?;
-    core_plan_model_alias_shortcut_edit(
+    let mode = accept_mode_from_py(mode)?;
+    plan_model_alias_shortcut_edit_with_mode(
         text,
         position,
         &entries,
         selected_alias,
+        mode,
     )
     .map(|edit| serialize_to_py(py, &edit))
     .transpose()

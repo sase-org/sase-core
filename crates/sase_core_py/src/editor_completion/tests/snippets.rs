@@ -371,7 +371,8 @@ fn model_shortcut_bindings_return_plain_dict_list_and_none_shapes() {
                     },
                     "new_text": "%m:codex/gpt-5.6-sol "
                 },
-                "caret": {"line": 0, "character": 24}
+                "caret": {"line": 0, "character": 24},
+                "status": "applied"
             })
         );
 
@@ -916,7 +917,8 @@ fn model_alias_shortcut_bindings_return_plain_dict_shapes() {
                     },
                     "new_text": "%m:@large "
                 },
-                "caret": {"line": 0, "character": 13}
+                "caret": {"line": 0, "character": 13},
+                "status": "applied"
             })
         );
 
@@ -991,7 +993,8 @@ fn model_shortcut_edit_binding_reports_segment_replacement_edits() {
                         },
                         "new_text": "%m:@large "
                     }
-                ]
+                ],
+                "status": "applied"
             })
         );
 
@@ -1025,9 +1028,88 @@ fn model_shortcut_edit_binding_reports_segment_replacement_edits() {
                         },
                         "new_text": "%m:opus "
                     }
-                ]
+                ],
+                "status": "applied"
             })
         );
+    });
+}
+
+#[test]
+fn model_shortcut_edit_bindings_take_an_accept_mode() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        module
+            .add_function(
+                wrap_pyfunction!(py_model_shortcut_edit, &module).unwrap(),
+            )
+            .unwrap();
+        module
+            .add_function(
+                wrap_pyfunction!(py_model_alias_shortcut_edit, &module)
+                    .unwrap(),
+            )
+            .unwrap();
+        let entries = json_value_to_py(
+            py,
+            &json!([
+                model_completion_entry_json("@large", "user_alias", "", [], 0,),
+                model_completion_entry_json("opus", "model", "claude", [], 0,),
+            ]),
+        )
+        .unwrap();
+        let call = |name: &str, text: &str, row: &str, mode: &str| {
+            let position = json_value_to_py(
+                py,
+                &json!({"line": 0, "character": text.chars().count()}),
+            )
+            .unwrap();
+            module
+                .getattr(name)
+                .unwrap()
+                .call1((text, position, entries.clone_ref(py), row, mode))
+                .map(|edit| py_to_json_value(&edit).unwrap())
+        };
+
+        let added = call(
+            "model_alias_shortcut_edit",
+            "%m:opus é =la",
+            "@large",
+            "add",
+        )
+        .unwrap();
+        assert_eq!(added["status"], json!("applied"));
+        assert_eq!(added["alias"], json!("@large"));
+        assert_eq!(added["replacement"], json!("%m:%{opus | @large} "));
+        assert_eq!(added["caret"], json!({"line": 0, "character": 20}));
+        assert_eq!(added.get("message"), None);
+
+        let present =
+            call("model_shortcut_edit", "%m:opus é ==op", "opus", "add")
+                .unwrap();
+        assert_eq!(present["status"], json!("already_present"));
+        assert_eq!(present["message"], json!("opus is already included"));
+        assert_eq!(present.get("additional_edits"), None);
+
+        let refused = call(
+            "model_shortcut_edit",
+            "%m(opus, small=haiku) ==op",
+            "opus",
+            "add",
+        )
+        .unwrap();
+        let caret = json!({"line": 0, "character": 26});
+        assert_eq!(refused["status"], json!("refused"));
+        assert_eq!(
+            refused["edit"],
+            json!({"range": {"start": caret, "end": caret}, "new_text": ""})
+        );
+        assert_eq!(refused["caret"], caret);
+
+        let error =
+            call("model_shortcut_edit", "==op", "opus", "append").unwrap_err();
+        assert!(error.to_string().contains("\"replace\" or \"add\""));
     });
 }
 

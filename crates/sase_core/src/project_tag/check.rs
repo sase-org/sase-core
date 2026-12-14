@@ -8,7 +8,9 @@
 
 use regex::Regex;
 
-use crate::editor::alternation::{scan_alternations, AlternationScanWire};
+use crate::editor::alternation::{
+    alternation_branch_values, scan_alternations,
+};
 
 use super::cluster::{comma_joined_run, leading_tag_run};
 use super::prompt_start::{prompt_start, skip_whitespace};
@@ -409,38 +411,8 @@ fn closed_groups(text: &str) -> Vec<Group> {
             Some(Group {
                 start: record.marker_start,
                 end: close + 1,
-                branches: branch_values(text, record, close),
+                branches: alternation_branch_values(text, record, close),
             })
-        })
-        .collect()
-}
-
-/// Trimmed branch values, past any `name=` label.
-fn branch_values(
-    text: &str,
-    record: &AlternationScanWire,
-    close: usize,
-) -> Vec<(usize, usize)> {
-    let mut starts = vec![record.opener_end];
-    starts.extend(record.separators.iter().map(|separator| separator + 1));
-    let ends = record.separators.iter().copied().chain([close]);
-    starts
-        .into_iter()
-        .zip(ends)
-        .map(|(start, end)| {
-            let label_end = record
-                .branch_names
-                .iter()
-                .find(|(name_start, name_end)| {
-                    start <= *name_start && *name_end <= end
-                })
-                .and_then(|(_, name_end)| {
-                    text[*name_end..end].find('=').map(|eq| name_end + eq + 1)
-                });
-            let start = label_end.unwrap_or(start);
-            let value = &text[start..end];
-            let lead = value.len() - value.trim_start().len();
-            (start + lead, start + lead + value.trim().len())
         })
         .collect()
 }
