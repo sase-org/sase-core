@@ -58,6 +58,9 @@ pub(crate) use directive_scan::{
     top_level_eq_offset, AltDelimiter,
 };
 pub use fanout::{bind_batch_predecessor_waits, plan_agent_launch_fanout};
+pub(crate) use identity::{
+    clan_double_colon_payload_start, is_prompt_item_start,
+};
 pub use launch_hold::{launch_unit_hold_armer, launch_unit_hold_key};
 pub use launch_prep::{prepare_agent_launch, safe_launch_name};
 pub use plan_resolution::prompt_has_identity_directive;

@@ -37,6 +37,23 @@ pub fn resolve_project_tag(
     }
 }
 
+/// The `#<workflow_type>:<key>` ref a resolved tag stands for, or `None`
+/// when it did not resolve or its target has no VCS provider.
+pub(crate) fn project_tag_replacement(
+    resolution: &ProjectTagResolutionWire,
+    targets: &[ProjectTagTargetWire],
+) -> Option<String> {
+    let ProjectTagResolutionWire::Resolved { target_index } = resolution else {
+        return None;
+    };
+    let target = targets.get(*target_index)?;
+    let workflow_type = target
+        .workflow_type
+        .as_deref()
+        .filter(|kind| !kind.is_empty())?;
+    Some(format!("#{workflow_type}:{}", target.key))
+}
+
 /// Indices of targets reachable by `name`, exactly or case-insensitively.
 fn matching_targets(
     name: &str,

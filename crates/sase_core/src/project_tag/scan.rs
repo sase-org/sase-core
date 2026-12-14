@@ -2,6 +2,9 @@
 
 use crate::prompt_literal_zone_ranges;
 
+use super::prompt_start::{
+    prompt_segments, prompt_start, prompt_start_context, PromptStartContext,
+};
 use super::wire::ProjectTagSpanWire;
 
 /// Scan `text` for lexically valid project tags.
@@ -16,6 +19,49 @@ use super::wire::ProjectTagSpanWire;
 /// Scanning is purely lexical: whether the name resolves to a project is
 /// decided by [`crate::project_tag::resolve_project_tag`].
 pub fn scan_project_tags(text: &str) -> Vec<ProjectTagSpanWire> {
+    scan_prompt(text).map_or_else(Vec::new, |scan| scan.tags)
+}
+
+/// A prompt's tags plus the segment layout they were anchored against.
+#[derive(Debug, Clone)]
+pub(crate) struct PromptScan {
+    pub(crate) tags: Vec<ProjectTagSpanWire>,
+    pub(crate) context: PromptStartContext,
+    pub(crate) segments: Vec<ScannedSegment>,
+}
+
+/// One `---` segment and the offset where its leading directives end.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScannedSegment {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) body: usize,
+}
+
+/// Scan tags and segments together, or `None` when `text` has no `+`.
+pub(crate) fn scan_prompt(text: &str) -> Option<PromptScan> {
+    if !text.contains('+') {
+        return None;
+    }
+    let mut tags = lexical_tags(text);
+    let context = prompt_start_context(text);
+    let segments = prompt_segments(text, &context)
+        .into_iter()
+        .map(|(start, end)| ScannedSegment {
+            start,
+            end,
+            body: prompt_start(text, &context, start, end).body,
+        })
+        .collect::<Vec<_>>();
+    mark_anchored(text, &context, &segments, &mut tags);
+    Some(PromptScan {
+        tags,
+        context,
+        segments,
+    })
+}
+
+fn lexical_tags(text: &str) -> Vec<ProjectTagSpanWire> {
     let zones = project_tag_literal_zones(text);
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
@@ -37,7 +83,7 @@ pub fn scan_project_tags(text: &str) -> Vec<ProjectTagSpanWire> {
                         end,
                         name_start: idx + 1,
                         name,
-                        anchored: is_anchored(text, idx),
+                        anchored: false,
                     });
                 }
                 idx = name_end;
@@ -48,6 +94,48 @@ pub fn scan_project_tags(text: &str) -> Vec<ProjectTagSpanWire> {
         }
     }
     spans
+}
+
+/// Mark each tag that must resolve.
+///
+/// A tag is anchored when it is the first word of its segment or of its
+/// line (leading directives don't count, matching `extract_vcs_workflow_tag`
+/// and Telegram's `%i:a +sase …`), or when it directly follows an anchored
+/// tag, so one typo in a run of tags is never mistaken for prose.
+fn mark_anchored(
+    text: &str,
+    context: &PromptStartContext,
+    segments: &[ScannedSegment],
+    tags: &mut [ProjectTagSpanWire],
+) {
+    let mut previous_anchored_end = None;
+    for tag in tags {
+        let follows_anchored = previous_anchored_end
+            .is_some_and(|end: usize| text[end..tag.start].trim().is_empty());
+        tag.anchored = follows_anchored
+            || segments
+                .iter()
+                .find(|segment| {
+                    segment.start <= tag.start && tag.start < segment.end
+                })
+                .is_some_and(|segment| {
+                    segment.body == tag.start
+                        || line_body(text, context, segment, tag.start)
+                            == tag.start
+                });
+        previous_anchored_end = tag.anchored.then_some(tag.end);
+    }
+}
+
+/// First word of the line holding `offset`, past that line's directives.
+fn line_body(
+    text: &str,
+    context: &PromptStartContext,
+    segment: &ScannedSegment,
+    offset: usize,
+) -> usize {
+    let line_start = text[..offset].rfind('\n').map_or(0, |pos| pos + 1);
+    prompt_start(text, context, line_start.max(segment.start), segment.end).body
 }
 
 /// Whether `name` can be written as a project tag name.
@@ -68,7 +156,7 @@ pub fn is_tag_name(name: &str) -> bool {
 ///
 /// Returns the one-past-the-name byte offset and the trimmed name, or `None`
 /// when the left, shape, or right boundary fails.
-fn parse_tag_at(text: &str, plus: usize) -> Option<(usize, String)> {
+pub(crate) fn parse_tag_at(text: &str, plus: usize) -> Option<(usize, String)> {
     if !is_left_boundary(text, plus) {
         return None;
     }
@@ -113,98 +201,6 @@ fn is_right_boundary(text: &str, end: usize) -> bool {
         .is_some_and(|ch| ch.is_whitespace() || ch == '|' || ch == '}')
 }
 
-/// Whether the tag at byte offset `plus` is the first word on its line.
-///
-/// Leading whitespace and `%directive` tokens before it on that line don't
-/// count, matching `extract_vcs_workflow_tag` and Telegram's `%i:a +sase …`.
-fn is_anchored(text: &str, plus: usize) -> bool {
-    let line_start = text[..plus].rfind('\n').map_or(0, |pos| pos + 1);
-    let mut rest = &text[line_start..plus];
-    loop {
-        rest = rest.trim_start_matches(|ch: char| ch.is_whitespace());
-        let Some(stripped) = strip_directive_token(rest) else {
-            return rest.is_empty();
-        };
-        rest = stripped;
-    }
-}
-
-/// Strip one leading `%directive` token (with optional `+`, `:value`, or
-/// `(args)` suffix) from `rest`, or return `None`.
-fn strip_directive_token(rest: &str) -> Option<&str> {
-    let body = rest.strip_prefix('%')?;
-    let mut name_len = 0;
-    for ch in body.chars() {
-        let is_first = name_len == 0;
-        let ok = if is_first {
-            ch.is_ascii_alphabetic() || ch == '_'
-        } else {
-            ch.is_ascii_alphanumeric() || ch == '_'
-        };
-        if !ok {
-            break;
-        }
-        name_len += ch.len_utf8();
-    }
-    if name_len == 0 {
-        return None;
-    }
-    let mut rest = &body[name_len..];
-    if let Some(tail) = rest.strip_prefix('+') {
-        rest = tail;
-    } else if rest.starts_with(':') {
-        rest = strip_colon_arg(&rest[1..])?;
-    } else if rest.starts_with('(') {
-        rest = strip_paren_arg(rest)?;
-    }
-    if rest.is_empty()
-        || rest.chars().next().is_some_and(|ch| ch.is_whitespace())
-    {
-        Some(rest)
-    } else {
-        None
-    }
-}
-
-fn strip_colon_arg(rest: &str) -> Option<&str> {
-    if let Some(body) = rest.strip_prefix('`') {
-        return body.find('`').map(|close| &body[close + 1..]);
-    }
-    let len: usize = rest
-        .chars()
-        .take_while(|ch| !ch.is_whitespace())
-        .map(char::len_utf8)
-        .sum();
-    Some(&rest[len..])
-}
-
-fn strip_paren_arg(rest: &str) -> Option<&str> {
-    debug_assert!(rest.starts_with('('));
-    let mut depth = 0i32;
-    let mut in_backticks = false;
-    for (idx, ch) in rest.char_indices() {
-        if ch == '\n' {
-            return None;
-        }
-        if ch == '`' {
-            in_backticks = !in_backticks;
-            continue;
-        }
-        if in_backticks {
-            continue;
-        }
-        if ch == '(' {
-            depth += 1;
-        } else if ch == ')' {
-            depth -= 1;
-            if depth == 0 {
-                return Some(&rest[idx + 1..]);
-            }
-        }
-    }
-    None
-}
-
 /// Literal zones where tags are inert: the shared launch literal zones plus
 /// the leading YAML frontmatter block.
 pub(crate) fn project_tag_literal_zones(text: &str) -> Vec<(usize, usize)> {
@@ -217,7 +213,7 @@ pub(crate) fn project_tag_literal_zones(text: &str) -> Vec<(usize, usize)> {
 }
 
 /// Byte length of a leading YAML frontmatter block (`---` … `---`), or 0.
-fn leading_frontmatter_len(text: &str) -> usize {
+pub(crate) fn leading_frontmatter_len(text: &str) -> usize {
     let mut lines = text.split_inclusive('\n');
     let Some(first) = lines.next() else {
         return 0;
@@ -235,7 +231,11 @@ fn leading_frontmatter_len(text: &str) -> usize {
     0
 }
 
-fn span_in_zones(start: usize, end: usize, zones: &[(usize, usize)]) -> bool {
+pub(crate) fn span_in_zones(
+    start: usize,
+    end: usize,
+    zones: &[(usize, usize)],
+) -> bool {
     zones.iter().any(|(s, e)| start < *e && *s < end)
 }
 

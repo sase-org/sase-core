@@ -1,5 +1,5 @@
-//! Project tag bindings: scan, resolve, expand, trigger, and
-//! apply-selection.
+//! Project tag bindings: scan, resolve, expand, clusters, errors, trigger,
+//! and apply-selection.
 //!
 //! The core works in UTF-8 byte offsets; every offset crossing this boundary
 //! is converted to Python code-point offsets, following the
@@ -12,8 +12,10 @@ use crate::json_bridge::{json_value_to_py, py_to_json_value, serialize_to_py};
 use pyo3::wrap_pyfunction;
 
 use sase_core::project_tag::{
-    apply_project_tag_selection, expand_project_tags, project_tag_trigger,
-    resolve_project_tag, scan_project_tags, ProjectTagTargetWire,
+    apply_project_tag_selection, expand_project_tags,
+    find_project_tag_clusters, project_tag_errors, project_tag_trigger,
+    resolve_project_tag, rewrite_project_tag_clusters, scan_project_tags,
+    ProjectTagClusterWire, ProjectTagTargetWire,
 };
 
 /// Convert a UTF-8 byte offset into a Python code-point offset.
@@ -81,7 +83,8 @@ fn py_project_tag_resolve(
 
 /// Expand resolved tags in `text` to `#<workflow_type>:<key>` refs.
 ///
-/// Span offsets in each per-tag report are Python code-point offsets.
+/// Clusters stay as typed and their entries set `in_cluster`. Span offsets
+/// in each per-tag report are Python code-point offsets.
 #[pyfunction]
 #[pyo3(name = "project_tag_expand")]
 fn py_project_tag_expand(
@@ -103,6 +106,7 @@ fn py_project_tag_expand(
                 "anchored": tag.anchored,
                 "resolution": tag.resolution,
                 "replacement": tag.replacement,
+                "in_cluster": tag.in_cluster,
             })
         })
         .collect::<Vec<_>>();
@@ -113,6 +117,108 @@ fn py_project_tag_expand(
             "tags": tags,
         }),
     )
+}
+
+/// Cluster dicts with every offset in Python code points.
+fn clusters_json(
+    text: &str,
+    clusters: &[ProjectTagClusterWire],
+) -> Vec<serde_json::Value> {
+    clusters
+        .iter()
+        .map(|cluster| {
+            let members = cluster
+                .members
+                .iter()
+                .map(|member| {
+                    serde_json::json!({
+                        "start": byte_to_char_offset(text, member.start),
+                        "end": byte_to_char_offset(text, member.end),
+                        "name_start":
+                            byte_to_char_offset(text, member.name_start),
+                        "name": member.name,
+                        "resolution": member.resolution,
+                        "replacement": member.replacement,
+                    })
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({
+                "start": byte_to_char_offset(text, cluster.start),
+                "end": byte_to_char_offset(text, cluster.end),
+                "segment_start":
+                    byte_to_char_offset(text, cluster.segment_start),
+                "segment_end": byte_to_char_offset(text, cluster.segment_end),
+                "members": members,
+            })
+        })
+        .collect()
+}
+
+/// Find the side-by-side tag cluster that opens each `---` segment.
+///
+/// Without `targets` the members carry no `resolution` or `replacement`, so
+/// callers with a cold catalog still see every cluster.
+#[pyfunction]
+#[pyo3(name = "project_tag_clusters")]
+#[pyo3(signature = (text, targets=None))]
+fn py_project_tag_clusters(
+    py: Python<'_>,
+    text: &str,
+    targets: Option<&Bound<'_, PyList>>,
+) -> PyResult<PyObject> {
+    let targets = targets.map(parse_targets).transpose()?;
+    let clusters = find_project_tag_clusters(text, targets.as_deref());
+    json_value_to_py(
+        py,
+        &serde_json::Value::Array(clusters_json(text, &clusters)),
+    )
+}
+
+/// Rewrite each launchable cluster to a `%{#gh:a | #gh:b}` group.
+///
+/// Returns `{text, clusters}`, where `clusters` lists what was rewritten
+/// with offsets into the input `text`.
+#[pyfunction]
+#[pyo3(name = "project_tag_rewrite_clusters")]
+fn py_project_tag_rewrite_clusters(
+    py: Python<'_>,
+    text: &str,
+    targets: &Bound<'_, PyList>,
+) -> PyResult<PyObject> {
+    let targets = parse_targets(targets)?;
+    let rewrite = rewrite_project_tag_clusters(text, &targets);
+    json_value_to_py(
+        py,
+        &serde_json::json!({
+            "text": rewrite.text,
+            "clusters": clusters_json(text, &rewrite.clusters),
+        }),
+    )
+}
+
+/// Report workspace-target problems as `{code, start, end, message}` dicts
+/// in text order, with Python code-point offsets.
+#[pyfunction]
+#[pyo3(name = "project_tag_errors")]
+fn py_project_tag_errors(
+    py: Python<'_>,
+    text: &str,
+    targets: &Bound<'_, PyList>,
+    workflow_names: Vec<String>,
+) -> PyResult<PyObject> {
+    let targets = parse_targets(targets)?;
+    let errors = project_tag_errors(text, &targets, &workflow_names)
+        .iter()
+        .map(|error| {
+            serde_json::json!({
+                "code": error.code,
+                "start": byte_to_char_offset(text, error.start),
+                "end": byte_to_char_offset(text, error.end),
+                "message": error.message,
+            })
+        })
+        .collect::<Vec<_>>();
+    json_value_to_py(py, &serde_json::Value::Array(errors))
 }
 
 /// Detect a live `+query` trigger at code-point `cursor`, or `None`.
@@ -180,6 +286,9 @@ pub(crate) fn register_project_tag(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_project_tag_scan, m)?)?;
     m.add_function(wrap_pyfunction!(py_project_tag_resolve, m)?)?;
     m.add_function(wrap_pyfunction!(py_project_tag_expand, m)?)?;
+    m.add_function(wrap_pyfunction!(py_project_tag_clusters, m)?)?;
+    m.add_function(wrap_pyfunction!(py_project_tag_rewrite_clusters, m)?)?;
+    m.add_function(wrap_pyfunction!(py_project_tag_errors, m)?)?;
     m.add_function(wrap_pyfunction!(py_project_tag_trigger, m)?)?;
     m.add_function(wrap_pyfunction!(py_project_tag_apply_selection, m)?)?;
     Ok(())

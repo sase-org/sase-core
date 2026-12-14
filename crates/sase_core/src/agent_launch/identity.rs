@@ -640,7 +640,7 @@ fn normalize_clan_summary(raw: &str, from_text_block: bool) -> String {
     out.join("\n").trim().to_string()
 }
 
-fn clan_double_colon_payload_start(
+pub(crate) fn clan_double_colon_payload_start(
     prompt: &str,
     directive_end: usize,
 ) -> Option<usize> {
@@ -697,7 +697,7 @@ fn clan_double_colon_text_end(
     prompt.len()
 }
 
-fn is_prompt_item_start(text: &str) -> bool {
+pub(crate) fn is_prompt_item_start(text: &str) -> bool {
     let rest = match text.as_bytes().first() {
         Some(b'%') => &text[1..],
         Some(b'#') => &text[1..],

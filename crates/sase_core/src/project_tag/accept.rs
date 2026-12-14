@@ -10,17 +10,18 @@
 //! the pre-regression prepend behavior. Other segments, unknown tags, and
 //! literal zones are never touched.
 
-use std::sync::OnceLock;
-
-use regex::Regex;
-
 use crate::editor::alternation::{
     alternation_body_ranges, position_in_alternation,
 };
 
+use super::prompt_start::{
+    is_segment_separator, prompt_start, prompt_start_context,
+};
+use super::refs::{workspace_ref_regex, workspace_ref_spans};
 use super::resolve::resolve_project_tag;
 use super::scan::{
     is_left_boundary, project_tag_literal_zones, scan_project_tags,
+    span_in_zones,
 };
 use super::wire::{
     ProjectTagApplyWire, ProjectTagResolutionWire, ProjectTagTargetWire,
@@ -202,13 +203,13 @@ pub(crate) fn project_tag_selection_edits(
     let alt_bodies = alternation_body_ranges(&base);
 
     let mut target_spans: Vec<(usize, usize)> = Vec::new();
-    for (start, end) in workspace_ref_deletions(
-        &base,
-        segment_start,
-        segment_end,
-        workflow_names,
-    ) {
-        if span_in_zones(start, end, &zones)
+    let refs = workspace_ref_regex(workflow_names)
+        .map(|pattern| workspace_ref_spans(&base, &pattern))
+        .unwrap_or_default();
+    for (start, end) in refs {
+        if start < segment_start
+            || end > segment_end
+            || span_in_zones(start, end, &zones)
             || span_in_bodies(start, end, &alt_bodies)
         {
             continue;
@@ -316,18 +317,9 @@ pub(crate) fn project_tag_selection_edits(
         (primary, additional)
     } else {
         // No existing target: insert at the segment's leading project-tag
-        // position (after leading whitespace and `%directive` tokens). The
-        // leading-directive rule would otherwise land inside an alternation
-        // body when the segment opens with one, splitting a branch, so an
-        // offset inside a body falls back to that body's start (which often
-        // merges with the trigger deletion below).
-        let mut insert_at_base =
+        // position (after leading whitespace and `%directive` tokens).
+        let insert_at_base =
             segment_leading_insert_offset(&base, segment_start, segment_end);
-        for (body_start, body_end) in &alt_bodies {
-            if *body_start < insert_at_base && insert_at_base < *body_end {
-                insert_at_base = *body_start;
-            }
-        }
         let insert_at = to_original(insert_at_base);
         if insert_at == delete_start {
             // The trigger occupies the destination: merge into one edit so
@@ -466,7 +458,8 @@ fn lone_line_region(
 /// Mirrors the pre-regression prepend behavior (`find_vcs_workflow_tag_prepend_offset`
 /// and the segment normalizers): the segment start already sits past any
 /// `---` separator (frontmatter delimiters split segments too), so only
-/// whitespace and directives remain before the insertion point.
+/// whitespace and directives remain before the insertion point. A leading
+/// whole `%{…}` group may be prose, so the row goes in front of it.
 fn segment_leading_insert_offset(
     text: &str,
     segment_start: usize,
@@ -474,127 +467,29 @@ fn segment_leading_insert_offset(
 ) -> usize {
     let segment_start = segment_start.min(text.len());
     let segment_end = segment_end.min(text.len()).max(segment_start);
-    let segment = &text[segment_start..segment_end];
-    let leading_ws = segment.len() - segment.trim_start().len();
-    let after_ws = &segment[leading_ws..];
-    let directive_len = directive_prefix_len(after_ws);
-    segment_start + leading_ws + directive_len
-}
-
-/// Byte length of the leading `%directive` prefix in `body` (which must
-/// already start past whitespace). Each directive needs trailing whitespace,
-/// matching Python's `_DIRECTIVE_PREFIX_RE`.
-fn directive_prefix_len(body: &str) -> usize {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let pattern = RE.get_or_init(|| {
-        Regex::new(r"^(?:%[^\s(]+(?:\((?:[^()]|\([^()]*\))*\))?[\s]+)+")
-            .expect("valid directive prefix pattern")
-    });
-    pattern.find(body).map_or(0, |hit| hit.end())
-}
-
-/// VCS workflow ref cores inside `[segment_start, segment_end)`, matching
-/// the Python one-target guard (`find_vcs_workflow_tag_span`).
-///
-/// A ref starts at text start or after whitespace (the embedded-tag rule),
-/// so mid-line refs like `fix in #gh:foo now` count. Leading `%directive`
-/// tokens are never part of the span, so they survive deletion. The span
-/// covers the ref itself, never the trailing boundary whitespace, so a
-/// ref at end of line keeps its newline. Callers still scope to the
-/// trigger's `---` segment and skip literal zones.
-fn workspace_ref_deletions(
-    text: &str,
-    segment_start: usize,
-    segment_end: usize,
-    workflow_names: &[String],
-) -> Vec<(usize, usize)> {
-    let Some(pattern) = workspace_target_ref_regex(workflow_names) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let mut pos = 0;
-    while pos <= text.len() {
-        let Some(caps) = pattern.captures_at(text, pos) else {
-            break;
-        };
-        let whole = caps.get(0).expect("pattern always matches");
-        let start = whole.start();
-        // Group 1 is the ref itself; the trailing `(?:\s|$)` only proves
-        // the ref ends at a token boundary and is never deleted.
-        let end = caps.get(1).map_or(whole.end(), |span| span.end());
-        // A rejected glued match can swallow a valid ref inside it (the
-        // left boundary is checked after matching because the `regex`
-        // crate has no lookbehind), so resume at the next byte instead of
-        // skipping the whole match. Matches always start at the ASCII
-        // `#`, so `start + 1` is a character boundary.
-        if !is_ref_left_boundary(text, start) {
-            pos = start + 1;
-            continue;
-        }
-        pos = whole.end().max(start + 1);
-        if start < segment_start || end > segment_end || start >= end {
-            continue;
-        }
-        out.push((start, end));
-    }
-    out
-}
-
-/// The historical VCS-tag replace pattern, now used to *find* other
-/// workspace targets for deletion.
-///
-/// Mirrors Python `get_embedded_vcs_tag_pattern`: the `#` must sit at text
-/// start or after whitespace. The regex itself matches from the `#`; the
-/// left boundary is enforced in `workspace_ref_deletions` because the
-/// `regex` crate has no lookbehind. Group 1 covers the ref itself, while
-/// the trailing `(?:\s|$)` only checks the right boundary. Returns `None`
-/// when `workflow_names` is empty so an empty alternation can never match
-/// `# Heading`.
-fn workspace_target_ref_regex(workflow_names: &[String]) -> Option<Regex> {
-    let mut names: Vec<&str> = workflow_names
-        .iter()
-        .map(String::as_str)
-        .filter(|name| !name.is_empty())
-        .collect();
-    if names.is_empty() {
-        return None;
-    }
-    names.sort_unstable();
-    let alternation = names
-        .iter()
-        .map(|name| regex::escape(name))
-        .collect::<Vec<_>>()
-        .join("|");
-    let pattern = format!(
-        r"#((?:{alternation})(?:!!|\?\?)?(?:\([^)]*\)|\+|[_:][^\s]*|))(?:\s|$)"
-    );
-    Some(Regex::new(&pattern).expect("valid workspace target pattern"))
-}
-
-/// Whether a `#` ref at byte offset `hash` sits at text start or directly
-/// after whitespace, mirroring Python `(?:^|(?<=\s))`.
-fn is_ref_left_boundary(text: &str, hash: usize) -> bool {
-    if hash == 0 {
-        return true;
-    }
-    text[..hash]
-        .chars()
-        .next_back()
-        .is_some_and(|ch| ch.is_whitespace())
+    prompt_start(
+        text,
+        &prompt_start_context(text),
+        segment_start,
+        segment_end,
+    )
+    .before_groups
 }
 
 /// The `---` segment containing `offset`.
 ///
-/// Separators are lines matching `^---\s*$` (the same rule as the Python
-/// `_SEGMENT_SEPARATOR_RE`). Frontmatter delimiters split segments too, but
-/// frontmatter is a literal zone so nothing is ever removed there.
+/// Separators are lines matching `^---\s*$` outside fences and disabled
+/// regions (the same rule as Python's `split_prompt_segments`). Frontmatter
+/// delimiters split segments too, but frontmatter is a literal zone so
+/// nothing is ever removed there.
 pub(crate) fn segment_containing(text: &str, offset: usize) -> (usize, usize) {
+    let context = prompt_start_context(text);
     let mut seg_start = 0;
     let mut seg_end = text.len();
     let mut line_start = 0;
     for line in text.split_inclusive('\n') {
         let line_end = line_start + line.len();
-        if is_segment_separator(line) {
+        if is_segment_separator(&context, line, line_start) {
             if line_end <= offset {
                 seg_start = line_end;
             } else if line_start > offset {
@@ -607,21 +502,8 @@ pub(crate) fn segment_containing(text: &str, offset: usize) -> (usize, usize) {
     (seg_start.min(seg_end), seg_end)
 }
 
-/// Whether `line` (with its newline) is a `---` segment separator.
-fn is_segment_separator(line: &str) -> bool {
-    let content = line.trim_end_matches(['\r', '\n']);
-    content == "---"
-        || content.strip_prefix("---").is_some_and(|tail| {
-            !tail.is_empty() && tail.chars().all(|ch| ch == ' ' || ch == '\t')
-        })
-}
-
 fn removal_literal_zones(text: &str) -> Vec<(usize, usize)> {
     project_tag_literal_zones(text)
-}
-
-fn span_in_zones(start: usize, end: usize, zones: &[(usize, usize)]) -> bool {
-    zones.iter().any(|(s, e)| start < *e && *s < end)
 }
 
 fn span_in_bodies(start: usize, end: usize, bodies: &[(usize, usize)]) -> bool {

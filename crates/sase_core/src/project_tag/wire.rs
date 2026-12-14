@@ -42,8 +42,9 @@ pub struct ProjectTagSpanWire {
     pub name_start: usize,
     /// The tag name without the `+`.
     pub name: String,
-    /// True when the tag is the first word on its line (leading whitespace
-    /// and `%directive` tokens don't count).
+    /// True when the tag must resolve: it is the first word of its line or
+    /// segment (leading whitespace, `%directive` tokens, and whole `%{…}`
+    /// groups don't count), or it directly follows an anchored tag.
     pub anchored: bool,
 }
 
@@ -69,10 +70,15 @@ pub struct ProjectTagExpansionEntryWire {
     pub name: String,
     pub anchored: bool,
     pub resolution: ProjectTagResolutionWire,
-    /// The `#<workflow_type>:<key>` replacement. `Some` only for resolved
-    /// tags whose target has a `workflow_type`.
+    /// The `#<workflow_type>:<key>` ref the tag stands for. `Some` only for
+    /// resolved tags whose target has a `workflow_type`. Applied to the text
+    /// unless `in_cluster` is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<String>,
+    /// True when the tag belongs to a cluster, which expansion leaves as
+    /// typed.
+    #[serde(default)]
+    pub in_cluster: bool,
 }
 
 /// Result of [`crate::project_tag::expand_project_tags`].
@@ -99,4 +105,85 @@ pub struct ProjectTagApplyWire {
     pub text: String,
     /// Byte offset where the caret lands (just past the insertion).
     pub cursor: usize,
+}
+
+/// Two or more side-by-side project tags at the start of one `---` segment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectTagClusterWire {
+    /// Byte offset of the first member's `+`.
+    pub start: usize,
+    /// Byte offset one past the last member's name.
+    pub end: usize,
+    /// Byte range of the segment the cluster opens.
+    pub segment_start: usize,
+    pub segment_end: usize,
+    /// The tags in typed order; always at least two.
+    pub members: Vec<ProjectTagClusterMemberWire>,
+}
+
+/// One tag of a cluster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectTagClusterMemberWire {
+    pub start: usize,
+    pub end: usize,
+    pub name_start: usize,
+    pub name: String,
+    /// `None` when the clusters were found without a catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<ProjectTagResolutionWire>,
+    /// The `#<workflow_type>:<key>` ref the tag stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
+}
+
+/// Result of [`crate::project_tag::rewrite_project_tag_clusters`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectTagClusterRewriteWire {
+    pub text: String,
+    /// The clusters that were rewritten, with offsets into the input text.
+    pub clusters: Vec<ProjectTagClusterWire>,
+}
+
+/// Why a prompt's workspace targets cannot launch as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectTagErrorCodeWire {
+    /// One cluster names the same project twice.
+    DuplicateProjectTag,
+    /// A `#<workflow>:<ref>` ref sits directly beside a tag.
+    WorkspaceRefBesideTag,
+    /// A second target appears outside the cluster or tag that opens the
+    /// prompt.
+    ExtraWorkspaceTarget,
+    /// A `%{…}` group and the text around it both pick a project.
+    TargetInsideAndOutsideGroup,
+    /// Tags sit side by side inside one `%{…}` branch.
+    AdjacentTagsInBranch,
+    /// Commas join the tags at the start of the prompt.
+    CommaJoinedProjectTags,
+}
+
+impl ProjectTagErrorCodeWire {
+    /// The wire spelling, for surfaces that key on a string code.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DuplicateProjectTag => "duplicate_project_tag",
+            Self::WorkspaceRefBesideTag => "workspace_ref_beside_tag",
+            Self::ExtraWorkspaceTarget => "extra_workspace_target",
+            Self::TargetInsideAndOutsideGroup => {
+                "target_inside_and_outside_group"
+            }
+            Self::AdjacentTagsInBranch => "adjacent_tags_in_branch",
+            Self::CommaJoinedProjectTags => "comma_joined_project_tags",
+        }
+    }
+}
+
+/// One problem with a prompt's workspace targets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectTagErrorWire {
+    pub code: ProjectTagErrorCodeWire,
+    pub start: usize,
+    pub end: usize,
+    pub message: String,
 }

@@ -40,6 +40,9 @@ fn project_tag_bindings_are_registered() {
             "project_tag_scan",
             "project_tag_resolve",
             "project_tag_expand",
+            "project_tag_clusters",
+            "project_tag_rewrite_clusters",
+            "project_tag_errors",
             "project_tag_trigger",
             "project_tag_apply_selection",
         ] {
@@ -108,6 +111,120 @@ fn project_tag_expand_binding_rewrites_and_reports() {
         assert_eq!(value["tags"][0]["start"], json!(2));
         assert_eq!(value["tags"][0]["end"], json!(7));
         assert_eq!(value["tags"][1]["replacement"], json!(null));
+        assert_eq!(value["tags"][0]["in_cluster"], json!(false));
+    });
+}
+
+#[test]
+fn project_tag_expand_binding_keeps_clusters_as_typed() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let targets = targets(py);
+        let expanded =
+            py_project_tag_expand(py, "+sase +notes é", &targets).unwrap();
+        let value = py_to_json_value(expanded.bind(py)).unwrap();
+        assert_eq!(value["text"], json!("+sase +notes é"));
+        assert_eq!(value["tags"][0]["in_cluster"], json!(true));
+        assert_eq!(value["tags"][1]["in_cluster"], json!(true));
+        assert_eq!(value["tags"][1]["replacement"], json!("#git:git_notes"));
+    });
+}
+
+#[test]
+fn project_tag_clusters_binding_returns_char_offsets() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let text = "é\n---\n+sase +notes do x";
+        let found = py_project_tag_clusters(py, text, None).unwrap();
+        assert_eq!(
+            py_to_json_value(found.bind(py)).unwrap(),
+            json!([{
+                "start": 6,
+                "end": 18,
+                "segment_start": 6,
+                "segment_end": 23,
+                "members": [
+                    {
+                        "start": 6,
+                        "end": 11,
+                        "name_start": 7,
+                        "name": "sase",
+                        "resolution": null,
+                        "replacement": null,
+                    },
+                    {
+                        "start": 12,
+                        "end": 18,
+                        "name_start": 13,
+                        "name": "notes",
+                        "resolution": null,
+                        "replacement": null,
+                    },
+                ],
+            }]),
+            "a cold catalog still finds the cluster"
+        );
+
+        let targets = targets(py);
+        let found = py_project_tag_clusters(py, text, Some(&targets)).unwrap();
+        let value = py_to_json_value(found.bind(py)).unwrap();
+        assert_eq!(
+            value[0]["members"][0]["resolution"],
+            json!({"kind": "resolved", "target_index": 0})
+        );
+        assert_eq!(
+            value[0]["members"][1]["replacement"],
+            json!("#git:git_notes")
+        );
+    });
+}
+
+#[test]
+fn project_tag_rewrite_clusters_binding_reports_what_changed() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let targets = targets(py);
+        let rewritten = py_project_tag_rewrite_clusters(
+            py,
+            "é\n---\n+sase +notes do x",
+            &targets,
+        )
+        .unwrap();
+        let value = py_to_json_value(rewritten.bind(py)).unwrap();
+        assert_eq!(
+            value["text"],
+            json!("é\n---\n%{#gh:gh_sase-org__sase | #git:git_notes} do x")
+        );
+        assert_eq!(value["clusters"][0]["start"], json!(6));
+
+        let untouched =
+            py_project_tag_rewrite_clusters(py, "+sase do x", &targets)
+                .unwrap();
+        assert_eq!(
+            py_to_json_value(untouched.bind(py)).unwrap(),
+            json!({"text": "+sase do x", "clusters": []})
+        );
+    });
+}
+
+#[test]
+fn project_tag_errors_binding_returns_codes_and_char_offsets() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let targets = targets(py);
+        let errors = py_project_tag_errors(
+            py,
+            "é\n---\n+sase +SA do x",
+            &targets,
+            vec!["gh".to_string(), "git".to_string()],
+        )
+        .unwrap();
+        let value = py_to_json_value(errors.bind(py)).unwrap();
+        assert_eq!(value.as_array().unwrap().len(), 1);
+        assert_eq!(value[0]["code"], json!("duplicate_project_tag"));
+        assert_eq!(value[0]["start"], json!(12));
+        assert_eq!(value[0]["end"], json!(15));
+        assert!(value[0]["message"].as_str().unwrap().contains("`+SA`"));
     });
 }
 

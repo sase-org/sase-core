@@ -798,3 +798,116 @@ async fn initialize_advertises_project_tag_palette() {
         ])
     );
 }
+
+#[tokio::test]
+async fn diagnostics_hint_what_a_tag_cluster_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog_path = temp.path().join("vcs_project_catalog.json");
+    write_v5_project_tag_catalog_with_state(&catalog_path);
+    let (service, _) = LspService::new(|client| {
+        MacroLspServer::with_bridge(
+            client,
+            Arc::new(bridge_with_catalog_entries(Vec::new())),
+        )
+    });
+    let server = service.inner();
+    {
+        let mut config = server.config.write().unwrap();
+        config.vcs_project_catalog = Some(catalog_path);
+    }
+
+    let diagnostics = server
+        .diagnostics_for_text("%auto\n+Home +sase-core do x".to_string())
+        .await;
+    let hint = diagnostics
+        .iter()
+        .find(|diagnostic| has_code(diagnostic, "project_tag_cluster"))
+        .expect("a launchable cluster gets a hint");
+    assert_eq!(hint.severity, Some(DiagnosticSeverity::HINT));
+    // Labels are project names, whatever alias or case was typed.
+    assert_eq!(hint.message, "Runs once in each: home, sase");
+    assert_eq!(
+        hint.range,
+        Range::new(Position::new(1, 0), Position::new(1, 16))
+    );
+
+    // Nothing would start, so nothing claims to run.
+    for text in [
+        "+sase do x",
+        "+sase +ssae do x",
+        "+sase +old do x",
+        "+sase +orphan do x",
+        "+sase +home then +sase",
+    ] {
+        let diagnostics = server.diagnostics_for_text(text.to_string()).await;
+        assert!(
+            !diagnostics_contain_code(&diagnostics, "project_tag_cluster"),
+            "{text}: {diagnostics:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn diagnostics_report_unlaunchable_workspace_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog_path = temp.path().join("vcs_project_catalog.json");
+    write_v5_project_tag_catalog(&catalog_path);
+    let (service, _) = LspService::new(|client| {
+        MacroLspServer::with_bridge(
+            client,
+            Arc::new(bridge_with_catalog_entries(Vec::new())),
+        )
+    });
+    let server = service.inner();
+    {
+        let mut config = server.config.write().unwrap();
+        config.vcs_project_catalog = Some(catalog_path);
+    }
+
+    for (text, code, start, end) in [
+        ("+sase +SASE do x", "duplicate_project_tag", 6, 11),
+        ("+sase #gh:ship do x", "workspace_ref_beside_tag", 0, 14),
+        ("+sase port from +notes", "extra_workspace_target", 16, 22),
+        (
+            "+sase %{+notes | b} do x",
+            "target_inside_and_outside_group",
+            0,
+            5,
+        ),
+        ("%{+sase +notes | b} do x", "adjacent_tags_in_branch", 2, 14),
+        ("+sase, +notes do x", "comma_joined_project_tags", 0, 13),
+    ] {
+        let diagnostics = server.diagnostics_for_text(text.to_string()).await;
+        let error = diagnostics
+            .iter()
+            .find(|diagnostic| has_code(diagnostic, code))
+            .unwrap_or_else(|| panic!("{text}: {diagnostics:?}"));
+        assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR), "{text}");
+        assert_eq!(
+            error.range,
+            Range::new(Position::new(0, start), Position::new(0, end)),
+            "{text}"
+        );
+    }
+
+    // A typo inside a cluster is an unknown tag, not prose.
+    let diagnostics = server
+        .diagnostics_for_text("+notes +ssae do x".to_string())
+        .await;
+    let unknown = diagnostics
+        .iter()
+        .find(|diagnostic| has_code(diagnostic, "unknown_project_tag"))
+        .expect("a tag after an anchored tag is anchored");
+    assert!(
+        unknown.message.contains("Did you mean `+sase`?"),
+        "{}",
+        unknown.message
+    );
+}
+
+fn has_code(diagnostic: &lsp_types::Diagnostic, code: &str) -> bool {
+    matches!(
+        diagnostic.code.as_ref(),
+        Some(lsp_types::NumberOrString::String(found)) if found == code
+    )
+}

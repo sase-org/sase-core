@@ -1,6 +1,8 @@
 //! Table-driven tests for the project tag lexer, resolver, expander,
 //! trigger, and accept algorithm.
 
+mod cluster;
+
 use super::resolve::resolve_project_tag;
 use super::scan::scan_project_tags;
 use super::{
@@ -168,6 +170,15 @@ fn scan_detects_anchored_tags() {
         ("%{+sase | +bob-cli}", vec![false, false]),
         ("%model:`literal value` +sase", vec![true]),
         ("%queue(capacity=5) +sase", vec![true]),
+        // Value alternations and whole groups are part of the prefix.
+        ("%m:%{opus | sonnet} +sase", vec![true]),
+        ("%{%m:opus | %m:sonnet} +sase", vec![true]),
+        // A directive may wrap across lines at the prompt start.
+        ("%wait(a,\n  b) +sase", vec![true]),
+        // A tag directly after an anchored tag is anchored too.
+        ("+bob-cli +ssae do x", vec![true, true]),
+        ("+bob-cli\n\n+ssae +notes", vec![true, true, true]),
+        ("+bob-cli do +ssae", vec![true, false]),
     ] {
         let anchored: Vec<bool> = scan_project_tags(text)
             .iter()
@@ -430,6 +441,13 @@ fn accept_puts_selection_at_earliest_target_or_leading_position() {
         ),
         // Leading `%directive` tokens stay before the inserted tag.
         ("%model:opus Body +‸", "%model:opus +sase Body "),
+        // A wrapped model value is one directive, never split by the tag.
+        (
+            "%m:%{opus | sonnet} Body +‸",
+            "%m:%{opus | sonnet} +sase Body ",
+        ),
+        // A leading prose group keeps the tag in front of it.
+        ("%{Fix | Add} it +‸", "+sase %{Fix | Add} it "),
         // The trigger already occupies the leading destination: merged.
         ("+sa‸ Fix", "+sase Fix"),
         // The trigger's own token is removed; with no other target the
@@ -662,6 +680,19 @@ fn accept_skips_literal_zones() {
     assert_eq!(
         apply("---\ntitle: +bob-cli\n---\nBody +sa‸", "+sase "),
         "---\ntitle: +bob-cli\n---\n+sase Body "
+    );
+    // A `---` line inside a fence or a disabled region is not a segment
+    // separator, so the row never lands inside either.
+    assert_eq!(
+        apply("```\n---\n```\nBody +sa‸", "+sase "),
+        "+sase ```\n---\n```\nBody "
+    );
+    assert_eq!(
+        apply(
+            "%macros_enabled:false\n---\nold\n%macros_enabled:true\nBody +sa‸",
+            "+sase "
+        ),
+        "%macros_enabled:false\n---\nold\n%macros_enabled:true\n+sase Body "
     );
 }
 

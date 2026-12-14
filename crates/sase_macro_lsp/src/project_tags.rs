@@ -14,7 +14,8 @@
 //! completion docs show the state and workspace dir when present.
 
 use sase_core::project_tag::{
-    is_tag_name, resolve_project_tag, scan_project_tags,
+    is_tag_name, project_tag_errors, resolve_project_tag,
+    rewrite_project_tag_clusters, scan_project_tags, ProjectTagErrorWire,
     ProjectTagResolutionWire, ProjectTagTargetWire,
 };
 use sase_core::{
@@ -287,11 +288,14 @@ pub(crate) fn hover_at_tag(
 /// D3 editor-column diagnostics: anchored unknown tags warn (with
 /// suggestions), ambiguous tags error, disabled tags warn with an enable
 /// hint, and resolved tags without a VCS provider warn. Non-anchored
-/// unknown tags are plain text: no diagnostic.
+/// unknown tags are plain text: no diagnostic. Workspace targets that cannot
+/// launch as written error, and a launchable cluster gets a hint naming its
+/// projects.
 pub(crate) fn tag_diagnostics(
     document: &DocumentSnapshot,
     targets: &[ProjectTagTargetWire],
     entries: &[VcsProjectEntry],
+    workflow_names: &[String],
 ) -> Vec<EditorDiagnostic> {
     if targets.is_empty() {
         return Vec::new();
@@ -382,7 +386,64 @@ pub(crate) fn tag_diagnostics(
             }
         }
     }
+    let errors = project_tag_errors(document.text(), targets, workflow_names);
+    diagnostics.extend(errors.iter().filter_map(|error| {
+        Some(EditorDiagnostic::new(
+            document.byte_range_to_range(error.start, error.end)?,
+            DiagnosticSeverity::Error,
+            error.code.as_str(),
+            error.message.clone(),
+        ))
+    }));
+    diagnostics.extend(cluster_hints(document, targets, &errors));
     diagnostics
+}
+
+/// "Runs once in each: bob-cli, sase" on every cluster that would launch.
+///
+/// A cluster in a segment with a target error, or one naming a disabled
+/// project, starts nothing, so it gets no hint.
+fn cluster_hints(
+    document: &DocumentSnapshot,
+    targets: &[ProjectTagTargetWire],
+    errors: &[ProjectTagErrorWire],
+) -> Vec<EditorDiagnostic> {
+    rewrite_project_tag_clusters(document.text(), targets)
+        .clusters
+        .iter()
+        .filter(|cluster| {
+            !errors.iter().any(|error| {
+                cluster.segment_start <= error.start
+                    && error.end <= cluster.segment_end
+            })
+        })
+        .filter_map(|cluster| {
+            let projects = cluster
+                .members
+                .iter()
+                .map(|member| match member.resolution {
+                    Some(ProjectTagResolutionWire::Resolved {
+                        target_index,
+                    }) => targets.get(target_index),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            if projects.iter().any(|target| is_disabled_target(target)) {
+                return None;
+            }
+            let names = projects
+                .iter()
+                .map(|target| target.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(EditorDiagnostic::new(
+                document.byte_range_to_range(cluster.start, cluster.end)?,
+                DiagnosticSeverity::Hint,
+                "project_tag_cluster",
+                format!("Runs once in each: {names}"),
+            ))
+        })
+        .collect()
 }
 
 /// Quickfixes replacing each anchored unknown tag with its suggestions.

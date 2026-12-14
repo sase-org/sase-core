@@ -139,6 +139,7 @@ impl MacroLspServer {
             &document,
             &vcs_catalog.project_tags,
             &vcs_catalog.entries,
+            &vcs_catalog.workflow_names,
         ));
         diagnostics.into_iter().map(lsp_diagnostic).collect()
     }
