@@ -497,6 +497,9 @@ pub struct ProcUnitWire {
     pub workspace: bool,
     #[serde(default)]
     pub workspace_explicit: bool,
+    /// Project this process runs in. A unit with its own `#gh:` / `#git:` ref
+    /// runs there, so this can differ from
+    /// [`LaunchPlanWire::selected_project`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -462,6 +462,71 @@ fn typed_launch_does_not_replace_unit_workspace_with_plan_project() {
     assert_eq!(plan.selected_project.as_deref(), Some("sase"));
 }
 
+fn proc_projects(plan: &LaunchPlanWire) -> Vec<Option<&str>> {
+    plan.units
+        .iter()
+        .map(|unit| match &unit.payload {
+            LaunchUnitPayloadWire::Proc(proc_unit) => {
+                proc_unit.selected_project.as_deref()
+            }
+            other => panic!("expected proc payload, got {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn typed_launch_runs_each_proc_in_its_own_project() {
+    let plan = plan_typed_launch_units(
+        "#gh:sase %proc(\"just check\")\n\
+         ---\n\
+         #gh:gh_bobs-org__bob-cli %proc(\"just check\")\n\
+         ---\n\
+         %proc(\"just check\")\n\
+         ---\n\
+         #gh:sase %proc(\"just lint\")",
+        Some("multi_prompt"),
+        Some("gh_sase-org__sase"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        proc_projects(&plan),
+        [
+            // The caller already resolved the prompt's first ref.
+            Some("gh_sase-org__sase"),
+            Some("gh_bobs-org__bob-cli"),
+            // No ref of its own: the plan's project.
+            Some("gh_sase-org__sase"),
+            Some("gh_sase-org__sase"),
+        ]
+    );
+    assert_eq!(plan.selected_project.as_deref(), Some("gh_sase-org__sase"));
+}
+
+#[test]
+fn typed_launch_proc_keeps_first_ref_the_caller_could_not_resolve() {
+    let plan = plan_typed_launch_units(
+        "#git:home %proc(\"just check\")\n---\n#gh:sase %proc(\"just check\")",
+        Some("multi_prompt"),
+        Some("sase"),
+    )
+    .unwrap();
+
+    assert_eq!(proc_projects(&plan), [Some("home"), Some("sase")]);
+}
+
+#[test]
+fn typed_launch_proc_project_ignores_refs_in_its_code() {
+    let plan = plan_typed_launch_units(
+        "#gh:sase\n%proc::\n```bash\necho #gh:other\n```",
+        Some("auto"),
+        Some("sase"),
+    )
+    .unwrap();
+
+    assert_eq!(proc_projects(&plan), [Some("sase")]);
+}
+
 #[test]
 fn typed_launch_rejects_dispatch_combined_with_wait_or_agent_session() {
     let wait = plan_typed_launch_units(

@@ -70,13 +70,22 @@ pub fn plan_typed_launch_units_with_flags(
     let plan_project = selected_project
         .map(str::to_string)
         .or_else(|| project_context_from_prompt(prompt));
+    let plan_references: Vec<String> = project_ref_captures(prompt)
+        .into_iter()
+        .map(|capture| capture.reference)
+        .collect();
     let mut diagnostics = Vec::new();
     let mut raw_units = Vec::with_capacity(fanout.slots.len());
 
     for slot in &fanout.slots {
+        let unit_project = typed_unit_project(
+            &slot.prompt,
+            plan_project.as_deref(),
+            &plan_references,
+        );
         raw_units.push(classify_typed_launch_unit(
             slot,
-            plan_project.as_deref(),
+            unit_project.as_deref(),
             _enabled_feature_flags,
             &mut diagnostics,
         ));
@@ -113,6 +122,37 @@ pub fn plan_typed_launch_units_with_flags(
         content_digest,
         diagnostics: Vec::new(),
     })
+}
+
+/// Project one unit runs in: its own `#gh:` / `#git:` ref, else the plan's.
+///
+/// `plan_project` is normally the caller's resolved form of the prompt's
+/// first ref, so a unit with that ref uses it. A different ref runs in its own
+/// target. So does the first ref when `plan_project` names another ref's
+/// target, because the caller then skipped a first ref it could not resolve.
+fn typed_unit_project(
+    prompt: &str,
+    plan_project: Option<&str>,
+    plan_references: &[String],
+) -> Option<String> {
+    let Some(reference) = project_context_from_prompt(prompt) else {
+        return plan_project.map(str::to_string);
+    };
+    let is_first = plan_references.first() == Some(&reference);
+    let plan_project_is_other_ref = plan_references.iter().any(|other| {
+        *other != reference && plan_project == Some(project_ref_target(other))
+    });
+    if is_first && !plan_project_is_other_ref {
+        return plan_project.map(str::to_string);
+    }
+    Some(project_ref_target(&reference).to_string())
+}
+
+/// Target of a `#<workflow>:<target>` ref.
+fn project_ref_target(reference: &str) -> &str {
+    reference
+        .split_once(':')
+        .map_or(reference, |(_, target)| target)
 }
 
 #[derive(Debug, Clone)]
@@ -675,9 +715,7 @@ fn classify_typed_launch_unit(
     let cleaned_prompt = strip_prompt_regions(prompt, &regions_to_remove)
         .trim()
         .to_string();
-    let unit_project = selected_project
-        .map(str::to_string)
-        .or_else(|| project_context_from_prompt(prompt));
+    let unit_project = selected_project.map(str::to_string);
     let payload = if let Some(code) = proc_code {
         if !cleaned_prompt.is_empty() {
             diagnostics.push(typed_unit_diagnostic(
