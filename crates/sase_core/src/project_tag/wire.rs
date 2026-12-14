@@ -166,7 +166,8 @@ pub enum ProjectTagErrorCodeWire {
     /// A second target appears outside the cluster or tag that opens the
     /// prompt.
     ExtraWorkspaceTarget,
-    /// A `%{…}` group and the text around it both pick a project.
+    /// A `%{…}` group picks a project, and so does the text around it or
+    /// another group beside it.
     TargetInsideAndOutsideGroup,
     /// Tags sit side by side inside one `%{…}` branch.
     AdjacentTagsInBranch,

@@ -317,6 +317,15 @@ fn launchable_targets_report_no_errors() {
         "%{a=+bob-cli | b=#gh:my_pr} do x",
         "%{%m:opus +bob-cli | %m:sonnet +sase} do x",
         "%{pick %{+sase | +bob-cli} | +notes} audit",
+        // Only one of these groups picks a project.
+        "%{+bob-cli | +sase} %{a | b} do x",
+        "%{+bob-cli | +sase} fix %{%m:opus | %m:sonnet}",
+        // Groups that share a branch name vary together, so each agent still
+        // gets one project. The last pair is linked by the group between.
+        "%{x=+sase | y=fast} %{x=slow | y=+bob-cli} do x",
+        "%{x= +sase | y=fast} %{x=slow | y= +bob-cli} do x",
+        "%{x=#gh:a | y=fast} %{x=slow | y= +bob-cli} do x",
+        "%{x= +sase | a} %{x=b | y=c} %{y= +bob-cli | d} do x",
         // Unknown prose tags are plain text.
         "+sase chmod +x it",
         "fix +x, +y",
@@ -324,6 +333,7 @@ fn launchable_targets_report_no_errors() {
         // Existing `#`-only behavior is out of scope.
         "#gh:a #gh:b do x",
         "#gh:a %{#gh:b | #gh:c} do x",
+        "%{#gh:a | #gh:b} %{#gh:c | #gh:d} do x",
         // The unknown tag is the per-tag check's error.
         "+bob-cli +ssae do x",
     ] {
@@ -372,6 +382,34 @@ fn unlaunchable_targets_report_code_and_span() {
         (
             "%{+bob-cli | fix %{#gh:a | b}} do #gh:c",
             vec![(TargetInsideAndOutsideGroup, "#gh:c")],
+        ),
+        // Two groups side by side both pick a project.
+        (
+            "%{+sase | +bob-cli} %{+notes | +home} do x",
+            vec![(TargetInsideAndOutsideGroup, "%{+notes | +home}")],
+        ),
+        (
+            "%{+sase | a} fix %{b | #gh:c}",
+            vec![(TargetInsideAndOutsideGroup, "%{b | #gh:c}")],
+        ),
+        (
+            "%{+sase | a} %{+notes | b} %{+home | c} do x",
+            vec![
+                (TargetInsideAndOutsideGroup, "%{+notes | b}"),
+                (TargetInsideAndOutsideGroup, "%{+home | c}"),
+            ],
+        ),
+        (
+            "%{x= +sase | y=a} %{x= +notes | y=b} do x",
+            vec![(TargetInsideAndOutsideGroup, "%{x= +notes | y=b}")],
+        ),
+        (
+            "%{x= +sase | +notes} %{z= +home | b} do x",
+            vec![(TargetInsideAndOutsideGroup, "%{z= +home | b}")],
+        ),
+        (
+            "%{go %{+sase | a} %{+notes | b} | c} do x",
+            vec![(TargetInsideAndOutsideGroup, "%{+notes | b}")],
         ),
         (
             "%{+sase +notes | +home} do x",
@@ -423,6 +461,10 @@ fn error_messages_show_the_fix() {
         (
             "+sase %{+bob-cli | +home} do x",
             vec!["`+sase`", "`%{+bob-cli | +home}`", "not both"],
+        ),
+        (
+            "%{+sase | +notes} %{+bob-cli | +home} do x",
+            vec!["`%{+sase | +notes}`", "`%{+bob-cli | +home}`", "same group"],
         ),
         ("%{+sase +notes | +home} do x", vec!["`+sase | +notes`"]),
         ("+bob-cli, +sase do x", vec!["`+bob-cli +sase`"]),

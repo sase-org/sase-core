@@ -12,7 +12,7 @@ use super::accept::{
     apply_project_tag_selection, refused_selection, segment_containing,
     segment_leading_insert_offset, trigger_strip_region, valid_trigger_span,
 };
-use super::check::project_tag_errors;
+use super::check::{names_workspace_target, project_tag_errors};
 use super::cluster::leading_tag_run;
 use super::prompt_start::{prompt_start, prompt_start_context};
 use super::resolve::resolve_project_tag;
@@ -27,8 +27,11 @@ use super::wire::{
 /// `+query` goes away and the new tag lands after the last tag at the start
 /// of the trigger's `---` segment, or where a replace would put it when the
 /// segment has no target. A project the segment already names is reported as
-/// already present. Rows that are not tags, and prompts whose targets could
-/// not launch with one more project, are refused and left alone.
+/// already present. Prompts whose targets could not launch with one more
+/// project are refused and left alone.
+///
+/// A row that is not a tag, such as a PR, cannot join a project. It is refused
+/// beside one, and is an ordinary replace in a segment with no target.
 ///
 /// A trigger inside an alternation branch completes in place, as in a
 /// replace: the branch is its own edit boundary.
@@ -51,9 +54,26 @@ pub fn add_project_tag_selection(
             targets,
         );
     }
+    let (delete_start, delete_end) =
+        trigger_strip_region(text, trigger_start, trigger_end);
+    let base = format!("{}{}", &text[..delete_start], &text[delete_end..]);
+    let (segment_start, segment_end) = segment_containing(&base, delete_start);
     let row = insertion.trim_end();
     let Some(name) = row.strip_prefix('+').filter(|name| is_tag_name(name))
     else {
+        if !names_workspace_target(
+            &base[segment_start..segment_end],
+            targets,
+            workflow_names,
+        ) {
+            return apply_project_tag_selection(
+                text,
+                trigger_span,
+                insertion,
+                workflow_names,
+                targets,
+            );
+        }
         return refused_selection(
             text,
             trigger_end,
@@ -64,10 +84,6 @@ pub fn add_project_tag_selection(
         );
     };
 
-    let (delete_start, delete_end) =
-        trigger_strip_region(text, trigger_start, trigger_end);
-    let base = format!("{}{}", &text[..delete_start], &text[delete_end..]);
-    let (segment_start, segment_end) = segment_containing(&base, delete_start);
     let tags = scan_project_tags(&base);
     if let Some(present) = tags.iter().find(|tag| {
         segment_start <= tag.start

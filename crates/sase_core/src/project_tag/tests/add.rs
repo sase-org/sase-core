@@ -225,16 +225,46 @@ fn add_refuses_prompts_that_could_not_launch() {
 }
 
 #[test]
-fn add_refuses_rows_that_are_not_tags() {
+fn a_row_that_is_not_a_tag_replaces_when_there_is_no_target() {
+    for (prompt, expected) in [
+        ("+sa‸", "#gh:my_pr ‸"),
+        ("do x +sa‸", "#gh:my_pr ‸do x "),
+        ("%auto do x +sa‸", "%auto #gh:my_pr ‸do x "),
+        ("%{Fix | Add} it +sa‸", "#gh:my_pr ‸%{Fix | Add} it "),
+        // None of these is a target of this segment.
+        (
+            "+notes a\n---\ndo x +sa‸",
+            "+notes a\n---\n#gh:my_pr ‸do x ",
+        ),
+        (
+            "do it like `+notes` does +sa‸",
+            "#gh:my_pr ‸do it like `+notes` does ",
+        ),
+        ("chmod +x file +sa‸", "#gh:my_pr ‸chmod +x file "),
+    ] {
+        assert_eq!(add(prompt, "#gh:my_pr "), expected, "{prompt:?}");
+    }
+}
+
+#[test]
+fn add_refuses_to_join_a_project_and_a_row_that_is_not_a_tag() {
     for insertion in ["#gh:my_pr ", "#git:odd-name- ", "+odd- "] {
-        let message = refusal("+bob-cli do x +sa‸", insertion);
-        assert!(
-            message.contains(&format!(
-                "`{}` is not a project tag",
-                insertion.trim_end()
-            )),
-            "{message}"
-        );
+        for prompt in [
+            "+bob-cli do x +sa‸",
+            "port it from +bob-cli +sa‸",
+            "#git:foo do x +sa‸",
+            "%{+bob-cli | +notes} do x +sa‸",
+            "%{#gh:a|#gh:b} do x +sa‸",
+        ] {
+            let message = refusal(prompt, insertion);
+            assert!(
+                message.contains(&format!(
+                    "`{}` is not a project tag",
+                    insertion.trim_end()
+                )),
+                "{prompt:?}: {message}"
+            );
+        }
     }
     // A branch holds one target of either spelling, so it takes the row.
     assert_eq!(

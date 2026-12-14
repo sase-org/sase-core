@@ -17,7 +17,8 @@ use super::prompt_start::{prompt_start, skip_whitespace};
 use super::refs::{workspace_ref_regex, workspace_ref_spans};
 use super::resolve::resolve_project_tag;
 use super::scan::{
-    project_tag_literal_zones, scan_prompt, span_in_zones, PromptScan,
+    project_tag_literal_zones, scan_project_tags, scan_prompt, span_in_zones,
+    PromptScan,
 };
 use super::wire::{
     ProjectTagErrorCodeWire, ProjectTagErrorWire, ProjectTagResolutionWire,
@@ -66,6 +67,34 @@ pub fn project_tag_errors(
     errors
 }
 
+/// Whether `segment` names a workspace target, in its text or in a branch.
+///
+/// Unlike [`project_tag_errors`], this also sees a segment without any tag.
+pub(crate) fn names_workspace_target(
+    segment: &str,
+    targets: &[ProjectTagTargetWire],
+    workflow_names: &[String],
+) -> bool {
+    if scan_project_tags(segment)
+        .iter()
+        .any(|tag| names_project(&tag.name, targets))
+    {
+        return true;
+    }
+    let Some(pattern) = workspace_ref_regex(workflow_names) else {
+        return false;
+    };
+    let zones = project_tag_literal_zones(segment);
+    closed_groups(segment)
+        .iter()
+        .flat_map(|group| &group.branches)
+        .map(|branch| (branch.start, branch.end))
+        .chain([(0, segment.len())])
+        .any(|(start, end)| {
+            !live_refs(segment, start, end, &pattern, &zones).is_empty()
+        })
+}
+
 /// One workspace target a unit names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Target {
@@ -75,12 +104,50 @@ struct Target {
     is_tag: bool,
 }
 
-/// One closed alternation: its whole span and each branch's trimmed value.
+/// One closed alternation: its whole span and its branches.
 #[derive(Debug, Clone)]
 struct Group {
     start: usize,
     end: usize,
-    branches: Vec<(usize, usize)>,
+    branches: Vec<Branch>,
+}
+
+/// One branch: its authored `name=`, if any, and the span of its trimmed value.
+#[derive(Debug, Clone)]
+struct Branch {
+    name: Option<String>,
+    start: usize,
+    end: usize,
+}
+
+/// The targets one group names, per branch.
+struct GroupTargets {
+    group: Group,
+    by_branch: Vec<Vec<Target>>,
+}
+
+impl GroupTargets {
+    fn all(&self) -> impl Iterator<Item = &Target> {
+        self.by_branch.iter().flatten()
+    }
+
+    /// Whether some agent renders a target from this group and from `other`.
+    ///
+    /// `linked` says that the two groups vary together. Only branches that
+    /// share a name then reach the same agent.
+    fn meets(&self, other: &Self, linked: bool) -> bool {
+        self.targeted_branches().any(|left| {
+            other.targeted_branches().any(|right| {
+                !linked || (left.name.is_some() && left.name == right.name)
+            })
+        })
+    }
+
+    fn targeted_branches(&self) -> impl Iterator<Item = &Branch> {
+        self.group.branches.iter().zip(&self.by_branch).filter_map(
+            |(branch, targets)| (!targets.is_empty()).then_some(branch),
+        )
+    }
 }
 
 struct UnitCheck<'a> {
@@ -106,14 +173,17 @@ impl UnitCheck<'_> {
         self.check_direct(start, end, is_branch, &direct);
 
         let mut all = direct.clone();
+        let mut grouped = Vec::new();
         for group in groups {
-            let mut inside = Vec::new();
-            for (branch_start, branch_end) in &group.branches {
-                inside.extend(self.unit(*branch_start, *branch_end, true));
-            }
+            let by_branch = group
+                .branches
+                .iter()
+                .map(|branch| self.unit(branch.start, branch.end, true))
+                .collect();
+            let inside = GroupTargets { group, by_branch };
             if let Some(outside) = direct.first() {
-                if !inside.is_empty()
-                    && direct.iter().chain(&inside).any(|target| target.is_tag)
+                if inside.all().next().is_some()
+                    && direct.iter().chain(inside.all()).any(|t| t.is_tag)
                 {
                     self.report(
                         ProjectTagErrorCodeWire::TargetInsideAndOutsideGroup,
@@ -123,14 +193,45 @@ impl UnitCheck<'_> {
                             "{} picks a workspace outside {}, which picks \
                              one too. Use one form, not both",
                             self.quote(outside.start, outside.end),
-                            self.quote_group(&group),
+                            self.quote_group(&inside.group),
                         ),
                     );
                 }
             }
-            all.extend(inside);
+            all.extend(inside.all());
+            grouped.push(inside);
         }
+        self.check_sibling_groups(&grouped);
         all
+    }
+
+    /// `%{+a | +b} %{+c | +d}`: every agent would get two targets.
+    fn check_sibling_groups(&mut self, siblings: &[GroupTargets]) {
+        let linked = linked_groups(siblings);
+        for (index, later) in siblings.iter().enumerate() {
+            let Some(earlier) = siblings[..index]
+                .iter()
+                .enumerate()
+                .find(|(other, earlier)| {
+                    earlier.meets(later, linked[*other] == linked[index])
+                        && earlier.all().chain(later.all()).any(|t| t.is_tag)
+                })
+                .map(|(_, earlier)| earlier)
+            else {
+                continue;
+            };
+            self.report(
+                ProjectTagErrorCodeWire::TargetInsideAndOutsideGroup,
+                later.group.start,
+                later.group.end,
+                format!(
+                    "{} and {} both pick a workspace, and each agent runs in \
+                     one. Put every project in the same group",
+                    self.quote_group(&earlier.group),
+                    self.quote_group(&later.group),
+                ),
+            );
+        }
     }
 
     /// Check the targets a unit names outside its groups.
@@ -341,20 +442,15 @@ impl UnitCheck<'_> {
             }
         }
         if let Some(pattern) = self.refs {
-            // Scanning the unit's own slice gives a branch's first ref the
-            // text-start boundary it has once launch renders the branch.
-            for (ref_start, ref_end) in
-                workspace_ref_spans(&self.text[start..end], pattern)
-            {
-                let (ref_start, ref_end) = (start + ref_start, start + ref_end);
-                if !span_in_zones(ref_start, ref_end, &self.zones) {
-                    found.push(Target {
-                        start: ref_start,
-                        end: ref_end,
+            found.extend(
+                live_refs(self.text, start, end, pattern, &self.zones)
+                    .into_iter()
+                    .map(|(start, end)| Target {
+                        start,
+                        end,
                         is_tag: false,
-                    });
-                }
-            }
+                    }),
+            );
         }
         found.retain(|target| {
             target.start >= start
@@ -368,10 +464,7 @@ impl UnitCheck<'_> {
     }
 
     fn resolves(&self, name: &str) -> bool {
-        !matches!(
-            resolve_project_tag(name, self.targets),
-            ProjectTagResolutionWire::Unknown { .. }
-        )
+        names_project(name, self.targets)
     }
 
     fn quote(&self, start: usize, end: usize) -> String {
@@ -408,11 +501,82 @@ fn closed_groups(text: &str) -> Vec<Group> {
         .iter()
         .filter_map(|record| {
             let close = record.close?;
+            let mut previous_end = record.opener_end;
+            let branches = alternation_branch_values(text, record, close)
+                .into_iter()
+                .map(|(start, end)| {
+                    let name = record
+                        .branch_names
+                        .iter()
+                        .find(|(name_start, name_end)| {
+                            previous_end <= *name_start && *name_end <= start
+                        })
+                        .map(|(name_start, name_end)| {
+                            text[*name_start..*name_end].to_string()
+                        });
+                    previous_end = end;
+                    Branch { name, start, end }
+                })
+                .collect();
             Some(Group {
                 start: record.marker_start,
                 end: close + 1,
-                branches: alternation_branch_values(text, record, close),
+                branches,
             })
         })
         .collect()
+}
+
+/// Label each group with the first one it varies together with.
+///
+/// Launch fans groups that share a branch name out as one axis, and a third
+/// group can link two that share no name themselves.
+fn linked_groups(siblings: &[GroupTargets]) -> Vec<usize> {
+    let mut labels: Vec<usize> = (0..siblings.len()).collect();
+    for (index, later) in siblings.iter().enumerate() {
+        for (other, earlier) in siblings[..index].iter().enumerate() {
+            if !share_branch_name(&later.group, &earlier.group) {
+                continue;
+            }
+            let kept = labels[index].min(labels[other]);
+            let merged = labels[index].max(labels[other]);
+            for label in labels.iter_mut().filter(|label| **label == merged) {
+                *label = kept;
+            }
+        }
+    }
+    labels
+}
+
+fn share_branch_name(left: &Group, right: &Group) -> bool {
+    left.branches.iter().any(|branch| {
+        branch.name.is_some()
+            && right.branches.iter().any(|other| other.name == branch.name)
+    })
+}
+
+/// The `#` refs in `text[start..end]` outside `zones`.
+///
+/// Scanning the unit's own slice gives a branch's first ref the text-start
+/// boundary it has once launch renders the branch.
+fn live_refs(
+    text: &str,
+    start: usize,
+    end: usize,
+    pattern: &Regex,
+    zones: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    workspace_ref_spans(&text[start..end], pattern)
+        .into_iter()
+        .map(|(ref_start, ref_end)| (start + ref_start, start + ref_end))
+        .filter(|(start, end)| !span_in_zones(*start, *end, zones))
+        .collect()
+}
+
+/// Whether a tag names a project. An unknown one is text, not a target.
+fn names_project(name: &str, targets: &[ProjectTagTargetWire]) -> bool {
+    !matches!(
+        resolve_project_tag(name, targets),
+        ProjectTagResolutionWire::Unknown { .. }
+    )
 }
