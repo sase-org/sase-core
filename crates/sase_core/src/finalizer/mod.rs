@@ -5,6 +5,7 @@
 //! shapes, selector replay, dependency ordering, digest binding, submission
 //! coverage, and aggregate outcome classification.
 
+pub mod commit_expectation;
 pub mod digest;
 pub mod handoff;
 pub mod landing;

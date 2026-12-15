@@ -121,6 +121,60 @@ fn repository_landing_proof_binding_rejects_stale_markers() {
     });
 }
 
+#[test]
+fn commit_expectation_bindings_round_trip() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        assert_eq!(
+            py_commit_expectation_wire_schema_version(),
+            commit_expectation::COMMIT_EXPECTATION_WIRE_SCHEMA_VERSION
+        );
+
+        let marker = json_value_to_py(
+            py,
+            &json!({"method": "sdd_commit", "commit_sha": "a".repeat(40)}),
+        )
+        .unwrap();
+        let marker = marker.bind(py).downcast::<PyDict>().unwrap();
+        assert!(!py_classify_qualifying_commit(marker).unwrap());
+
+        let ok = py_parse_no_commit_reason(
+            py,
+            "blocked: waiting on the sudo gate for apt install",
+        )
+        .unwrap();
+        let ok = py_to_json_value(ok.bind(py)).unwrap();
+        assert_eq!(ok["valid"], json!(true));
+        assert_eq!(ok["kind"], json!("blocked"));
+        let bad = py_parse_no_commit_reason(py, "done").unwrap();
+        let bad = py_to_json_value(bad.bind(py)).unwrap();
+        assert_eq!(bad["valid"], json!(false));
+        assert_eq!(bad["error_code"], json!("missing_separator"));
+
+        let facts = json_value_to_py(
+            py,
+            &json!({
+                "schema_version": 1,
+                "mode": "required",
+                "terminal": "dead_chain",
+                "terminal_cause": "--mon stopped"
+            }),
+        )
+        .unwrap();
+        let facts = facts.bind(py).downcast::<PyDict>().unwrap();
+        let status = py_project_session_commit_status(py, facts).unwrap();
+        let status = py_to_json_value(status.bind(py)).unwrap();
+        assert_eq!(status["status"], json!("unexplained"));
+        assert_eq!(status["cause"], json!("ended at --mon stopped"));
+        assert_eq!(status["loud"], json!(true));
+
+        let bad_facts =
+            json_value_to_py(py, &json!({"schema_version": 2})).unwrap();
+        let bad_facts = bad_facts.bind(py).downcast::<PyDict>().unwrap();
+        assert!(py_project_session_commit_status(py, bad_facts).is_err());
+    });
+}
+
 fn incident_gate_followup_request_json() -> JsonValue {
     json!({
         "schema_version": GATE_FOLLOWUP_WIRE_SCHEMA_VERSION,

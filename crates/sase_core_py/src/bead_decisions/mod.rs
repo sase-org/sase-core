@@ -3,6 +3,7 @@
 use crate::prelude::*;
 
 use crate::json_bridge::{json_value_to_py, py_to_json_value, serialize_to_py};
+use sase_core::finalizer::commit_expectation;
 
 use pyo3::wrap_pyfunction;
 
@@ -453,6 +454,52 @@ fn py_suggest_unscanned_repair<'py>(
     )
 }
 
+/// Return the commit-expectation wire schema version.
+#[pyfunction]
+#[pyo3(name = "commit_expectation_wire_schema_version")]
+fn py_commit_expectation_wire_schema_version() -> u64 {
+    commit_expectation::COMMIT_EXPECTATION_WIRE_SCHEMA_VERSION
+}
+
+/// Whether one commit-marker fact is a qualifying host-owned stitch.
+#[pyfunction]
+#[pyo3(name = "classify_qualifying_commit")]
+fn py_classify_qualifying_commit(marker: &Bound<'_, PyDict>) -> PyResult<bool> {
+    let marker: commit_expectation::CommitMarkerFactWire =
+        finalizer_wire_from_pydict(marker, "commit marker fact")?;
+    Ok(commit_expectation::classify_qualifying_commit(&marker))
+}
+
+/// Check a raw `NO_COMMIT_REASON` value; never raises for a bad value.
+#[pyfunction]
+#[pyo3(name = "parse_no_commit_reason")]
+fn py_parse_no_commit_reason<'py>(
+    py: Python<'py>,
+    raw: &str,
+) -> PyResult<PyObject> {
+    finalizer_result_to_py(
+        py,
+        Ok(commit_expectation::check_no_commit_reason(raw)),
+        "no-commit reason check",
+    )
+}
+
+/// Project one stamped assignment's commit-expectation status record.
+#[pyfunction]
+#[pyo3(name = "project_session_commit_status")]
+fn py_project_session_commit_status<'py>(
+    py: Python<'py>,
+    facts: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let facts: commit_expectation::CommitExpectationFactsWire =
+        finalizer_wire_from_pydict(facts, "commit expectation facts")?;
+    finalizer_result_to_py(
+        py,
+        commit_expectation::project_session_commit_status(&facts),
+        "commit expectation status",
+    )
+}
+
 fn bead_action_error_to_pyerr(error: BeadActionError) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
@@ -866,6 +913,13 @@ pub(crate) fn register_bead_decisions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_unscanned_wire_schema_version, m)?)?;
     m.add_function(wrap_pyfunction!(py_select_unscanned_coverage, m)?)?;
     m.add_function(wrap_pyfunction!(py_suggest_unscanned_repair, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        py_commit_expectation_wire_schema_version,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(py_classify_qualifying_commit, m)?)?;
+    m.add_function(wrap_pyfunction!(py_parse_no_commit_reason, m)?)?;
+    m.add_function(wrap_pyfunction!(py_project_session_commit_status, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_action_wire_schema_version, m)?)?;
     m.add_function(wrap_pyfunction!(py_parse_bead_action_field, m)?)?;
     m.add_function(wrap_pyfunction!(py_decide_bead_action, m)?)?;
