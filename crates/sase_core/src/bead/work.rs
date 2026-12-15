@@ -19,6 +19,10 @@ pub struct PhaseAssignmentWire {
     pub agent_name: String,
     pub model: String,
     pub size: String,
+    /// The phase bead's commit expectation; `false` only for an epic plan's
+    /// `expect_commit: false` phase. Absent from older payloads means `true`.
+    #[serde(default = "expect_commit_default")]
+    pub expect_commit: bool,
     pub waits_on: Vec<String>,
     #[serde(default)]
     pub blocker_bead_ids: Vec<String>,
@@ -38,6 +42,10 @@ pub struct EpicWorkPlanWire {
     pub land_agent_name: String,
     pub land_model: String,
     pub land_waits_on: Vec<String>,
+}
+
+fn expect_commit_default() -> bool {
+    true
 }
 
 pub fn build_epic_work_plan(
@@ -206,6 +214,7 @@ pub fn build_epic_work_plan_from_issues(
                             .map(PhaseSizeWire::as_str)
                             .unwrap_or_default()
                             .to_string(),
+                        expect_commit: phase.expect_commit,
                         waits_on,
                         blocker_bead_ids,
                         wave: wave_index,
@@ -304,6 +313,7 @@ mod tests {
             snooze: None,
             model: String::new(),
             size: None,
+            expect_commit: true,
             task_type: None,
             task_type_fields: BTreeMap::new(),
             is_ready_to_work: false,
@@ -477,6 +487,31 @@ mod tests {
         assert_eq!(plan.waves[0][1].model, "");
         assert_eq!(plan.waves[0][1].size, "");
         assert_eq!(plan.land_model, "claude/opus");
+    }
+
+    #[test]
+    fn epic_work_plan_copies_phase_commit_expectation() {
+        let epic = epic("e1");
+        let mut p1 = phase("p1", "e1");
+        p1.expect_commit = false;
+        let p2 = phase("p2", "e1");
+
+        let plan =
+            build_epic_work_plan_from_issues(vec![epic, p1, p2], "e1").unwrap();
+
+        assert_eq!(plan.waves[0][0].bead_id, "p1");
+        assert!(!plan.waves[0][0].expect_commit);
+        assert_eq!(plan.waves[0][1].bead_id, "p2");
+        assert!(plan.waves[0][1].expect_commit);
+
+        // The flag is always serialized on the work-plan wire, and an
+        // older payload without it reads back as the default.
+        let mut encoded = serde_json::to_value(&plan.waves[0][0]).unwrap();
+        assert_eq!(encoded["expect_commit"], serde_json::json!(false));
+        encoded.as_object_mut().unwrap().remove("expect_commit");
+        let legacy: PhaseAssignmentWire =
+            serde_json::from_value(encoded).unwrap();
+        assert!(legacy.expect_commit);
     }
 
     #[test]

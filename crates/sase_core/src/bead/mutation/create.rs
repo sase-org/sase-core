@@ -165,6 +165,7 @@ fn run_create(
         snooze: None,
         model: normalize_model(request.model.clone())?,
         size: request.size.clone(),
+        expect_commit: request.expect_commit.unwrap_or(true),
         task_type: request.task_type.clone(),
         task_type_fields: request.task_type_fields.clone(),
         is_ready_to_work: false,

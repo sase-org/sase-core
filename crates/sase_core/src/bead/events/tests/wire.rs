@@ -198,3 +198,44 @@ fn issue_closed_rejects_a_blank_closed_by() {
     assert_eq!(error.kind, "validation");
     assert!(error.message.contains("closed_by"));
 }
+
+#[test]
+fn issue_created_events_carry_the_phase_commit_opt_out_and_default_old_ones() {
+    let event = |issue: serde_json::Value| {
+        serde_json::json!({
+            "schema_version": BEAD_EVENT_SCHEMA_VERSION,
+            "event_id": "e-1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "actor": "creator-agent",
+            "operation": "issue_created",
+            "issue_id": "sase-1.1",
+            "payload": {"kind": "issue_created", "issue": issue}
+        })
+    };
+    let phase = serde_json::json!({
+        "id": "sase-1.1",
+        "title": "Verify only",
+        "status": "open",
+        "issue_type": "phase",
+        "parent_id": "sase-1",
+    });
+    let created = |value: serde_json::Value| {
+        let record: BeadEventRecordWire =
+            serde_json::from_value(value).unwrap();
+        record.validate().unwrap();
+        match record.payload {
+            BeadEventPayloadWire::IssueCreated { issue } => issue,
+            other => panic!("unexpected payload {other:?}"),
+        }
+    };
+
+    // An event written before the field existed keeps the expectation.
+    assert!(created(event(phase.clone())).expect_commit);
+
+    let mut opted_out = phase;
+    opted_out["expect_commit"] = serde_json::json!(false);
+    let issue = created(event(opted_out));
+    assert!(!issue.expect_commit);
+    let reencoded = serde_json::to_value(&issue).unwrap();
+    assert_eq!(reencoded["expect_commit"], serde_json::json!(false));
+}

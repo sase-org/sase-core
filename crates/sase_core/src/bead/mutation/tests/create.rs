@@ -818,3 +818,136 @@ fn create_rejects_model_control_characters() {
         assert_dual_mode_parity_for_current_mode();
     });
 }
+
+#[test]
+fn create_persists_phase_commit_opt_out_through_projection_and_replay() {
+    run_dual_mode_test(|_mode| {
+        let temp = tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let epic = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "Epic".to_string(),
+                issue_type: IssueTypeWire::Plan,
+                now: Some("2026-01-01T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap();
+        assert!(epic.expect_commit);
+
+        let create_phase = |title: &str, expect_commit: Option<bool>| {
+            create_issue(
+                &beads_dir,
+                BeadCreateRequestWire {
+                    title: title.to_string(),
+                    issue_type: IssueTypeWire::Phase,
+                    parent_id: Some(epic.id.clone()),
+                    size: Some(PhaseSizeWire::Small),
+                    expect_commit,
+                    now: Some("2026-01-01T00:01:00Z".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .issue
+            .unwrap()
+        };
+        let opted_out = create_phase("Verify only", Some(false));
+        let explicit = create_phase("Explicit default", Some(true));
+        let legacy = create_phase("Released client", None);
+        assert!(!opted_out.expect_commit);
+        assert!(explicit.expect_commit);
+        assert!(legacy.expect_commit);
+
+        // Only the opt-out reaches the wire; the default keeps every
+        // existing record byte-identical.
+        export_jsonl(&beads_dir).unwrap();
+        let raw = fs::read_to_string(beads_dir.join("issues.jsonl")).unwrap();
+        assert_eq!(raw.matches("\"expect_commit\":false").count(), 1);
+        assert!(!raw.contains("\"expect_commit\":true"));
+
+        // The creation event carries the opt-out, so replay restores it.
+        let (_manifest, streams) = read_event_store(&beads_dir).unwrap();
+        let created = streams
+            .iter()
+            .flat_map(|stream| &stream.events)
+            .find_map(|event| match &event.payload {
+                BeadEventPayloadWire::IssueCreated { issue }
+                    if issue.id == opted_out.id =>
+                {
+                    Some(issue.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(!created.expect_commit);
+        let reduced = reduces_to_store(&beads_dir);
+        for issue in &reduced {
+            assert_eq!(issue.expect_commit, issue.id != opted_out.id);
+        }
+
+        // Ordinary updates never touch the expectation.
+        let renamed = update_issue(
+            &beads_dir,
+            &opted_out.id,
+            BeadUpdateFieldsWire {
+                title: Some("Verify only (renamed)".to_string()),
+                now: Some("2026-01-01T00:02:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap();
+        assert!(!renamed.expect_commit);
+        assert_reprojection_byte_stable(&beads_dir, "commit opt-out");
+        assert_reopen_parity(&beads_dir, &opted_out.id, "commit opt-out");
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn create_rejects_commit_opt_out_off_phases_without_writing() {
+    run_dual_mode_test(|_mode| {
+        let temp = tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let before = fs::read(beads_dir.join("issues.jsonl")).unwrap();
+
+        for request in [
+            BeadCreateRequestWire {
+                title: "Epic".to_string(),
+                issue_type: IssueTypeWire::Plan,
+                expect_commit: Some(false),
+                ..Default::default()
+            },
+            BeadCreateRequestWire {
+                title: "Task".to_string(),
+                issue_type: IssueTypeWire::Task,
+                size: Some(PhaseSizeWire::Small),
+                task_type: Some("bug".to_string()),
+                expect_commit: Some(false),
+                ..Default::default()
+            },
+        ] {
+            let error = create_issue(&beads_dir, request).unwrap_err();
+            assert_eq!(error.kind, "validation");
+            assert_eq!(
+                error.message,
+                "Only phase issues can opt out of the commit expectation"
+            );
+        }
+
+        assert_eq!(fs::read(beads_dir.join("issues.jsonl")).unwrap(), before);
+        let streams_dir = event_streams_dir(&beads_dir);
+        assert!(
+            !streams_dir.exists()
+                || fs::read_dir(&streams_dir).unwrap().next().is_none()
+        );
+        assert_dual_mode_parity_for_current_mode();
+    });
+}

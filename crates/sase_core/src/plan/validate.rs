@@ -26,7 +26,7 @@ use super::wire::{PlanError, PLAN_WIRE_SCHEMA_VERSION};
 const HEADER_BLOCK_REMEDY: &str = "SASE owns the plan header block: a link-shaped section (`PLAN`, `PROMPT`, `PARENT`, `BEAD`) must be a bolded key followed by exactly one Markdown link and nothing else, and a list-shaped section (`AGENTS`, `ARTIFACTS`, `COMMITS`) must be a bare bolded key whose entries are indented bullets. Delete the hand-authored text; SASE rewrites this block itself.";
 
 const COMMON_FIELDS: &[&str] = &["tier", "title", "goal", "model", "decisions"];
-const TALE_FIELDS: &[&str] = &["size"];
+const TALE_FIELDS: &[&str] = &["size", "expect_commit"];
 const TRANSIENT_FIELDS: &[&str] = &["links"];
 const SYSTEM_FIELDS: &[&str] = &[
     "create_time",
@@ -43,8 +43,15 @@ const SYSTEM_FIELDS: &[&str] = &[
 ];
 const EPIC_FIELDS: &[&str] =
     &["phases", "patch", "changespec", "bug_id", "parent_bead"];
-const PHASE_FIELDS: &[&str] =
-    &["id", "title", "depends_on", "description", "size", "model"];
+const PHASE_FIELDS: &[&str] = &[
+    "id",
+    "title",
+    "depends_on",
+    "description",
+    "size",
+    "model",
+    "expect_commit",
+];
 
 const PHASE_DESCRIPTION_DESCRIPTION: &str = "Phase bead description: name this phase's section in the plan body and briefly summarize that section. Do not reference the plan file itself; `sase bead read` already displays it.";
 const SIZE_FIELD_TYPE: &str = "xsmall | small | medium | large | xlarge";
@@ -52,6 +59,9 @@ const TALE_SIZE_FIELD_TYPE: &str = "xsmall | small | medium";
 const TALE_SIZE_DESCRIPTION: &str = "Estimated tale scope: `xsmall`, `small`, or `medium`; read `sase/memory/sase_sizes.md` with `/sase_memory_read` for size guidance.";
 const PHASE_SIZE_DESCRIPTION: &str = "Estimated phase scope: `xsmall`, `small`, `medium`, `large`, or `xlarge`; read `sase/memory/sase_sizes.md` with `/sase_memory_read` for size guidance.";
 const PHASE_MODEL_DESCRIPTION: &str = "Model for this phase's agent: an explicit model overrides size-derived routing; read `sase/memory/sase_sizes.md` with `/sase_memory_read` for size and routing guidance.";
+const EXPECT_COMMIT_FIELD_TYPE: &str = "boolean (default true)";
+const PHASE_EXPECT_COMMIT_DESCRIPTION: &str = "Whether this phase's agent is expected to land a commit. Omit it (default `true`) unless the phase only runs commands or verifies state, so finishing without a commit is its intended outcome; then set `false` and say why in the phase `description`. Never set it to excuse work that might turn out to be unnecessary: a commit-expected agent that finds nothing to change reports that itself with a typed `NO_COMMIT_REASON`.";
+const TALE_EXPECT_COMMIT_DESCRIPTION: &str = "Whether the tale's coder is expected to land a commit. Omit it (default `true`) unless the tale only runs commands or verifies state, so finishing without a commit is its intended outcome; then set `false` and say why in the plan body. Never set it to excuse work that might turn out to be unnecessary: a commit-expected agent that finds nothing to change reports that itself with a typed `NO_COMMIT_REASON`.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlanTier {
@@ -132,6 +142,13 @@ pub struct PlanPhaseWire {
     pub description: Option<String>,
     pub size: String,
     pub model: Option<String>,
+    /// Authored commit expectation; serialized only when `false`, so plans
+    /// without the opt-out keep their exact wire bytes.
+    #[serde(
+        default = "expect_commit_default",
+        skip_serializing_if = "is_true"
+    )]
+    pub expect_commit: bool,
 }
 
 /// The normalized plan structure returned after successful validation.
@@ -145,6 +162,13 @@ pub struct ValidatedPlanWire {
     pub size: Option<String>,
     pub model: Option<String>,
     pub title: Option<String>,
+    /// Tale-only commit expectation; always `true` for epics, whose opt-out
+    /// lives on each phase. Serialized only when `false`.
+    #[serde(
+        default = "expect_commit_default",
+        skip_serializing_if = "is_true"
+    )]
+    pub expect_commit: bool,
     pub phases: Vec<PlanPhaseWire>,
     #[serde(rename = "changespec", alias = "patch")]
     pub patch: Option<String>,
@@ -164,6 +188,14 @@ pub struct ValidatedPlanWire {
     pub decided_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_via: Option<String>,
+}
+
+fn expect_commit_default() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Complete validation result. Warnings do not make `ok` false.
@@ -233,6 +265,13 @@ pub fn plan_frontmatter_schema(
             true,
             TALE_SIZE_DESCRIPTION,
             json!("small"),
+        ));
+        fields.push(field_spec(
+            "expect_commit",
+            EXPECT_COMMIT_FIELD_TYPE,
+            false,
+            TALE_EXPECT_COMMIT_DESCRIPTION,
+            json!(false),
         ));
     }
 
@@ -368,6 +407,13 @@ pub fn plan_frontmatter_schema(
                 false,
                 PHASE_MODEL_DESCRIPTION,
                 json!("claude/haiku"),
+            ),
+            field_spec(
+                "phases[].expect_commit",
+                EXPECT_COMMIT_FIELD_TYPE,
+                false,
+                PHASE_EXPECT_COMMIT_DESCRIPTION,
+                json!(false),
             ),
             field_spec(
                 "patch",
@@ -564,6 +610,12 @@ impl<'a> Validator<'a> {
             PlanTier::Tale => self.validate_tale_size(mapping, &index),
             PlanTier::Epic => None,
         };
+        let expect_commit = match self.tier {
+            PlanTier::Tale => {
+                self.optional_expect_commit_at(mapping, "expect_commit", &index)
+            }
+            PlanTier::Epic => true,
+        };
         let model = self.optional_model(mapping, "model", &index);
         let project =
             self.optional_non_empty_string(mapping, "project", &index);
@@ -657,6 +709,7 @@ impl<'a> Validator<'a> {
             size,
             model,
             title,
+            expect_commit,
             phases,
             patch,
             bug_id,
@@ -1008,6 +1061,11 @@ impl<'a> Validator<'a> {
             let model_path = format!("{phase_path}.model");
             let model =
                 self.optional_model_at(phase, "model", &model_path, index);
+            let expect_commit = self.optional_expect_commit_at(
+                phase,
+                &format!("{phase_path}.expect_commit"),
+                index,
+            );
             phases.push(PlanPhaseWire {
                 id: ids[phase_index].clone().unwrap_or_default(),
                 title: title.unwrap_or_default(),
@@ -1015,6 +1073,7 @@ impl<'a> Validator<'a> {
                 description,
                 size,
                 model,
+                expect_commit,
             });
         }
         phases
@@ -1358,6 +1417,36 @@ impl<'a> Validator<'a> {
         Some(value)
     }
 
+    /// Read an optional `expect_commit` YAML boolean; absent means `true`.
+    ///
+    /// Only a real boolean is accepted: a quoted `"false"` or a YAML 1.1
+    /// `no` would otherwise read as a truthy string and silently keep (or,
+    /// worse, appear to drop) the commit expectation.
+    fn optional_expect_commit_at(
+        &mut self,
+        mapping: &Mapping,
+        field_path: &str,
+        index: &SourceIndex,
+    ) -> bool {
+        let Some(value) = mapping_value(mapping, "expect_commit") else {
+            return true;
+        };
+        if let Some(value) = value.as_bool() {
+            return value;
+        }
+        self.push(
+            "error",
+            "expect-commit-invalid",
+            field_path,
+            format!(
+                "field `expect_commit` must be a YAML boolean (`true` or `false`), found {}",
+                yaml_type_name(value)
+            ),
+            index,
+        );
+        true
+    }
+
     fn optional_integer(
         &mut self,
         mapping: &Mapping,
@@ -1609,6 +1698,14 @@ mod tests {
             .collect()
     }
 
+    fn errors(result: &PlanValidationResultWire) -> Vec<&PlanDiagnosticWire> {
+        result
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == "error")
+            .collect()
+    }
+
     fn valid_tale() -> &'static str {
         "---\ntier: tale\ntitle: Ship the feature\ngoal: Ship the feature\nsize: small\n---\n# Plan\nDo it.\n"
     }
@@ -1632,6 +1729,7 @@ mod tests {
                 size: Some("medium".to_string()),
                 model: Some("codex/gpt-5.6-sol".to_string()),
                 title: Some("Ship the feature".to_string()),
+                expect_commit: true,
                 phases: Vec::new(),
                 patch: None,
                 bug_id: None,
@@ -1920,6 +2018,7 @@ mod tests {
                 size: None,
                 model: None,
                 title: Some("Validation engine".to_string()),
+                expect_commit: true,
                 phases: vec![PlanPhaseWire {
                     id: "core".to_string(),
                     title: "Core validator".to_string(),
@@ -1927,6 +2026,7 @@ mod tests {
                     description: None,
                     size: "small".to_string(),
                     model: None,
+                    expect_commit: true,
                 }],
                 patch: None,
                 bug_id: None,
@@ -2089,6 +2189,103 @@ mod tests {
             assert!(result.ok, "{valid_size}: {:?}", result.diagnostics);
             assert_eq!(result.plan.unwrap().phases[0].size, valid_size);
         }
+    }
+
+    #[test]
+    fn phase_expect_commit_is_an_optional_boolean_defaulting_true() {
+        let content = valid_epic().replace(
+            "    size: small\n    model: claude/haiku\n",
+            "    size: small\n    model: claude/haiku\n    expect_commit: false\n",
+        );
+        for mode in ["authoring", "launch", "archived"] {
+            let result =
+                plan_validate_with_mode(&content, "epic", mode).unwrap();
+            assert!(result.ok, "{mode}: {:?}", result.diagnostics);
+            let plan = result.plan.unwrap();
+            assert!(plan.expect_commit);
+            assert!(plan.phases[0].expect_commit, "{mode}");
+            assert!(!plan.phases[1].expect_commit, "{mode}");
+        }
+
+        // Only the opt-out reaches the wire, so existing plans keep their
+        // exact validated-plan bytes.
+        let plan = plan_validate(&content, "epic").unwrap().plan.unwrap();
+        let encoded = serde_json::to_value(&plan).unwrap();
+        assert!(encoded.get("expect_commit").is_none());
+        assert!(encoded["phases"][0].get("expect_commit").is_none());
+        assert_eq!(encoded["phases"][1]["expect_commit"], json!(false));
+        let decoded: ValidatedPlanWire =
+            serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, plan);
+
+        let explicit = valid_epic().replace(
+            "    size: medium\n",
+            "    size: medium\n    expect_commit: true\n",
+        );
+        let plan = plan_validate(&explicit, "epic").unwrap().plan.unwrap();
+        assert!(plan.phases.iter().all(|phase| phase.expect_commit));
+
+        for (value, found) in [
+            ("no", "string"),
+            ("'false'", "string"),
+            ("0", "number"),
+            ("[]", "list"),
+            ("null", "null"),
+        ] {
+            let invalid = valid_epic().replace(
+                "    size: medium\n",
+                &format!("    size: medium\n    expect_commit: {value}\n"),
+            );
+            let result = plan_validate(&invalid, "epic").unwrap();
+            assert!(!result.ok, "{value}");
+            let errors = errors(&result);
+            assert_eq!(errors.len(), 1, "{value}");
+            let diagnostic = errors[0];
+            assert_eq!(diagnostic.code, "expect-commit-invalid", "{value}");
+            assert_eq!(diagnostic.field_path, "phases[0].expect_commit");
+            assert_eq!(diagnostic.line, Some(17), "{value}");
+            assert!(diagnostic.message.contains(found), "{value}");
+        }
+    }
+
+    #[test]
+    fn tale_expect_commit_is_tale_only_and_type_checked() {
+        let opted_out = valid_tale()
+            .replace("size: small\n", "size: small\nexpect_commit: false\n");
+        let result = plan_validate(&opted_out, "tale").unwrap();
+        assert!(result.ok, "{:?}", result.diagnostics);
+        let plan = result.plan.unwrap();
+        assert!(!plan.expect_commit);
+        assert_eq!(
+            serde_json::to_value(&plan).unwrap()["expect_commit"],
+            json!(false)
+        );
+        assert!(
+            plan_validate(valid_tale(), "tale")
+                .unwrap()
+                .plan
+                .unwrap()
+                .expect_commit
+        );
+
+        let invalid = valid_tale()
+            .replace("size: small\n", "size: small\nexpect_commit: 'no'\n");
+        let result = plan_validate(&invalid, "tale").unwrap();
+        assert_eq!(codes(&result), ["expect-commit-invalid"]);
+        assert_eq!(result.diagnostics[0].field_path, "expect_commit");
+        assert_eq!(result.diagnostics[0].line, Some(6));
+
+        // An epic opts out per phase; its land agent is never stamped.
+        let epic = valid_epic().replace(
+            "model: claude/opus\n",
+            "model: claude/opus\nexpect_commit: false\n",
+        );
+        let result = plan_validate(&epic, "epic").unwrap();
+        assert!(!result.ok);
+        let errors = errors(&result);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].code, "unknown-key");
+        assert_eq!(errors[0].field_path, "expect_commit");
     }
 
     #[test]
@@ -2295,6 +2492,7 @@ mod tests {
                 "title",
                 "goal",
                 "size",
+                "expect_commit",
                 "model",
                 "decisions",
                 "decisions.<id>.ask",
@@ -2344,6 +2542,7 @@ mod tests {
                 "phases[].description",
                 "phases[].size",
                 "phases[].model",
+                "phases[].expect_commit",
                 "patch",
                 "bug_id",
                 "parent_bead",
@@ -2389,6 +2588,25 @@ mod tests {
         assert_eq!(tale_size.description, TALE_SIZE_DESCRIPTION);
         assert_eq!(phase_size.field_type, SIZE_FIELD_TYPE);
         assert!(phase_size.required);
+        let phase_expect_commit = epic
+            .iter()
+            .find(|field| field.name == "phases[].expect_commit")
+            .unwrap();
+        let tale_expect_commit = tale
+            .iter()
+            .find(|field| field.name == "expect_commit")
+            .unwrap();
+        for (field, description) in [
+            (phase_expect_commit, PHASE_EXPECT_COMMIT_DESCRIPTION),
+            (tale_expect_commit, TALE_EXPECT_COMMIT_DESCRIPTION),
+        ] {
+            assert_eq!(field.field_type, EXPECT_COMMIT_FIELD_TYPE);
+            assert!(!field.required);
+            assert_eq!(field.description, description);
+            assert_eq!(field.example, json!(false));
+            assert!(description.contains("NO_COMMIT_REASON"));
+        }
+        assert!(epic.iter().all(|field| field.name != "expect_commit"));
         for (name, description) in [
             (
                 "bead",

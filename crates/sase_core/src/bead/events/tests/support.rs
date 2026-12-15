@@ -33,6 +33,7 @@ pub(super) fn issue_with_refs(refs: Vec<String>) -> IssueWire {
         snooze: None,
         model: String::new(),
         size: None,
+        expect_commit: true,
         task_type: None,
         task_type_fields: BTreeMap::new(),
         is_ready_to_work: false,

@@ -217,6 +217,37 @@ fn plan_validation_bindings_round_trip_json_shapes() {
 }
 
 #[test]
+fn plan_validation_binding_round_trips_the_commit_opt_out() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let epic = "---\ntier: epic\ntitle: Opt-out parity\ngoal: The binding carries the opt-out\nphases:\n  - id: code\n    title: Code\n    depends_on: []\n    description: Code section lands the change.\n    size: small\n  - id: verify\n    title: Verify\n    depends_on: [code]\n    description: Verify section only runs the smoke commands.\n    size: xsmall\n    expect_commit: false\n---\n# Plan\nShip it.\n";
+        let result = py_plan_validate(py, epic, "epic", "authoring").unwrap();
+        let value = py_to_json_value(result.bind(py)).unwrap();
+        assert_eq!(value["ok"], json!(true));
+        assert!(value["plan"].get("expect_commit").is_none());
+        assert!(value["plan"]["phases"][0].get("expect_commit").is_none());
+        assert_eq!(value["plan"]["phases"][1]["expect_commit"], json!(false));
+
+        let tale = "---\ntier: tale\ntitle: Verify only\ngoal: The smoke run passes\nsize: xsmall\nexpect_commit: false\n---\n# Plan\nRun the smoke commands.\n";
+        let result = py_plan_validate(py, tale, "tale", "authoring").unwrap();
+        let value = py_to_json_value(result.bind(py)).unwrap();
+        assert_eq!(value["ok"], json!(true));
+        assert_eq!(value["plan"]["expect_commit"], json!(false));
+
+        let schema = py_plan_frontmatter_schema(py, "epic").unwrap();
+        let schema = py_to_json_value(schema.bind(py)).unwrap();
+        let field = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["name"] == json!("phases[].expect_commit"))
+            .unwrap();
+        assert_eq!(field["type"], json!("boolean (default true)"));
+        assert_eq!(field["required"], json!(false));
+    });
+}
+
+#[test]
 fn plan_reference_bindings_round_trip_json_shapes() {
     pyo3::prepare_freethreaded_python();
     let temp = tempfile::tempdir().unwrap();

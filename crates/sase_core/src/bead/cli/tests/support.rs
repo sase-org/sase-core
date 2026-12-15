@@ -139,6 +139,7 @@ pub(super) fn phase_issue(
         snooze: None,
         model: String::new(),
         size: None,
+        expect_commit: true,
         task_type: None,
         task_type_fields: BTreeMap::new(),
         is_ready_to_work: false,

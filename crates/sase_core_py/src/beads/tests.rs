@@ -1797,6 +1797,75 @@ fn bead_create_binding_round_trips_task_type_and_fields() {
 }
 
 #[test]
+fn bead_create_binding_round_trips_the_phase_commit_opt_out() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempfile::tempdir().unwrap();
+    core_bead_init_store(temp.path(), "beads", "sase", "owner").unwrap();
+    let beads_dir = temp.path().join("beads");
+
+    Python::with_gil(|py| {
+        let path = beads_dir.to_str().unwrap();
+        let create = |request: serde_json::Value| {
+            let request = json_value_to_py(py, &request).unwrap();
+            let request = request.bind(py).downcast::<PyDict>().unwrap();
+            py_bead_create(py, path, request)
+                .map(|created| py_to_json_value(created.bind(py)).unwrap())
+        };
+        let epic = create(json!({
+            "title": "Epic",
+            "issue_type": "plan",
+            "now": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        let epic_id = epic["issue"]["id"].as_str().unwrap().to_string();
+
+        let opted_out = create(json!({
+            "title": "Verify only",
+            "issue_type": "phase",
+            "parent_id": epic_id,
+            "size": "xsmall",
+            "expect_commit": false,
+            "now": "2026-01-01T00:01:00Z"
+        }))
+        .unwrap();
+        assert_eq!(opted_out["issue"]["expect_commit"], json!(false));
+        let phase_id = opted_out["issue"]["id"].as_str().unwrap().to_string();
+        let shown = py_bead_show(py, path, &phase_id).unwrap();
+        let shown = py_to_json_value(shown.bind(py)).unwrap();
+        assert_eq!(shown["expect_commit"], json!(false));
+
+        // A released client sends no key (or null) and keeps the default,
+        // which never reaches the wire.
+        for expect_commit in [None, Some(json!(null)), Some(json!(true))] {
+            let mut request = json!({
+                "title": "Code",
+                "issue_type": "phase",
+                "parent_id": epic_id,
+                "size": "small",
+                "now": "2026-01-01T00:02:00Z"
+            });
+            if let Some(value) = expect_commit {
+                request["expect_commit"] = value;
+            }
+            let created = create(request).unwrap();
+            assert!(created["issue"].get("expect_commit").is_none());
+        }
+
+        let error = create(json!({
+            "title": "Task",
+            "issue_type": "task",
+            "size": "small",
+            "task_type": "bug",
+            "expect_commit": false
+        }))
+        .unwrap_err();
+        assert!(error.to_string().contains(
+            "Only phase issues can opt out of the commit expectation"
+        ));
+    });
+}
+
+#[test]
 fn bead_create_binding_round_trips_creation_reason() {
     pyo3::prepare_freethreaded_python();
     let temp = tempfile::tempdir().unwrap();
@@ -2166,8 +2235,49 @@ fn bead_work_plan_binding_exposes_additive_bead_id_fields() {
             json!(["beads-1.0"])
         );
         assert_eq!(value["waves"][0][0]["wave"], json!(0));
+        assert_eq!(value["waves"][0][0]["expect_commit"], json!(true));
         assert_eq!(value["land_agent_name"], json!("beads-1.land"));
         assert_eq!(value["land_waits_on"], json!(["beads-1.1"]));
+    });
+}
+
+#[test]
+fn bead_work_plan_binding_carries_the_phase_commit_opt_out() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let issues = PyList::empty_bound(py);
+        append_json(
+            py,
+            &issues,
+            json!({
+                "id": "beads-1",
+                "title": "Epic",
+                "status": "open",
+                "issue_type": "plan",
+                "tier": "epic",
+                "parent_id": null
+            }),
+        );
+        append_json(
+            py,
+            &issues,
+            json!({
+                "id": "beads-1.1",
+                "title": "Verify only",
+                "status": "open",
+                "issue_type": "phase",
+                "parent_id": "beads-1",
+                "size": "xsmall",
+                "expect_commit": false
+            }),
+        );
+
+        let result =
+            py_bead_build_epic_work_plan_from_issues(py, &issues, "beads-1")
+                .unwrap();
+        let value = py_to_json_value(result.bind(py)).unwrap();
+        assert_eq!(value["waves"][0][0]["bead_id"], json!("beads-1.1"));
+        assert_eq!(value["waves"][0][0]["expect_commit"], json!(false));
     });
 }
 

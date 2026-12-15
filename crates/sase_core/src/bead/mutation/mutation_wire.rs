@@ -34,6 +34,11 @@ pub struct BeadCreateRequestWire {
     pub model: String,
     #[serde(default, deserialize_with = "deserialize_option_phase_size")]
     pub size: Option<PhaseSizeWire>,
+    /// Commit expectation for a new phase. `None` (every released client)
+    /// and `Some(true)` keep the default; only `Some(false)` on a phase
+    /// opts out, and any other issue type rejects it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_commit: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_option_non_empty_string")]
     pub task_type: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -159,6 +159,29 @@ fn false_value() -> bool {
     false
 }
 
+fn true_value() -> bool {
+    true
+}
+
+/// Serde skip predicate for fields whose absent wire form means `true`.
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// Read an optional boolean whose absent or `null` form means `true`.
+///
+/// Every event, JSONL row, and read-model blob written before
+/// `expect_commit` existed omits it; those must keep the default commit
+/// expectation rather than fail to load or silently opt out.
+fn deserialize_bool_default_true<'de, D>(
+    deserializer: D,
+) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(true))
+}
+
 fn deserialize_string_default_empty<'de, D>(
     deserializer: D,
 ) -> Result<String, D::Error>
@@ -993,6 +1016,15 @@ pub struct IssueWire {
         deserialize_with = "deserialize_option_phase_size"
     )]
     pub size: Option<PhaseSizeWire>,
+    /// Whether the agent working this bead is expected to land a commit.
+    /// Only an epic plan's `expect_commit: false` phase clears it; absent on
+    /// the wire (every pre-feature record) means `true`.
+    #[serde(
+        default = "true_value",
+        skip_serializing_if = "is_true",
+        deserialize_with = "deserialize_bool_default_true"
+    )]
+    pub expect_commit: bool,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1116,6 +1148,11 @@ struct IssueWireRaw {
     pub model: String,
     #[serde(default, deserialize_with = "deserialize_option_phase_size")]
     pub size: Option<PhaseSizeWire>,
+    #[serde(
+        default = "true_value",
+        deserialize_with = "deserialize_bool_default_true"
+    )]
+    pub expect_commit: bool,
     #[serde(default, deserialize_with = "deserialize_option_non_empty_string")]
     pub task_type: Option<String>,
     #[serde(default)]
@@ -1190,6 +1227,7 @@ impl<'de> Deserialize<'de> for IssueWire {
             snooze: raw.snooze,
             model: raw.model,
             size: raw.size,
+            expect_commit: raw.expect_commit,
             task_type: raw.task_type,
             task_type_fields: raw.task_type_fields,
             is_ready_to_work: raw.is_ready_to_work,
@@ -1280,6 +1318,11 @@ impl IssueWire {
         if self.issue_type == IssueTypeWire::Plan && self.size.is_some() {
             return Err(BeadError::validation(
                 "Only phase and task issues can carry size metadata",
+            ));
+        }
+        if !self.expect_commit && self.issue_type != IssueTypeWire::Phase {
+            return Err(BeadError::validation(
+                "Only phase issues can opt out of the commit expectation",
             ));
         }
         validate_task_type_metadata(
@@ -1436,6 +1479,7 @@ mod tests {
             snooze: None,
             model: String::new(),
             size: None,
+            expect_commit: true,
             task_type: None,
             task_type_fields: BTreeMap::new(),
             is_ready_to_work: false,
@@ -1659,6 +1703,62 @@ mod tests {
             serde_json::from_value::<IssueWire>(without_reason).unwrap();
         assert!(legacy.creation_reason.is_empty());
         legacy.validate().unwrap();
+    }
+
+    #[test]
+    fn expect_commit_defaults_true_and_only_the_phase_opt_out_is_written() {
+        let mut issue = phase(Some("test-0"));
+        assert!(issue.expect_commit);
+        let default = serde_json::to_value(&issue).unwrap();
+        assert!(default.get("expect_commit").is_none());
+
+        // Every pre-feature record omits the key; a null reads the same.
+        let legacy =
+            serde_json::from_value::<IssueWire>(default.clone()).unwrap();
+        assert!(legacy.expect_commit);
+        let mut null = default.clone();
+        null["expect_commit"] = json!(null);
+        assert!(
+            serde_json::from_value::<IssueWire>(null)
+                .unwrap()
+                .expect_commit
+        );
+        let mut explicit = default;
+        explicit["expect_commit"] = json!(true);
+        assert!(
+            serde_json::from_value::<IssueWire>(explicit)
+                .unwrap()
+                .expect_commit
+        );
+
+        issue.expect_commit = false;
+        issue.validate().unwrap();
+        let encoded = serde_json::to_value(&issue).unwrap();
+        assert_eq!(encoded["expect_commit"], json!(false));
+        let decoded: IssueWire = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, issue);
+
+        let mut not_bool = serde_json::to_value(&issue).unwrap();
+        not_bool["expect_commit"] = json!("false");
+        assert!(serde_json::from_value::<IssueWire>(not_bool).is_err());
+    }
+
+    #[test]
+    fn expect_commit_opt_out_is_rejected_off_phases() {
+        let mut plan = phase(None);
+        plan.issue_type = IssueTypeWire::Plan;
+        plan.expect_commit = false;
+        let mut task = phase(None);
+        task.issue_type = IssueTypeWire::Task;
+        task.size = Some(PhaseSizeWire::Small);
+        task.task_type = Some("bug".to_string());
+        task.expect_commit = false;
+        for issue in [plan, task] {
+            assert_eq!(
+                issue.validate().unwrap_err().message,
+                "Only phase issues can opt out of the commit expectation"
+            );
+        }
     }
 
     #[test]

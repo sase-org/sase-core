@@ -495,6 +495,7 @@ mod tests {
             size: Some("small".to_string()),
             model: None,
             title: Some("T".to_string()),
+            expect_commit: true,
             phases: Vec::new(),
             patch: None,
             bug_id: None,
