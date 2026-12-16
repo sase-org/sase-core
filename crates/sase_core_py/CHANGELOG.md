@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.8](https://github.com/sase-org/sase-core/compare/v0.46.7...v0.46.8) - 2026-12-16
+
+### Added
+
+- *(agent-scan)* add host completion verdict API
+- *(bead)* expose active_blocker_ids through PyO3
+- *(beads)* enforce return contract on status updates and evidence kinds
+- *(beads)* add bead return record and close.require_evidence
+- *(bead)* add approved-launch journal and evaluator
+
 ## [0.46.7](https://github.com/sase-org/sase-core/compare/v0.46.6...v0.46.7) - 2026-12-16
 
 ### Added
