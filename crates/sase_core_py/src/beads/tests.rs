@@ -2660,3 +2660,74 @@ fn bead_update_binding_exposes_close_requires_return_prefix() {
         assert!(text.contains(&phase.id));
     });
 }
+
+#[test]
+fn bead_active_blocker_ids_binding_reports_open_closed_and_missing_targets() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempfile::tempdir().unwrap();
+    core_bead_init_store(temp.path(), "beads", "sase", "owner").unwrap();
+    let beads_dir = temp.path().join("beads");
+    let create = |title: &str, now: &str| {
+        core_bead_create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: title.to_string(),
+                issue_type: IssueTypeWire::Task,
+                size: Some(PhaseSizeWire::Small),
+                task_type: Some("bug".to_string()),
+                now: Some(now.to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap()
+    };
+    let open_blocker = create("Open blocker", "2026-01-01T00:00:00Z");
+    let closed_blocker = create("Closed blocker", "2026-01-01T00:00:01Z");
+    let dependent = create("Dependent", "2026-01-01T00:00:02Z");
+    let unblocked = create("Unblocked", "2026-01-01T00:00:03Z");
+    core_bead_add_dependency(&beads_dir, &dependent.id, &open_blocker.id, None)
+        .unwrap();
+    core_bead_add_dependency(
+        &beads_dir,
+        &dependent.id,
+        &closed_blocker.id,
+        None,
+    )
+    .unwrap();
+
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        assert!(module.getattr("bead_active_blocker_ids").is_ok());
+        let path = beads_dir.to_str().unwrap();
+        py_bead_close(
+            py,
+            path,
+            vec![closed_blocker.id.clone()],
+            None,
+            None,
+            false,
+            Some("2026-01-01T00:01:00Z".to_string()),
+            None,
+            Some("owner".to_string()),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let blocked =
+            py_bead_active_blocker_ids(py, path, &dependent.id).unwrap();
+        assert_eq!(blocked, vec![open_blocker.id.clone()]);
+
+        let suffix = dependent.id.rsplit_once('-').unwrap().1.to_string();
+        let via_shorthand =
+            py_bead_active_blocker_ids(py, path, &suffix).unwrap();
+        assert_eq!(via_shorthand, vec![open_blocker.id.clone()]);
+
+        let clear =
+            py_bead_active_blocker_ids(py, path, &unblocked.id).unwrap();
+        assert!(clear.is_empty());
+    });
+}

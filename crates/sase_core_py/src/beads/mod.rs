@@ -577,6 +577,20 @@ fn py_bead_blocked<'py>(
 }
 
 #[pyfunction]
+#[pyo3(name = "bead_active_blocker_ids")]
+fn py_bead_active_blocker_ids(
+    py: Python<'_>,
+    beads_dir: &str,
+    issue_id: &str,
+) -> PyResult<Vec<String>> {
+    let beads_dir = PathBuf::from(beads_dir);
+    py.allow_threads(|| {
+        sase_core::bead::active_blocker_ids_for_store(&beads_dir, issue_id)
+    })
+    .map_err(bead_error_to_pyerr)
+}
+
+#[pyfunction]
 #[pyo3(name = "bead_stats")]
 fn py_bead_stats<'py>(py: Python<'py>, beads_dir: &str) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
@@ -1818,6 +1832,7 @@ pub(crate) fn register_beads(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_bead_search, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_ready, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_blocked, m)?)?;
+    m.add_function(wrap_pyfunction!(py_bead_active_blocker_ids, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_stats, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_doctor, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_doctor_report, m)?)?;

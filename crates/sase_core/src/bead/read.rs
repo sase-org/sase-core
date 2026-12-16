@@ -293,6 +293,20 @@ pub fn active_blocker_ids(issues: &[IssueWire], issue_id: &str) -> Vec<String> {
         .collect()
 }
 
+/// Active blocker IDs for one bead, read from the project's store.
+///
+/// Missing dependency targets count as satisfied, matching
+/// [`has_active_blocker`]. Shorthand IDs resolve the same way other
+/// point-read bindings do.
+pub fn active_blocker_ids_for_store(
+    beads_dir: &Path,
+    issue_id: &str,
+) -> Result<Vec<String>, BeadError> {
+    let issues = read_store_issues(beads_dir)?;
+    let issue_id = resolve_issue_id_in_issues(&issues, issue_id)?;
+    Ok(active_blocker_ids(&issues, &issue_id))
+}
+
 pub fn list_issues(
     beads_dir: &Path,
     statuses: Option<&[String]>,
@@ -1738,16 +1752,21 @@ mod tests {
         );
     }
 
-    #[test]
-    fn claimed_dependency_is_an_active_blocker() {
-        let blocker = phase("blocker", StatusWire::Claimed);
-        let mut dependent = phase("dependent", StatusWire::Open);
-        dependent.dependencies.push(DependencyWire {
-            issue_id: dependent.id.clone(),
-            depends_on_id: blocker.id.clone(),
+    fn with_dependency(mut issue: IssueWire, depends_on_id: &str) -> IssueWire {
+        issue.dependencies.push(DependencyWire {
+            issue_id: issue.id.clone(),
+            depends_on_id: depends_on_id.to_string(),
             created_at: String::new(),
             created_by: String::new(),
         });
+        issue
+    }
+
+    #[test]
+    fn claimed_dependency_is_an_active_blocker() {
+        let blocker = phase("blocker", StatusWire::Claimed);
+        let dependent =
+            with_dependency(phase("dependent", StatusWire::Open), "blocker");
 
         let blocked =
             blocked_issues_in_issues(vec![blocker, dependent]).unwrap();
@@ -1758,6 +1777,46 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["dependent"]
         );
+    }
+
+    #[test]
+    fn active_blocker_ids_include_every_live_status_and_skip_satisfied_targets()
+    {
+        let open = task("open", StatusWire::Open);
+        let claimed = task("claimed", StatusWire::Claimed);
+        let ready = task("ready", StatusWire::Ready);
+        let snoozed = task("snoozed", StatusWire::Snoozed);
+        let in_progress = task("in-progress", StatusWire::InProgress);
+        let closed = task("closed", StatusWire::Closed);
+        let mut dependent =
+            with_dependency(task("dependent", StatusWire::Ready), "open");
+        for target in [
+            "claimed",
+            "ready",
+            "snoozed",
+            "in-progress",
+            "closed",
+            "missing",
+        ] {
+            dependent = with_dependency(dependent, target);
+        }
+
+        let issues = vec![
+            open,
+            claimed,
+            ready,
+            snoozed,
+            in_progress,
+            closed,
+            dependent,
+        ];
+        let blockers = active_blocker_ids(&issues, "dependent");
+        assert_eq!(
+            blockers,
+            vec!["open", "claimed", "ready", "snoozed", "in-progress",]
+        );
+        assert!(active_blocker_ids(&issues, "open").is_empty());
+        assert!(active_blocker_ids(&issues, "unknown").is_empty());
     }
 
     #[test]

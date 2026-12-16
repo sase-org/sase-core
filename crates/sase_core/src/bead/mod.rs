@@ -117,9 +117,10 @@ pub use mutation::{
     BeadUpdateFieldsWire, CLOSED_BEAD_LAUNCH_NOTE_PREFIX,
 };
 pub use read::{
-    blocked_issues, closed_ids, doctor, doctor_report,
-    doctor_report_with_contexts, doctor_with_contexts, doctor_with_plan_roots,
-    get_epic_children, list_issue_page, list_issues, read_event_store_issues,
+    active_blocker_ids, active_blocker_ids_for_store, blocked_issues,
+    closed_ids, doctor, doctor_report, doctor_report_with_contexts,
+    doctor_with_contexts, doctor_with_plan_roots, get_epic_children,
+    list_issue_page, list_issues, read_event_store_issues,
     read_legacy_jsonl_issues, read_store_issues, ready_issues,
     reference_diagnostics, resolve_issue_id, resolve_issue_id_in_issues,
     resolve_issue_ids, show_issue, show_issue_detail,
