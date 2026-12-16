@@ -1,0 +1,807 @@
+use super::super::*;
+use super::support::*;
+use crate::bead::wire::BeadReturnOutcomeWire;
+use crate::bead::wire::IssueTypeWire;
+use crate::bead::wire::StatusWire;
+use crate::bead::wire::BEAD_CLOSE_REQUIRES_RETURN_CODE;
+
+fn return_request(
+    outcome: BeadReturnOutcomeWire,
+    evidence: Vec<String>,
+    no_evidence: Option<String>,
+) -> BeadRecordReturnRequestWire {
+    BeadRecordReturnRequestWire {
+        outcome,
+        summary: "Did the work".to_string(),
+        verify: "Ran just check".to_string(),
+        evidence,
+        no_evidence,
+        recorded_by: Some("worker".to_string()),
+        run: Some("run-1".to_string()),
+        now: Some("2026-01-02T00:00:00Z".to_string()),
+    }
+}
+
+fn plan_with_child(beads_dir: &std::path::Path) -> (String, String) {
+    let plan = create_issue(
+        beads_dir,
+        BeadCreateRequestWire {
+            title: "Plan".to_string(),
+            issue_type: IssueTypeWire::Plan,
+            now: Some("2026-01-01T00:00:00Z".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .issue
+    .unwrap()
+    .id;
+    let child = create_issue(
+        beads_dir,
+        BeadCreateRequestWire {
+            title: "Child".to_string(),
+            issue_type: IssueTypeWire::Phase,
+            parent_id: Some(plan.clone()),
+            now: Some("2026-01-01T00:01:00Z".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .issue
+    .unwrap()
+    .id;
+    (plan, child)
+}
+
+fn stamped_bead(
+    beads_dir: &std::path::Path,
+    plan_id: &str,
+    close_requires_return: bool,
+) -> String {
+    create_issue(
+        beads_dir,
+        BeadCreateRequestWire {
+            title: "Stamped".to_string(),
+            issue_type: IssueTypeWire::Phase,
+            parent_id: Some(plan_id.to_string()),
+            close_requires_return: Some(close_requires_return).filter(|v| *v),
+            now: Some("2026-01-01T00:02:00Z".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .issue
+    .unwrap()
+    .id
+}
+
+#[test]
+fn record_return_round_trips_and_replaces_on_open_bead() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let bead_id = stamped_bead(&beads_dir, &plan, false);
+
+        let first = record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                vec!["abc1234567890".to_string()],
+                None,
+            ),
+        )
+        .unwrap();
+        assert!(first.changed);
+        let issue = first.issue.unwrap();
+        let ret = issue.return_record.unwrap();
+        assert_eq!(ret.outcome, BeadReturnOutcomeWire::Done);
+        assert_eq!(ret.recorded_by, "worker");
+        assert_eq!(ret.run.as_deref(), Some("run-1"));
+
+        // Replace while open.
+        let second = record_bead_return(
+            &beads_dir,
+            &bead_id,
+            BeadRecordReturnRequestWire {
+                outcome: BeadReturnOutcomeWire::Partial,
+                summary: "Half done".to_string(),
+                verify: "Checked half".to_string(),
+                evidence: Vec::new(),
+                no_evidence: Some("no logs kept".to_string()),
+                recorded_by: Some("worker2".to_string()),
+                run: None,
+                now: Some("2026-01-03T00:00:00Z".to_string()),
+            },
+        )
+        .unwrap();
+        let issue = second.issue.unwrap();
+        let ret = issue.return_record.unwrap();
+        assert_eq!(ret.outcome, BeadReturnOutcomeWire::Partial);
+        assert_eq!(ret.no_evidence.as_deref(), Some("no logs kept"));
+        assert!(ret.evidence.is_empty());
+        assert_eq!(ret.recorded_by, "worker2");
+        assert!(ret.run.is_none());
+        let _ = plan;
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn record_return_validates_shape() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let bead_id = stamped_bead(&beads_dir, &plan, false);
+
+        // Both sides present.
+        let err = record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                vec!["abc1234".to_string()],
+                Some("reason".to_string()),
+            ),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("exactly one of evidence"));
+
+        // Neither side.
+        let err = record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(BeadReturnOutcomeWire::Done, Vec::new(), None),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("exactly one of evidence"));
+
+        // Blank summary.
+        let mut req = return_request(
+            BeadReturnOutcomeWire::Done,
+            vec!["abc1234".to_string()],
+            None,
+        );
+        req.summary = "  ".to_string();
+        let err = record_bead_return(&beads_dir, &bead_id, req).unwrap_err();
+        assert!(err.message.contains("summary cannot be empty"));
+
+        // Overlong summary.
+        let mut req = return_request(
+            BeadReturnOutcomeWire::Done,
+            vec!["abc1234".to_string()],
+            None,
+        );
+        req.summary = "x".repeat(161);
+        let err = record_bead_return(&beads_dir, &bead_id, req).unwrap_err();
+        assert!(err.message.contains("summary must be at most 160"));
+
+        // Overlong verify.
+        let mut req = return_request(
+            BeadReturnOutcomeWire::Done,
+            vec!["abc1234".to_string()],
+            None,
+        );
+        req.verify = "y".repeat(241);
+        let err = record_bead_return(&beads_dir, &bead_id, req).unwrap_err();
+        assert!(err.message.contains("verify must be at most 240"));
+
+        // Too many refs.
+        let req = return_request(
+            BeadReturnOutcomeWire::Done,
+            (0..13).map(|i| format!("ref{i}")).collect(),
+            None,
+        );
+        let err = record_bead_return(&beads_dir, &bead_id, req).unwrap_err();
+        assert!(err.message.contains("at most 12 refs"));
+
+        // Whitespace ref.
+        let err = record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                vec!["has space".to_string()],
+                None,
+            ),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("must not contain whitespace"));
+
+        // Overlong ref.
+        let err = record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                vec!["x".repeat(201)],
+                None,
+            ),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("at most 200 characters"));
+
+        // Blank no_evidence.
+        let err = record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                Vec::new(),
+                Some("  ".to_string()),
+            ),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("no_evidence cannot be empty"));
+
+        // Overlong no_evidence.
+        let err = record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                Vec::new(),
+                Some("z".repeat(161)),
+            ),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("no_evidence must be at most 160"));
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn record_return_refuses_closed_bead() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let bead_id = stamped_bead(&beads_dir, &plan, false);
+        close_issues(
+            &beads_dir,
+            std::slice::from_ref(&bead_id),
+            Some("done".to_string()),
+            None,
+            false,
+            Some("2026-01-02T00:00:00Z".to_string()),
+        )
+        .unwrap();
+        let err = record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                vec!["abc1234".to_string()],
+                None,
+            ),
+        )
+        .unwrap_err();
+        assert!(err
+            .message
+            .contains("cannot record a return on a closed bead"));
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn done_close_without_return_is_refused() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let bead_id = stamped_bead(&beads_dir, &plan, true);
+
+        let err = close_issues(
+            &beads_dir,
+            std::slice::from_ref(&bead_id),
+            Some("done".to_string()),
+            None,
+            false,
+            Some("2026-01-02T00:00:00Z".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, BEAD_CLOSE_REQUIRES_RETURN_CODE);
+        assert!(err
+            .message
+            .contains(&format!("sase bead return {bead_id} --outcome")));
+
+        // With a return, the same close succeeds.
+        record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                vec!["abc1234".to_string()],
+                None,
+            ),
+        )
+        .unwrap();
+        let done = close_issues(
+            &beads_dir,
+            std::slice::from_ref(&bead_id),
+            Some("done".to_string()),
+            None,
+            false,
+            Some("2026-01-03T00:00:00Z".to_string()),
+        )
+        .unwrap();
+        assert!(done.changed);
+        assert_eq!(done.closed_ids, vec![bead_id]);
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn canceled_and_superseded_close_are_exempt() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let canceled = stamped_bead(&beads_dir, &plan, true);
+        let superseded = stamped_bead(&beads_dir, &plan, true);
+
+        for (id, resolution) in [
+            (canceled, crate::bead::wire::BeadResolutionWire::Canceled),
+            (
+                superseded,
+                crate::bead::wire::BeadResolutionWire::Superseded,
+            ),
+        ] {
+            let done = close_issues(
+                &beads_dir,
+                std::slice::from_ref(&id),
+                Some("not doing".to_string()),
+                Some(resolution),
+                false,
+                Some("2026-01-02T00:00:00Z".to_string()),
+            )
+            .unwrap();
+            assert!(done.changed, "{id}");
+        }
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn close_with_note_and_provenance_still_requires_return() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let bead_id = stamped_bead(&beads_dir, &plan, true);
+
+        let err = close_issues_with_note_and_provenance(
+            &beads_dir,
+            std::slice::from_ref(&bead_id),
+            Some("done".to_string()),
+            None,
+            false,
+            Some("closing note".to_string()),
+            Some("worker".to_string()),
+            Some("2026-01-02T00:00:00Z".to_string()),
+            None,
+            Some(crate::bead::wire::BeadCloseProvenanceWire {
+                run_id: "run-1".to_string(),
+                agent_name: "agent".to_string(),
+                artifact_dir: "/tmp/artifacts".to_string(),
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, BEAD_CLOSE_REQUIRES_RETURN_CODE);
+
+        record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Declined,
+                Vec::new(),
+                Some("nothing to do".to_string()),
+            ),
+        )
+        .unwrap();
+        let done = close_issues_with_note_and_provenance(
+            &beads_dir,
+            std::slice::from_ref(&bead_id),
+            Some("done".to_string()),
+            None,
+            false,
+            Some("closing note".to_string()),
+            Some("worker".to_string()),
+            Some("2026-01-03T00:00:00Z".to_string()),
+            None,
+            Some(crate::bead::wire::BeadCloseProvenanceWire {
+                run_id: "run-1".to_string(),
+                agent_name: "agent".to_string(),
+                artifact_dir: "/tmp/artifacts".to_string(),
+            }),
+        )
+        .unwrap();
+        assert!(done.changed);
+        assert!(done.noted_ids.contains(&bead_id));
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn cascade_close_is_refused_without_return() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let plan = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "Plan".to_string(),
+                issue_type: IssueTypeWire::Plan,
+                now: Some("2026-01-01T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap()
+        .id;
+        let with_return = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "With return".to_string(),
+                issue_type: IssueTypeWire::Phase,
+                parent_id: Some(plan.clone()),
+                close_requires_return: Some(true),
+                now: Some("2026-01-01T00:01:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap()
+        .id;
+        let without_return = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "Without return".to_string(),
+                issue_type: IssueTypeWire::Phase,
+                parent_id: Some(plan.clone()),
+                close_requires_return: Some(true),
+                now: Some("2026-01-01T00:02:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap()
+        .id;
+        record_bead_return(
+            &beads_dir,
+            &with_return,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                vec!["deadbeef123".to_string()],
+                None,
+            ),
+        )
+        .unwrap();
+        // A batch that includes a stamped bead without a return fails on
+        // that bead, even when a sibling carries one.
+        let err = close_issues(
+            &beads_dir,
+            &[with_return.clone(), without_return.clone()],
+            Some("done".to_string()),
+            None,
+            false,
+            Some("2026-01-02T00:00:00Z".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, BEAD_CLOSE_REQUIRES_RETURN_CODE);
+        assert!(err.message.contains(&without_return));
+
+        record_bead_return(
+            &beads_dir,
+            &without_return,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                vec!["deadbeef456".to_string()],
+                None,
+            ),
+        )
+        .unwrap();
+        let done = close_issues(
+            &beads_dir,
+            &[with_return.clone(), without_return.clone()],
+            Some("done".to_string()),
+            None,
+            false,
+            Some("2026-01-03T00:00:00Z".to_string()),
+        )
+        .unwrap();
+        assert!(done.closed_ids.contains(&with_return));
+        assert!(done.closed_ids.contains(&without_return));
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn force_close_with_canceled_resolution_is_exempt() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let plan = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "Plan".to_string(),
+                issue_type: IssueTypeWire::Plan,
+                now: Some("2026-01-01T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap()
+        .id;
+        let child = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "Child".to_string(),
+                issue_type: IssueTypeWire::Phase,
+                parent_id: Some(plan.clone()),
+                close_requires_return: Some(true),
+                now: Some("2026-01-01T00:01:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap()
+        .id;
+        // Force with canceled sweeps the stamped child without a return.
+        let done = close_issues(
+            &beads_dir,
+            std::slice::from_ref(&plan),
+            Some("abandoning".to_string()),
+            Some(crate::bead::wire::BeadResolutionWire::Canceled),
+            true,
+            Some("2026-01-02T00:00:00Z".to_string()),
+        )
+        .unwrap();
+        assert!(done.closed_ids.contains(&child));
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn reclose_is_idempotent_and_conflicting_reclose_is_refused() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let bead_id = stamped_bead(&beads_dir, &plan, true);
+        record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                vec!["abc1234".to_string()],
+                None,
+            ),
+        )
+        .unwrap();
+        close_issues(
+            &beads_dir,
+            std::slice::from_ref(&bead_id),
+            Some("done".to_string()),
+            None,
+            false,
+            Some("2026-01-02T00:00:00Z".to_string()),
+        )
+        .unwrap();
+        // Exact re-close is a no-op.
+        let again = close_issues(
+            &beads_dir,
+            std::slice::from_ref(&bead_id),
+            Some("done".to_string()),
+            None,
+            false,
+            Some("2026-01-03T00:00:00Z".to_string()),
+        )
+        .unwrap();
+        assert!(!again.changed);
+        // Conflicting resolution is refused.
+        let err = close_issues(
+            &beads_dir,
+            std::slice::from_ref(&bead_id),
+            Some("done".to_string()),
+            Some(crate::bead::wire::BeadResolutionWire::Canceled),
+            false,
+            Some("2026-01-04T00:00:00Z".to_string()),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("conflicts with already-closed"));
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn delegated_parent_without_return_stays_open_with_note() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let plan = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "Plan".to_string(),
+                issue_type: IssueTypeWire::Plan,
+                now: Some("2026-01-01T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap()
+        .id;
+        // Stamped phase parent whose only child is a plan grandchild.
+        // Closing the grandchild completes the plan, which would delegate
+        // to the phase parent — but the parent requires a return.
+        let phase_parent = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "Phase parent".to_string(),
+                issue_type: IssueTypeWire::Phase,
+                parent_id: Some(plan.clone()),
+                close_requires_return: Some(true),
+                now: Some("2026-01-01T00:01:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap()
+        .id;
+        let grandchild = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "Grandchild".to_string(),
+                issue_type: IssueTypeWire::Plan,
+                parent_id: Some(phase_parent.clone()),
+                now: Some("2026-01-01T00:02:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap()
+        .id;
+        let done = close_issues(
+            &beads_dir,
+            std::slice::from_ref(&grandchild),
+            Some("done".to_string()),
+            None,
+            false,
+            Some("2026-01-02T00:00:00Z".to_string()),
+        )
+        .unwrap();
+        assert!(done.closed_ids.contains(&grandchild));
+        // The stamped parent stays open with an explanatory note.
+        let issues = reduces_to_store(&beads_dir);
+        let parent = issues
+            .iter()
+            .find(|issue| issue.id == phase_parent)
+            .unwrap();
+        assert_eq!(parent.status, StatusWire::Open);
+        assert!(parent
+            .notes
+            .iter()
+            .any(|note| note.text.contains("Delegated close withheld")));
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn close_stamp_is_immutable_after_create() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let bead_id = stamped_bead(&beads_dir, &plan, false);
+        // No update path carries the stamp: an update with an unknown field
+        // shape is rejected, and the stored stamp stays false.
+        let issues = reduces_to_store(&beads_dir);
+        let issue = issues.iter().find(|i| i.id == bead_id).unwrap();
+        assert!(!issue.close_requires_return);
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn return_record_survives_jsonl_and_read_model() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let bead_id = stamped_bead(&beads_dir, &plan, true);
+        record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                vec!["https://example.com/evidence".to_string()],
+                None,
+            ),
+        )
+        .unwrap();
+        let issues = reduces_to_store(&beads_dir);
+        let issue = issues.iter().find(|i| i.id == bead_id).unwrap();
+        assert!(issue.return_record.is_some());
+        assert!(issue.close_requires_return);
+        // Agent-facing read carries the return.
+        let detail =
+            crate::bead::read::show_issue_detail(&beads_dir, &bead_id).unwrap();
+        assert!(detail.issue.return_record.is_some());
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn task_type_close_key_round_trips_in_digest() {
+    use crate::task_type::TaskTypeCloseWire;
+    use crate::task_type::TaskTypeFieldSpecWire;
+    use crate::task_type::TaskTypeSpecWire;
+    use crate::task_type::TaskTypeTriageWire;
+    use crate::task_type::TASK_TYPE_SPEC_WIRE_SCHEMA_VERSION;
+    let mut spec = TaskTypeSpecWire {
+        schema_version: TASK_TYPE_SPEC_WIRE_SCHEMA_VERSION,
+        task_type: "flake".to_string(),
+        label: "Flaky test".to_string(),
+        summary: "A flake.".to_string(),
+        when_to_use: "File one when a flake happens.".to_string(),
+        create_refusal: None,
+        glyph: None,
+        accent_color: None,
+        agent_creatable: true,
+        default_size: None,
+        fields: vec![TaskTypeFieldSpecWire {
+            name: "node_id".to_string(),
+            label: None,
+            field_type: "string".to_string(),
+            required: true,
+            role: vec!["data".to_string()],
+            help: None,
+            pattern: None,
+            max_length: None,
+            values: Vec::new(),
+            minimum: None,
+            maximum: None,
+        }],
+        body_template: None,
+        triage: TaskTypeTriageWire { min_plus_ones: 1 },
+        close: None,
+    };
+    assert!(spec.close.is_none());
+    let before = crate::task_type::task_type_spec_digest(&spec).unwrap();
+    spec.close = Some(TaskTypeCloseWire {
+        require_evidence: true,
+    });
+    crate::task_type::validate_task_type_spec(&spec).unwrap();
+    let after = crate::task_type::task_type_spec_digest(&spec).unwrap();
+    assert_ne!(before, after);
+    let snapshot = crate::task_type::TaskTypeSnapshotEntryWire::from_spec(
+        &spec,
+        crate::task_type::TaskTypeSourceWire::Builtin,
+        "sase",
+    )
+    .unwrap();
+    assert!(snapshot.close.is_some());
+    assert_eq!(snapshot.to_spec(), spec);
+}

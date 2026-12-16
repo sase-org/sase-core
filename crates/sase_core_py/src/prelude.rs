@@ -515,6 +515,7 @@ pub(crate) use sase_core::bead::{
     read_legacy_jsonl_issues as core_bead_read_legacy_jsonl_issues,
     read_store_issues as core_bead_read_store_issues,
     ready_issues as core_bead_ready_issues,
+    record_bead_return as core_bead_record_return,
     recover_failed_closes as core_bead_recover_failed_closes,
     reduce_event_streams as core_reduce_event_streams,
     refresh_bead_touch_index as core_refresh_bead_touch_index,
@@ -545,8 +546,9 @@ pub(crate) use sase_core::bead::{
     BeadCreateRequestWire, BeadError, BeadEventStoreManifestWire,
     BeadEventStreamWire, BeadFailedCloseRecoveryRequestWire,
     BeadLinkProjectionRequestWire, BeadPreclaimAssignmentWire,
-    BeadResolutionWire, BeadTargetRoutingRequestWire, BeadUpdateFieldsWire,
-    IssueWire, BEAD_TARGET_ROUTING_WIRE_SCHEMA_VERSION,
+    BeadRecordReturnRequestWire, BeadResolutionWire,
+    BeadTargetRoutingRequestWire, BeadUpdateFieldsWire, IssueWire,
+    BEAD_TARGET_ROUTING_WIRE_SCHEMA_VERSION,
     BEAD_TOUCH_INDEX_WIRE_SCHEMA_VERSION,
 };
 pub(crate) use sase_core::bead_action::{

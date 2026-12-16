@@ -26,6 +26,8 @@ pub const BEAD_ACTION_CODE_INELIGIBLE_STATUS: &str = "close_ineligible_status";
 pub const BEAD_ACTION_CODE_ASSIGNMENT_MISMATCH: &str = "assignment_mismatch";
 pub const BEAD_ACTION_CODE_UNSUPPORTED_SCHEMA: &str =
     "unsupported_bead_action_schema";
+pub const BEAD_ACTION_CODE_CLOSE_REQUIRES_RETURN: &str =
+    "close_requires_return";
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[error("{code}: {message}")]
@@ -121,6 +123,14 @@ pub struct BeadActionRequestWire {
     pub bead_status: Option<BeadActionStatusFactWire>,
     #[serde(default)]
     pub legacy_do_not_close_bead: bool,
+    /// Whether the assigned bead requires a return before a `done` close.
+    /// Absent on every context written before the return contract.
+    #[serde(default)]
+    pub return_required: bool,
+    /// Whether a return is present on the assigned bead. Only meaningful
+    /// when `return_required` holds; absent means no return.
+    #[serde(default)]
+    pub return_present: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +160,14 @@ pub struct FinalizerBeadDecisionWire {
     pub repository_scope: Option<BeadRepositoryScopeWire>,
     #[serde(default)]
     pub legacy_do_not_close_bead: bool,
+    /// Whether the assigned bead requires a return before a `done` close.
+    /// Absent on every decision written before the return contract.
+    #[serde(default)]
+    pub return_required: bool,
+    /// Whether a return is present on the assigned bead. Only meaningful
+    /// when `return_required` holds; absent means no return.
+    #[serde(default)]
+    pub return_present: bool,
 }
 
 fn legacy_error() -> BeadActionError {

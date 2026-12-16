@@ -91,6 +91,218 @@ impl PhaseSizeWire {
     }
 }
 
+/// Schema version for [`BeadReturnWire`].
+pub const BEAD_RETURN_WIRE_SCHEMA_VERSION: u64 = 1;
+
+/// Bounds for the bead return record, in Unicode scalar values (`char`s).
+pub const BEAD_RETURN_SUMMARY_MAX_CHARS: usize = 160;
+pub const BEAD_RETURN_VERIFY_MAX_CHARS: usize = 240;
+pub const BEAD_RETURN_EVIDENCE_MAX_REFS: usize = 12;
+pub const BEAD_RETURN_EVIDENCE_REF_MAX_CHARS: usize = 200;
+pub const BEAD_RETURN_NO_EVIDENCE_MAX_CHARS: usize = 160;
+
+/// Error code for a `done` close refused for a missing return.
+pub const BEAD_CLOSE_REQUIRES_RETURN_CODE: &str = "close_requires_return";
+
+fn default_bead_return_schema_version() -> u64 {
+    BEAD_RETURN_WIRE_SCHEMA_VERSION
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeadReturnOutcomeWire {
+    #[default]
+    Done,
+    Partial,
+    Declined,
+}
+
+impl BeadReturnOutcomeWire {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Partial => "partial",
+            Self::Declined => "declined",
+        }
+    }
+
+    pub fn from_name(value: &str) -> Option<Self> {
+        match value {
+            "done" => Some(Self::Done),
+            "partial" => Some(Self::Partial),
+            "declined" => Some(Self::Declined),
+            _ => None,
+        }
+    }
+}
+
+/// The bead return record: what the worker did, how to verify it, and
+/// where the evidence lives (or why there is none).
+///
+/// Stored on the bead as `return` (`return_record` in Rust, since `return`
+/// is a keyword). It can be replaced while the bead is open and is
+/// immutable once the bead closes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeadReturnWire {
+    #[serde(default = "default_bead_return_schema_version")]
+    pub schema_version: u64,
+    pub outcome: BeadReturnOutcomeWire,
+    pub summary: String,
+    pub verify: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_evidence: Option<String>,
+    #[serde(
+        default = "empty_string",
+        deserialize_with = "deserialize_string_default_empty"
+    )]
+    pub recorded_by: String,
+    #[serde(
+        default = "empty_string",
+        deserialize_with = "deserialize_string_default_empty"
+    )]
+    pub recorded_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+impl BeadReturnWire {
+    pub fn validate(&self) -> Result<(), BeadError> {
+        if self.schema_version != BEAD_RETURN_WIRE_SCHEMA_VERSION {
+            return Err(BeadError::validation(format!(
+                "unsupported bead return schema_version {}; expected {}",
+                self.schema_version, BEAD_RETURN_WIRE_SCHEMA_VERSION
+            )));
+        }
+        let summary = self.summary.trim();
+        if summary.is_empty() {
+            return Err(BeadError::validation(
+                "bead return summary cannot be empty or blank",
+            ));
+        }
+        if summary.chars().count() > BEAD_RETURN_SUMMARY_MAX_CHARS {
+            return Err(BeadError::validation(format!(
+                "bead return summary must be at most {} characters: got {}",
+                BEAD_RETURN_SUMMARY_MAX_CHARS,
+                summary.chars().count()
+            )));
+        }
+        let verify = self.verify.trim();
+        if verify.is_empty() {
+            return Err(BeadError::validation(
+                "bead return verify cannot be empty or blank",
+            ));
+        }
+        if verify.chars().count() > BEAD_RETURN_VERIFY_MAX_CHARS {
+            return Err(BeadError::validation(format!(
+                "bead return verify must be at most {} characters: got {}",
+                BEAD_RETURN_VERIFY_MAX_CHARS,
+                verify.chars().count()
+            )));
+        }
+        if self
+            .no_evidence
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            return Err(BeadError::validation(
+                "bead return no_evidence cannot be empty or blank",
+            ));
+        }
+        let has_evidence = !self.evidence.is_empty();
+        let has_no_evidence = self.no_evidence.is_some();
+        if has_evidence == has_no_evidence {
+            return Err(BeadError::validation(
+                "bead return needs exactly one of evidence (1-12 refs) or no_evidence (a reason)",
+            ));
+        }
+        if has_evidence {
+            if self.evidence.len() > BEAD_RETURN_EVIDENCE_MAX_REFS {
+                return Err(BeadError::validation(format!(
+                    "bead return evidence must hold at most {} refs: got {}",
+                    BEAD_RETURN_EVIDENCE_MAX_REFS,
+                    self.evidence.len()
+                )));
+            }
+            for reference in &self.evidence {
+                validate_bead_return_ref(reference)?;
+            }
+        }
+        if let Some(reason) = &self.no_evidence {
+            let reason = reason.trim();
+            if reason.chars().count() > BEAD_RETURN_NO_EVIDENCE_MAX_CHARS {
+                return Err(BeadError::validation(format!(
+                    "bead return no_evidence must be at most {} characters: got {}",
+                    BEAD_RETURN_NO_EVIDENCE_MAX_CHARS,
+                    reason.chars().count()
+                )));
+            }
+        }
+        if self.recorded_by.trim().is_empty() {
+            return Err(BeadError::validation(
+                "bead return recorded_by cannot be empty or blank",
+            ));
+        }
+        if self.recorded_at.trim().is_empty() {
+            return Err(BeadError::validation(
+                "bead return recorded_at cannot be empty or blank",
+            ));
+        }
+        DateTime::parse_from_rfc3339(self.recorded_at.trim()).map_err(
+            |error| {
+                BeadError::validation(format!(
+                    "bead return recorded_at must be an RFC-3339 timestamp: {:?} ({error})",
+                    self.recorded_at
+                ))
+            },
+        )?;
+        if let Some(run) = &self.run {
+            if run.trim().is_empty() {
+                return Err(BeadError::validation(
+                    "bead return run cannot be empty or blank",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Validate one bead return evidence ref.
+///
+/// Evidence refs are commit SHAs, SASE refs, or `https://` URLs: no
+/// whitespace, each at most 200 characters. The shape check stays
+/// deliberately permissive so future ref kinds keep loading.
+pub fn validate_bead_return_ref(value: &str) -> Result<(), BeadError> {
+    if value.is_empty() || value.trim() != value {
+        return Err(BeadError::validation(format!(
+            "bead return evidence ref must not be empty or padded with whitespace: {value:?}"
+        )));
+    }
+    if value.chars().any(char::is_whitespace) {
+        return Err(BeadError::validation(format!(
+            "bead return evidence ref must not contain whitespace: {value:?}"
+        )));
+    }
+    let len = value.chars().count();
+    if len > BEAD_RETURN_EVIDENCE_REF_MAX_CHARS {
+        return Err(BeadError::validation(format!(
+            "bead return evidence ref must be at most {BEAD_RETURN_EVIDENCE_REF_MAX_CHARS} characters: got {len}"
+        )));
+    }
+    Ok(())
+}
+
+/// Teaching error for a `done` close refused for a missing return.
+pub fn close_requires_return_error(bead_id: &str) -> BeadError {
+    BeadError {
+        kind: BEAD_CLOSE_REQUIRES_RETURN_CODE.to_string(),
+        message: format!(
+            "cannot done-close {bead_id} without a return: record one with `sase bead return {bead_id} --outcome done|partial|declined --summary <text> --verify <text> [--evidence <ref> ... | --no-evidence <reason>]`"
+        ),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{kind}: {message}")]
 pub struct BeadError {
@@ -166,6 +378,11 @@ fn true_value() -> bool {
 /// Serde skip predicate for fields whose absent wire form means `true`.
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+/// Serde skip predicate for fields whose absent wire form means `false`.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Read an optional boolean whose absent or `null` form means `true`.
@@ -1059,6 +1276,18 @@ pub struct IssueWire {
         deserialize_with = "deserialize_string_default_empty"
     )]
     pub creation_reason: String,
+    /// The bead return record, serialized as `return`. Absent until a worker
+    /// records one; replaceable while open, immutable once closed.
+    #[serde(
+        rename = "return",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub return_record: Option<BeadReturnWire>,
+    /// Close-policy stamp: true when the bead's task type required evidence
+    /// at create. Immutable after create; every close path enforces it.
+    #[serde(default = "false_value", skip_serializing_if = "is_false")]
+    pub close_requires_return: bool,
     #[serde(default)]
     pub dependencies: Vec<DependencyWire>,
 }
@@ -1179,6 +1408,10 @@ struct IssueWireRaw {
         deserialize_with = "deserialize_string_default_empty"
     )]
     pub creation_reason: String,
+    #[serde(rename = "return", default)]
+    pub return_record: Option<BeadReturnWire>,
+    #[serde(default = "false_value")]
+    pub close_requires_return: bool,
     #[serde(default)]
     pub dependencies: Vec<DependencyWire>,
 }
@@ -1235,6 +1468,8 @@ impl<'de> Deserialize<'de> for IssueWire {
             changespec_bug_id: raw.changespec_bug_id,
             external_ref: raw.external_ref,
             creation_reason: raw.creation_reason,
+            return_record: raw.return_record,
+            close_requires_return: raw.close_requires_return,
             dependencies: raw.dependencies,
         })
     }
@@ -1400,6 +1635,9 @@ impl IssueWire {
         for note in &self.notes {
             note.validate()?;
         }
+        if let Some(return_record) = &self.return_record {
+            return_record.validate()?;
+        }
         validate_model_value(&self.model)?;
         Ok(())
     }
@@ -1487,6 +1725,8 @@ mod tests {
             changespec_bug_id: String::new(),
             external_ref: String::new(),
             creation_reason: String::new(),
+            return_record: None,
+            close_requires_return: false,
             dependencies: vec![],
         }
     }

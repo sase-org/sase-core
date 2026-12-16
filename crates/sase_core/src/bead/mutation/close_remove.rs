@@ -10,6 +10,7 @@ use crate::bead::events::archive_close_metadata;
 use crate::bead::events::clear_snooze_record;
 use crate::bead::events::BeadEventOperationWire;
 use crate::bead::events::BeadEventPayloadWire;
+use crate::bead::wire::close_requires_return_error;
 use crate::bead::wire::BeadCloseProvenanceWire;
 use crate::bead::wire::BeadError;
 use crate::bead::wire::BeadNoteWire;
@@ -433,6 +434,53 @@ fn run_close(
             batch.returned.push(unchanged);
         }
     }
+    // Delegated parents withheld for a missing return stay open with an
+    // explanatory note, so the saved work still lands.
+    let mut withheld_ids: Vec<String> =
+        batch.withheld_parent_ids.iter().cloned().collect();
+    withheld_ids.sort();
+    for parent_id in &withheld_ids {
+        // Already staged as withheld by another child, or closed through a
+        // different path in the same batch: only one note per parent.
+        if noted_rows.contains_key(parent_id) {
+            continue;
+        }
+        let old_parent = view.get(parent_id)?;
+        if old_parent.status == StatusWire::Closed {
+            continue;
+        }
+        let entry = withheld_parent_note(parent_id);
+        let Some(event_id) = view.stage_event(
+            parent_id,
+            BeadEventOperationWire::NoteAppended,
+            BeadEventPayloadWire::NoteAppended {
+                entry: entry.clone(),
+                attachments: Vec::new(),
+            },
+            &now,
+            &actor,
+        )?
+        else {
+            return Ok(MutationStep::NeedsReplay);
+        };
+        let mut parent = old_parent.clone();
+        if let Some(note) = BeadNoteWire::from_event(
+            &event_id,
+            &now,
+            &actor,
+            &entry,
+            Vec::new(),
+        ) {
+            parent.notes.push(note);
+        }
+        parent.updated_at = now.clone();
+        parent.validate()?;
+        view.stage_issue(parent.clone());
+        noted_rows.insert(parent.id.clone(), parent.clone());
+        noted_ids.push(parent_id.clone());
+        batch.old_issues.push(old_parent);
+        batch.returned.push(parent);
+    }
     for event in &batch.event_closed {
         let Some(event_id) = view.stage_event(
             &event.issue.id,
@@ -563,6 +611,16 @@ struct CloseBatch {
     /// Pre-mutation states parallel to [`CloseBatch::returned`], so callers
     /// can render status transitions without their own pre-read.
     old_issues: Vec<IssueWire>,
+    /// Delegated parents whose auto-close was withheld for a missing return.
+    /// They stay open with an explanatory note, staged later in `run_close`.
+    withheld_parent_ids: BTreeSet<String>,
+}
+
+/// Note appended when a delegated parent's auto-close is withheld.
+fn withheld_parent_note(parent_id: &str) -> String {
+    format!(
+        "Delegated close withheld for {parent_id}: it requires a return before it can done-close; record one with `sase bead return {parent_id} --outcome done|partial|declined --summary <text> --verify <text> [--evidence <ref> ... | --no-evidence <reason>]`"
+    )
 }
 
 struct CloseEvent {
@@ -591,6 +649,12 @@ fn close_one_and_delegated_parent(
     if issue.status == StatusWire::Closed {
         batch.old_issues.push(old_issue);
         return Ok(false);
+    }
+    if resolution == BeadResolutionWire::Done
+        && issue.close_requires_return
+        && issue.return_record.is_none()
+    {
+        return Err(close_requires_return_error(&issue.id));
     }
     issue.status = StatusWire::Closed;
     issue.closed_at = Some(closed_at.to_string());
@@ -633,6 +697,13 @@ fn close_one_and_delegated_parent(
         return Ok(true);
     }
 
+    // A delegated parent that requires a return never done-closes without
+    // one. It stays open with an explanatory note, staged later in
+    // `run_close`, so the saved work still lands.
+    if parent.close_requires_return && parent.return_record.is_none() {
+        batch.withheld_parent_ids.insert(parent.id.clone());
+        return Ok(true);
+    }
     let old_parent = view.get(parent_id)?;
     let mut parent = old_parent.clone();
     parent.status = StatusWire::Closed;

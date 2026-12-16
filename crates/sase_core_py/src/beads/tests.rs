@@ -2513,3 +2513,96 @@ fn bead_attachment_bindings_round_trip() {
         assert_eq!(references[0]["current"], json!(true));
     });
 }
+
+#[test]
+fn bead_record_return_binding_round_trips_and_validates() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempfile::tempdir().unwrap();
+    core_bead_init_store(temp.path(), "beads", "sase", "owner").unwrap();
+    let beads_dir = temp.path().join("beads");
+    let plan = core_bead_create_issue(
+        &beads_dir,
+        BeadCreateRequestWire {
+            title: "Plan".to_string(),
+            issue_type: IssueTypeWire::Plan,
+            now: Some("2026-01-01T00:00:00Z".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .issue
+    .unwrap();
+    let phase = core_bead_create_issue(
+        &beads_dir,
+        BeadCreateRequestWire {
+            title: "Phase".to_string(),
+            issue_type: IssueTypeWire::Phase,
+            parent_id: Some(plan.id.clone()),
+            close_requires_return: Some(true),
+            now: Some("2026-01-01T00:01:00Z".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .issue
+    .unwrap();
+
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        assert!(module.getattr("bead_record_return").is_ok());
+
+        let request = json_value_to_py(
+            py,
+            &json!({
+                "outcome": "done",
+                "summary": "Did the work",
+                "verify": "Ran just check",
+                "evidence": ["abc1234567890"],
+                "recorded_by": "worker",
+                "run": "run-1",
+                "now": "2026-01-01T00:02:00Z"
+            }),
+        )
+        .unwrap()
+        .into_bound(py)
+        .downcast::<PyDict>()
+        .unwrap()
+        .to_owned();
+        let recorded = py_bead_record_return(
+            py,
+            beads_dir.to_str().unwrap(),
+            &phase.id,
+            &request,
+        )
+        .unwrap();
+        let recorded = py_to_json_value(recorded.bind(py)).unwrap();
+        assert_eq!(recorded["issue"]["return"]["outcome"], json!("done"));
+
+        // Invalid shape surfaces as ValueError.
+        let bad = json_value_to_py(
+            py,
+            &json!({
+                "outcome": "done",
+                "summary": "Did the work",
+                "verify": "Ran just check",
+                "evidence": ["abc1234"],
+                "no_evidence": "reason",
+                "now": "2026-01-01T00:03:00Z"
+            }),
+        )
+        .unwrap()
+        .into_bound(py)
+        .downcast::<PyDict>()
+        .unwrap()
+        .to_owned();
+        let error = py_bead_record_return(
+            py,
+            beads_dir.to_str().unwrap(),
+            &phase.id,
+            &bad,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("exactly one of evidence"));
+    });
+}

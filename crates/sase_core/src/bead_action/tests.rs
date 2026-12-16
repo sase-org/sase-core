@@ -19,6 +19,8 @@ fn request(
         bead_action: action,
         bead_status: Some(BeadActionStatusFactWire::InProgress),
         legacy_do_not_close_bead: false,
+        return_required: false,
+        return_present: false,
     }
 }
 
@@ -73,6 +75,8 @@ fn decision(
         bead_status: Some(BeadActionStatusFactWire::InProgress),
         repository_scope: None,
         legacy_do_not_close_bead: false,
+        return_required: false,
+        return_present: false,
     }
 }
 
@@ -447,4 +451,66 @@ fn unassociated_context_allows_omitted_or_keep_and_rejects_close() {
     )
     .unwrap_err();
     assert_eq!(close.code, super::wire::BEAD_ACTION_CODE_CLOSE_WITHOUT_BEAD);
+}
+
+#[test]
+fn close_with_required_return_absent_is_refused_with_teaching_message() {
+    let mut input = request(Some("sase-zq.1"), Some(BeadActionWire::Close));
+    input.return_required = true;
+    input.return_present = false;
+    let error = decide_bead_action(&input).unwrap_err();
+    assert_eq!(
+        error.code,
+        super::wire::BEAD_ACTION_CODE_CLOSE_REQUIRES_RETURN
+    );
+    assert!(error
+        .message
+        .contains("sase bead return sase-zq.1 --outcome"));
+
+    // With a return present, the same close succeeds.
+    let mut present = request(Some("sase-zq.1"), Some(BeadActionWire::Close));
+    present.return_required = true;
+    present.return_present = true;
+    let decision = decide_bead_action(&present).unwrap();
+    assert_eq!(decision.disposition, BeadActionDispositionWire::Close);
+
+    // Without the policy, no return is needed.
+    let plain = request(Some("sase-zq.1"), Some(BeadActionWire::Close));
+    let decision = decide_bead_action(&plain).unwrap();
+    assert_eq!(decision.disposition, BeadActionDispositionWire::Close);
+}
+
+#[test]
+fn finalizer_decision_carries_return_facts() {
+    let context = context(Some(assigned()));
+    let mut missing = decision("repo:primary", Some(BeadActionWire::Close));
+    missing.return_required = true;
+    missing.return_present = false;
+    let error =
+        validate_finalizer_bead_decision(&context, &missing).unwrap_err();
+    assert_eq!(
+        error.code,
+        super::wire::BEAD_ACTION_CODE_CLOSE_REQUIRES_RETURN
+    );
+    assert!(error.message.contains("sase bead return"));
+
+    let mut present = decision("repo:primary", Some(BeadActionWire::Close));
+    present.return_required = true;
+    present.return_present = true;
+    let decision =
+        validate_finalizer_bead_decision(&context, &present).unwrap();
+    assert_eq!(decision.disposition, BeadActionDispositionWire::Close);
+
+    // Older decisions without the facts keep parsing and closing.
+    let legacy = decide_bead_action_from_json(&json!({
+        "schema_version": 1,
+        "assigned_bead_id": "sase-zq.1",
+        "commit_method": "create_commit",
+        "repository_scope": "primary",
+        "primary_repository_identified": true,
+        "bead_action": "close",
+        "bead_status": "in_progress"
+    }))
+    .unwrap();
+    assert_eq!(legacy.disposition, BeadActionDispositionWire::Close);
 }

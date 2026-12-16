@@ -2336,6 +2336,8 @@ fn issue(
         changespec_bug_id: String::new(),
         external_ref: String::new(),
         creation_reason: String::new(),
+        return_record: None,
+        close_requires_return: false,
         dependencies: Vec::new(),
     }
 }

@@ -9,6 +9,7 @@ mod links;
 mod mutation_wire;
 mod notes_update;
 mod plus_one_snooze;
+mod return_record;
 pub(crate) mod runner;
 pub(crate) mod shared;
 mod store;
@@ -47,13 +48,15 @@ pub use mutation_wire::{
     BeadLinkProjectionMissingHolderWire, BeadLinkProjectionMissingKindWire,
     BeadLinkProjectionOutcomeWire, BeadLinkProjectionRequestWire,
     BeadLinkProjectionStatusWire, BeadMutationOutcomeWire,
-    BeadPreclaimAssignmentWire, BeadPreclaimRollbackWire, BeadUpdateFieldsWire,
+    BeadPreclaimAssignmentWire, BeadPreclaimRollbackWire,
+    BeadRecordReturnRequestWire, BeadUpdateFieldsWire,
 };
 pub use notes_update::{
     append_issue_note, edit_issue_note, remove_issue_note, update_issue,
     update_issues,
 };
 pub use plus_one_snooze::{add_task_plus_one, cancel_task_snooze, snooze_task};
+pub use return_record::record_bead_return;
 #[cfg(test)]
 pub(crate) use store::store_io_stats;
 pub use store::{

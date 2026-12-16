@@ -15,8 +15,9 @@ use crate::serde_option::deserialize_present_option;
 
 use super::super::wire::{
     BeadCloseProvenanceWire, BeadCompletionFailureWire, BeadError,
-    BeadResolutionWire, BeadSnoozeWire, BeadTierWire, DependencyWire,
-    IssueWire, PhaseSizeWire, StatusWire, TaskPlusOneEvidenceWire,
+    BeadResolutionWire, BeadReturnWire, BeadSnoozeWire, BeadTierWire,
+    DependencyWire, IssueWire, PhaseSizeWire, StatusWire,
+    TaskPlusOneEvidenceWire,
 };
 use super::merge::remapped_id;
 
@@ -141,6 +142,7 @@ pub enum BeadEventOperationWire {
     TaskSnoozed,
     TaskSnoozeCanceled,
     TaskSnoozeWoken,
+    ReturnRecorded,
 }
 
 /// Which wake condition ended a snooze.
@@ -263,6 +265,9 @@ pub enum BeadEventPayloadWire {
     TaskSnoozeCanceled,
     TaskSnoozeWoken {
         cause: BeadSnoozeWakeCauseWire,
+    },
+    ReturnRecorded {
+        return_record: BeadReturnWire,
     },
 }
 
@@ -462,6 +467,10 @@ impl BeadEventPayloadWire {
                 BeadEventOperationWire::TaskPlusOneRecorded,
                 BeadEventPayloadWire::TaskPlusOneRecorded { evidence },
             ) => evidence.validate(),
+            (
+                BeadEventOperationWire::ReturnRecorded,
+                BeadEventPayloadWire::ReturnRecorded { return_record },
+            ) => return_record.validate(),
             _ => Err(BeadError::validation(format!(
                 "event operation/payload mismatch for {issue_id}"
             ))),

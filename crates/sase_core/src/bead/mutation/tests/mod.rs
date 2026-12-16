@@ -19,6 +19,7 @@ mod publish_direct;
 mod read_model_mutations;
 mod replay_golden_cases;
 mod replay_goldens;
+mod return_record;
 mod snooze_plus_one;
 mod store;
 mod support;

@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use super::error::TaskTypeError;
 use super::spec::{
-    task_type_spec_digest, validate_task_type_spec, TaskTypeFieldSpecWire,
-    TaskTypeSpecWire, TaskTypeTriageWire, TASK_TYPE_SPEC_WIRE_SCHEMA_VERSION,
+    task_type_spec_digest, validate_task_type_spec, TaskTypeCloseWire,
+    TaskTypeFieldSpecWire, TaskTypeSpecWire, TaskTypeTriageWire,
+    TASK_TYPE_SPEC_WIRE_SCHEMA_VERSION,
 };
 
 /// Provenance of one catalog member. Deliberately has no package version.
@@ -51,6 +52,8 @@ pub struct TaskTypeSnapshotEntryWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_template: Option<String>,
     pub triage: TaskTypeTriageWire,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<TaskTypeCloseWire>,
     pub source: TaskTypeSourceWire,
     pub package: String,
     pub digest: String,
@@ -76,6 +79,7 @@ impl TaskTypeSnapshotEntryWire {
             fields: spec.fields.clone(),
             body_template: spec.body_template.clone(),
             triage: spec.triage.clone(),
+            close: spec.close.clone(),
             source,
             package: package.into(),
             digest: task_type_spec_digest(spec)?,
@@ -97,6 +101,7 @@ impl TaskTypeSnapshotEntryWire {
             fields: self.fields.clone(),
             body_template: self.body_template.clone(),
             triage: self.triage.clone(),
+            close: self.close.clone(),
         }
     }
 }

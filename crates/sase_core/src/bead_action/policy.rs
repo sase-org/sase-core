@@ -14,6 +14,7 @@ use super::wire::{
     BeadRepositoryScopeWire, FinalizerBeadDecisionWire,
     BEAD_ACTION_CODE_ASSIGNMENT_MISMATCH, BEAD_ACTION_CODE_CLOSE_ON_PROPOSAL,
     BEAD_ACTION_CODE_CLOSE_REQUIRES_PRIMARY,
+    BEAD_ACTION_CODE_CLOSE_REQUIRES_RETURN,
     BEAD_ACTION_CODE_CLOSE_WITHOUT_BEAD, BEAD_ACTION_CODE_INELIGIBLE_STATUS,
     BEAD_ACTION_CODE_INVALID, BEAD_ACTION_CODE_LEGACY,
     BEAD_ACTION_CODE_MISSING, BEAD_ACTION_CODE_UNREADABLE_STATUS,
@@ -126,6 +127,14 @@ fn decide_close(
         return Err(BeadActionError::new(
             BEAD_ACTION_CODE_CLOSE_REQUIRES_PRIMARY,
             "only the owning primary repository may close the assigned bead",
+        ));
+    }
+    if request.return_required && !request.return_present {
+        return Err(BeadActionError::new(
+            BEAD_ACTION_CODE_CLOSE_REQUIRES_RETURN,
+            format!(
+                "cannot done-close {bead_id} without a return: record one with `sase bead return {bead_id} --outcome done|partial|declined --summary <text> --verify <text> [--evidence <ref> ... | --no-evidence <reason>]`"
+            ),
         ));
     }
     match request.bead_status {
@@ -319,6 +328,8 @@ fn bead_action_request_for_decision(
         bead_action: decision.bead_action,
         bead_status: decision.bead_status,
         legacy_do_not_close_bead: decision.legacy_do_not_close_bead,
+        return_required: decision.return_required,
+        return_present: decision.return_present,
     }
 }
 

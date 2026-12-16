@@ -1260,6 +1260,32 @@ fn py_bead_recover_failed_closes<'py>(
     )
 }
 
+/// Record (or replace) a bead return on an open bead.
+#[pyfunction]
+#[pyo3(name = "bead_record_return")]
+#[pyo3(signature = (beads_dir, issue_id, request))]
+fn py_bead_record_return<'py>(
+    py: Python<'py>,
+    beads_dir: &str,
+    issue_id: &str,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request = py_to_json_value(request.as_any())?;
+    let request: BeadRecordReturnRequestWire =
+        serde_json::from_value(request).map_err(|error| {
+            PyValueError::new_err(format!(
+                "request is not a valid BeadRecordReturnRequestWire dict: {error}"
+            ))
+        })?;
+    let beads_dir = PathBuf::from(beads_dir);
+    bead_result_to_py(
+        py,
+        py.allow_threads(|| {
+            core_bead_record_return(&beads_dir, issue_id, request)
+        }),
+    )
+}
+
 fn parse_bead_resolution(value: &str) -> PyResult<BeadResolutionWire> {
     match value {
         "done" => Ok(BeadResolutionWire::Done),
@@ -1814,6 +1840,7 @@ pub(crate) fn register_beads(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_bead_preclaim_epic_work, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_open, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_close, m)?)?;
+    m.add_function(wrap_pyfunction!(py_bead_record_return, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_recover_failed_closes, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_merge_event_streams, m)?)?;
     m.add_function(wrap_pyfunction!(

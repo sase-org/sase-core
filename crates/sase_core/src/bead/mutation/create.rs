@@ -173,6 +173,8 @@ fn run_create(
         changespec_bug_id: request.changespec_bug_id.clone(),
         external_ref: request.external_ref.clone(),
         creation_reason: creation_reason.clone(),
+        return_record: None,
+        close_requires_return: request.close_requires_return.unwrap_or(false),
         dependencies: Vec::new(),
     };
     issue.validate()?;

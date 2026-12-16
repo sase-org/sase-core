@@ -271,6 +271,7 @@ pub fn verb_for_operation(
         BeadEventOperationWire::ReferenceAdded
         | BeadEventOperationWire::ReferenceRemoved => Some("ref"),
         BeadEventOperationWire::IssueRemoved => Some("removed"),
+        BeadEventOperationWire::ReturnRecorded => Some("returned"),
         BeadEventOperationWire::EpicWorkPreclaimed => None,
     }
 }
@@ -1217,7 +1218,8 @@ fn meta_update(
         | BeadEventOperationWire::LinkRemoved
         | BeadEventOperationWire::ReadyMarked
         | BeadEventOperationWire::ReadyUnmarked
-        | BeadEventOperationWire::TaskPlusOneRecorded => MetaUpdate::default(),
+        | BeadEventOperationWire::TaskPlusOneRecorded
+        | BeadEventOperationWire::ReturnRecorded => MetaUpdate::default(),
     }
 }
 

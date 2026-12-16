@@ -635,6 +635,11 @@ pub(in crate::bead) fn apply_event(
             clear_snooze_record(issue);
             issue.updated_at = event.timestamp.clone();
         }
+        BeadEventPayloadWire::ReturnRecorded { return_record } => {
+            let issue = existing_issue_mut(issues, &event.issue_id)?;
+            issue.return_record = Some(return_record.clone());
+            issue.updated_at = event.timestamp.clone();
+        }
     }
     Ok(())
 }

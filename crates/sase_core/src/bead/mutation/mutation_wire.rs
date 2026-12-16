@@ -43,6 +43,11 @@ pub struct BeadCreateRequestWire {
     pub task_type: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub task_type_fields: BTreeMap<String, String>,
+    /// Close-policy stamp. `None` (every released client) and `Some(false)`
+    /// keep the default; only `Some(true)` stamps the bead. Immutable after
+    /// create; no update path carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_requires_return: Option<bool>,
     #[serde(default)]
     pub assignee: String,
     #[serde(default)]
@@ -58,6 +63,29 @@ pub struct BeadCreateRequestWire {
     /// blank or overlong reason is rejected, never stored.
     #[serde(default)]
     pub creation_reason: Option<String>,
+    #[serde(default)]
+    pub now: Option<String>,
+}
+
+/// Request to record (or replace) a bead return on an open bead.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BeadRecordReturnRequestWire {
+    pub outcome: crate::bead::wire::BeadReturnOutcomeWire,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub verify: String,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    #[serde(default)]
+    pub no_evidence: Option<String>,
+    /// Acting recorder. `None` falls back to the store owner, exactly as
+    /// close does. Blank values are rejected, never stored.
+    #[serde(default)]
+    pub recorded_by: Option<String>,
+    /// Stable host run identity. Absent on human records.
+    #[serde(default)]
+    pub run: Option<String>,
     #[serde(default)]
     pub now: Option<String>,
 }

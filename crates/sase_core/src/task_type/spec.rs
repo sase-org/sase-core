@@ -55,6 +55,8 @@ pub struct TaskTypeSpecWire {
     pub body_template: Option<String>,
     #[serde(default)]
     pub triage: TaskTypeTriageWire,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<TaskTypeCloseWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +88,13 @@ pub struct TaskTypeFieldSpecWire {
 pub struct TaskTypeTriageWire {
     #[serde(default)]
     pub min_plus_ones: u64,
+}
+
+/// Close policy for one task type: whether a `done` close needs a return.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTypeCloseWire {
+    #[serde(default)]
+    pub require_evidence: bool,
 }
 
 fn default_true() -> bool {
@@ -590,6 +599,7 @@ pub(super) fn valid_spec() -> TaskTypeSpecWire {
                 .to_string(),
         ),
         triage: TaskTypeTriageWire { min_plus_ones: 1 },
+        close: None,
     }
 }
 

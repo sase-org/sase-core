@@ -17,9 +17,9 @@ pub use snapshot::{
     TaskTypeSnapshotEntryWire, TaskTypeSnapshotWire, TaskTypeSourceWire,
 };
 pub use spec::{
-    task_type_spec_digest, validate_task_type_spec, TaskTypeFieldSpecWire,
-    TaskTypeSpecWire, TaskTypeTriageWire, RESERVED_TASK_TYPE_SLUGS,
-    TASK_TYPE_FIELD_ROLES, TASK_TYPE_FIELD_TYPES,
+    task_type_spec_digest, validate_task_type_spec, TaskTypeCloseWire,
+    TaskTypeFieldSpecWire, TaskTypeSpecWire, TaskTypeTriageWire,
+    RESERVED_TASK_TYPE_SLUGS, TASK_TYPE_FIELD_ROLES, TASK_TYPE_FIELD_TYPES,
     TASK_TYPE_SPEC_WIRE_SCHEMA_VERSION,
 };
 pub use values::validate_task_type_field_values;
