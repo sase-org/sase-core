@@ -11,10 +11,12 @@ use super::super::mutation::{
     BeadUpdateFieldsWire,
 };
 use super::super::read::read_store_issues;
-use super::super::wire::{BeadError, IssueTypeWire, StatusWire};
+use super::super::wire::{
+    BeadError, IssueTypeWire, StatusWire, BEAD_CLOSE_REQUIRES_RETURN_CODE,
+};
 use super::dispatch::{
     defer, error, mutation_summary, success, success_with_mutation,
-    BeadCliMutationSummaryWire, BeadCliOutcomeWire,
+    usage_error, BeadCliMutationSummaryWire, BeadCliOutcomeWire,
     BeadCliStatusTransitionWire,
 };
 use super::parsing::{close_note_author, parse_close_args, parse_update_args};
@@ -145,6 +147,9 @@ pub(super) fn handle_update(
         Err(err) if err.kind == "not_found" || err.kind == "ambiguous" => {
             Ok(issue_ids_resolution_outcome(err))
         }
+        Err(err) if err.kind == BEAD_CLOSE_REQUIRES_RETURN_CODE => {
+            Ok(usage_error(format!("Error: {}\n", err.message)))
+        }
         Err(err) => Err(err),
     }
 }
@@ -209,6 +214,9 @@ pub(super) fn handle_close(
         }
         Err(err) if err.kind == "not_found" || err.kind == "ambiguous" => {
             Ok(issue_ids_resolution_outcome(err))
+        }
+        Err(err) if err.kind == BEAD_CLOSE_REQUIRES_RETURN_CODE => {
+            Ok(usage_error(format!("Error: {}\n", err.message)))
         }
         Err(err) => Err(err),
     }

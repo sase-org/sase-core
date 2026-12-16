@@ -2606,3 +2606,57 @@ fn bead_record_return_binding_round_trips_and_validates() {
         assert!(error.to_string().contains("exactly one of evidence"));
     });
 }
+
+#[test]
+fn bead_update_binding_exposes_close_requires_return_prefix() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempfile::tempdir().unwrap();
+    core_bead_init_store(temp.path(), "beads", "sase", "owner").unwrap();
+    let beads_dir = temp.path().join("beads");
+    let plan = core_bead_create_issue(
+        &beads_dir,
+        BeadCreateRequestWire {
+            title: "Plan".to_string(),
+            issue_type: IssueTypeWire::Plan,
+            now: Some("2026-01-01T00:00:00Z".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .issue
+    .unwrap();
+    let phase = core_bead_create_issue(
+        &beads_dir,
+        BeadCreateRequestWire {
+            title: "Stamped".to_string(),
+            issue_type: IssueTypeWire::Phase,
+            parent_id: Some(plan.id.clone()),
+            close_requires_return: Some(true),
+            now: Some("2026-01-01T00:01:00Z".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .issue
+    .unwrap();
+
+    Python::with_gil(|py| {
+        let path = beads_dir.to_str().unwrap();
+        let fields = json_value_to_py(
+            py,
+            &json!({
+                "status": "closed",
+                "now": "2026-01-02T00:00:00Z"
+            }),
+        )
+        .unwrap();
+        let fields = fields.bind(py).downcast::<PyDict>().unwrap();
+        let error = py_bead_update(py, path, &phase.id, fields).unwrap_err();
+        let text = error.to_string();
+        assert!(
+            text.contains("close_requires_return"),
+            "update refusal must keep the typed prefix, got: {text}"
+        );
+        assert!(text.contains(&phase.id));
+    });
+}

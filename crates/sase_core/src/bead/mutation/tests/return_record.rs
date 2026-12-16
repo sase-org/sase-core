@@ -805,3 +805,286 @@ fn task_type_close_key_round_trips_in_digest() {
     assert!(snapshot.close.is_some());
     assert_eq!(snapshot.to_spec(), spec);
 }
+
+#[test]
+fn update_close_without_return_is_refused_atomically() {
+    use crate::bead::wire::BeadResolutionWire;
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let bead_id = stamped_bead(&beads_dir, &plan, true);
+
+        let before_streams = persisted_stream_files(&beads_dir);
+        let before_issues = reduces_to_store(&beads_dir);
+
+        // Single update to closed, implicit done, no return.
+        let err = update_issues(
+            &beads_dir,
+            std::slice::from_ref(&bead_id),
+            BeadUpdateFieldsWire {
+                status: Some("closed".to_string()),
+                now: Some("2026-01-02T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, BEAD_CLOSE_REQUIRES_RETURN_CODE);
+        assert!(err.message.contains(&format!("sase bead return {bead_id}")));
+
+        // Explicit done resolution is the same refusal.
+        let err = update_issues(
+            &beads_dir,
+            std::slice::from_ref(&bead_id),
+            BeadUpdateFieldsWire {
+                status: Some("closed".to_string()),
+                resolution: Some(Some(BeadResolutionWire::Done)),
+                now: Some("2026-01-02T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, BEAD_CLOSE_REQUIRES_RETURN_CODE);
+
+        // No persisted status or event changes.
+        assert_eq!(
+            persisted_stream_files(&beads_dir),
+            before_streams,
+            "a refused update writes no bytes"
+        );
+        assert_eq!(
+            serde_json::to_value(reduces_to_store(&beads_dir)).unwrap(),
+            serde_json::to_value(&before_issues).unwrap()
+        );
+        let issue = reduces_to_store(&beads_dir)
+            .into_iter()
+            .find(|issue| issue.id == bead_id)
+            .unwrap();
+        assert_eq!(issue.status, StatusWire::Open);
+
+        // Success after recording.
+        record_bead_return(
+            &beads_dir,
+            &bead_id,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                vec!["abc1234".to_string()],
+                None,
+            ),
+        )
+        .unwrap();
+        let done = update_issues(
+            &beads_dir,
+            std::slice::from_ref(&bead_id),
+            BeadUpdateFieldsWire {
+                status: Some("closed".to_string()),
+                now: Some("2026-01-03T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(done.changed);
+        assert_eq!(
+            reduces_to_store(&beads_dir)
+                .into_iter()
+                .find(|issue| issue.id == bead_id)
+                .unwrap()
+                .status,
+            StatusWire::Closed
+        );
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn update_mixed_batch_with_offending_id_last_is_atomic() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let clean_id = stamped_bead(&beads_dir, &plan, false);
+        let stamped_id = stamped_bead(&beads_dir, &plan, true);
+
+        let before_streams = persisted_stream_files(&beads_dir);
+        let before_issues = reduces_to_store(&beads_dir);
+
+        // The clean bead would close alone; the stamped bead without a
+        // return must fail the whole batch atomically.
+        let err = update_issues(
+            &beads_dir,
+            &[clean_id.clone(), stamped_id.clone()],
+            BeadUpdateFieldsWire {
+                status: Some("closed".to_string()),
+                now: Some("2026-01-02T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, BEAD_CLOSE_REQUIRES_RETURN_CODE);
+        assert!(err.message.contains(&stamped_id));
+
+        assert_eq!(
+            persisted_stream_files(&beads_dir),
+            before_streams,
+            "a refused batch writes no bytes"
+        );
+        assert_eq!(
+            serde_json::to_value(reduces_to_store(&beads_dir)).unwrap(),
+            serde_json::to_value(&before_issues).unwrap()
+        );
+        for issue in reduces_to_store(&beads_dir) {
+            if issue.id == clean_id || issue.id == stamped_id {
+                assert_eq!(issue.status, StatusWire::Open);
+            }
+        }
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn update_exempt_closes_repeats_and_unstamped_control() {
+    use crate::bead::wire::BeadResolutionWire;
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+        let canceled_id = stamped_bead(&beads_dir, &plan, true);
+        let superseded_id = stamped_bead(&beads_dir, &plan, true);
+        let unstamped_id = stamped_bead(&beads_dir, &plan, false);
+
+        // Canceled and superseded closes via update stay exempt.
+        for (id, resolution) in [
+            (canceled_id.clone(), BeadResolutionWire::Canceled),
+            (superseded_id.clone(), BeadResolutionWire::Superseded),
+        ] {
+            let done = update_issues(
+                &beads_dir,
+                std::slice::from_ref(&id),
+                BeadUpdateFieldsWire {
+                    status: Some("closed".to_string()),
+                    resolution: Some(Some(resolution)),
+                    now: Some("2026-01-02T00:00:00Z".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(done.changed, "{id}");
+        }
+
+        // Unstamped control closes done without a return.
+        let done = update_issues(
+            &beads_dir,
+            std::slice::from_ref(&unstamped_id),
+            BeadUpdateFieldsWire {
+                status: Some("closed".to_string()),
+                now: Some("2026-01-02T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(done.changed);
+
+        // Same-state repeat on an exempt close writes nothing and refuses
+        // nothing: re-applying the same canceled close is unchanged.
+        let repeat = update_issues(
+            &beads_dir,
+            std::slice::from_ref(&canceled_id),
+            BeadUpdateFieldsWire {
+                status: Some("closed".to_string()),
+                resolution: Some(Some(BeadResolutionWire::Canceled)),
+                now: Some("2026-01-03T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!repeat.changed);
+
+        // Turning an exempt close into a done close needs a return.
+        let err = update_issues(
+            &beads_dir,
+            std::slice::from_ref(&canceled_id),
+            BeadUpdateFieldsWire {
+                resolution: Some(Some(BeadResolutionWire::Done)),
+                now: Some("2026-01-04T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, BEAD_CLOSE_REQUIRES_RETURN_CODE);
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn record_return_enforces_evidence_kinds_on_new_records() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let (plan, _) = plan_with_child(&beads_dir);
+
+        // Short SHA, full SHA, SASE refs (including a provider document
+        // kind), and an HTTPS URL all verify locally.
+        for evidence in [
+            "abc1234".to_string(),
+            "0123456789abcdef0123456789abcdef01234567".to_string(),
+            "bead:sase-1".to_string(),
+            "plan:202612/foo.md".to_string(),
+            "https://example.com/evidence".to_string(),
+        ] {
+            let bead_id = stamped_bead(&beads_dir, &plan, false);
+            record_bead_return(
+                &beads_dir,
+                &bead_id,
+                return_request(
+                    BeadReturnOutcomeWire::Done,
+                    vec![evidence.clone()],
+                    None,
+                ),
+            )
+            .unwrap_or_else(|err| {
+                panic!("valid evidence {evidence:?} was refused: {err}")
+            });
+        }
+
+        // Junk, an empty URL host, and a non-HTTPS URL are refused, and
+        // the failed record leaves no return behind.
+        for (evidence, needle) in [
+            ("not-a-ref".to_string(), "must be a commit SHA"),
+            ("https://".to_string(), "must have a host"),
+            (
+                "http://example.com/evidence".to_string(),
+                "must use https://",
+            ),
+            ("https:///path".to_string(), "must have a host"),
+        ] {
+            let bead_id = stamped_bead(&beads_dir, &plan, false);
+            let err = record_bead_return(
+                &beads_dir,
+                &bead_id,
+                return_request(
+                    BeadReturnOutcomeWire::Done,
+                    vec![evidence.clone()],
+                    None,
+                ),
+            )
+            .unwrap_err();
+            assert!(
+                err.message.contains(needle),
+                "evidence {evidence:?} error {err} misses {needle:?}"
+            );
+            let issue = reduces_to_store(&beads_dir)
+                .into_iter()
+                .find(|issue| issue.id == bead_id)
+                .unwrap();
+            assert!(
+                issue.return_record.is_none(),
+                "refused evidence {evidence:?} must not record"
+            );
+        }
+        assert_dual_mode_parity_for_current_mode();
+    });
+}

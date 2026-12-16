@@ -418,6 +418,77 @@ fn dep_rm_reads_the_store_once() {
     assert_eq!(store_io_stats::saves(), 1);
 }
 
+#[test]
+fn close_and_update_without_return_are_usage_errors() {
+    use std::fs;
+    let mut stamped = phase_issue(
+        "beads-1.1",
+        "Stamped phase",
+        "",
+        StatusWire::InProgress,
+        "2026-01-01T00:01:00Z",
+    );
+    stamped.close_requires_return = true;
+    let mut unstamped = phase_issue(
+        "beads-1.2",
+        "Unstamped phase",
+        "",
+        StatusWire::InProgress,
+        "2026-01-01T00:02:00Z",
+    );
+    unstamped.parent_id = Some("beads-1".to_string());
+    let store = seed_issues(vec![
+        plan_issue(
+            "beads-1",
+            "Plan",
+            "",
+            StatusWire::Open,
+            "2026-01-01T00:00:00Z",
+        ),
+        stamped,
+        unstamped,
+    ]);
+    let before = fs::read(store.beads_dir.join("issues.jsonl")).unwrap();
+
+    // Fast close without a return: exit 2, teaching command, no summary.
+    let close_outcome =
+        execute_search(&store.beads_dir, &["close", "beads-1.1"]);
+    assert_eq!(close_outcome.exit_code, 2);
+    assert!(close_outcome.stdout.is_empty());
+    assert!(close_outcome.stderr.contains("sase bead return beads-1.1"));
+    assert!(close_outcome.mutation_summary.is_none());
+
+    // Fast update to closed without a return: same usage error.
+    let update_outcome = execute_search(
+        &store.beads_dir,
+        &["update", "beads-1.1", "-s", "closed"],
+    );
+    assert_eq!(update_outcome.exit_code, 2);
+    assert!(update_outcome.stdout.is_empty());
+    assert!(update_outcome.stderr.contains("sase bead return beads-1.1"));
+    assert!(update_outcome.mutation_summary.is_none());
+
+    // Neither refusal persisted a status change.
+    assert_eq!(
+        fs::read(store.beads_dir.join("issues.jsonl")).unwrap(),
+        before
+    );
+    let issues = read_store_issues(&store.beads_dir).unwrap();
+    assert_eq!(
+        issues
+            .iter()
+            .find(|issue| issue.id == "beads-1.1")
+            .unwrap()
+            .status,
+        StatusWire::InProgress
+    );
+
+    // Unstamped control still closes through the fast path.
+    let control = execute_search(&store.beads_dir, &["close", "beads-1.2"]);
+    assert_eq!(control.exit_code, 0);
+    assert!(control.mutation_summary.is_some());
+}
+
 /// Resolution failures inside the locked load report the same text as the
 /// old caller-side pre-resolve, still with no read outside the load.
 #[test]

@@ -5,6 +5,7 @@ use super::runner::MutationStep;
 use super::store::now_utc;
 use super::store::outcome;
 use super::view::MutationView;
+use crate::artifact_ref::parse_artifact_ref_canonical;
 use crate::bead::events::BeadEventOperationWire;
 use crate::bead::events::BeadEventPayloadWire;
 use crate::bead::wire::BeadError;
@@ -81,6 +82,9 @@ fn run_record_return(
         return_record.no_evidence = Some(String::new());
     }
     return_record.validate()?;
+    for evidence in &return_record.evidence {
+        validate_new_return_evidence_kind(evidence)?;
+    }
     issue.return_record = Some(return_record.clone());
     issue.updated_at = recorded_at.clone();
     issue.validate()?;
@@ -104,4 +108,60 @@ fn run_record_return(
     let mut result = outcome("return", true, vec![resolved_id]);
     result.issue = Some(issue);
     Ok(MutationStep::Done(result))
+}
+
+/// Validate one evidence ref on a **new** return record.
+///
+/// Old events keep loading through the permissive [`BeadReturnWire`] bounds
+/// (length and whitespace only), so this kind check runs only on the
+/// record path. It accepts exactly the parent design's kinds, verified
+/// locally with no fetching:
+/// - a bare commit SHA (`7..=40` lowercase hex, via the core `stitch:` SHA
+///   syntax),
+/// - a SASE reference (including provider document kinds) via
+///   `parse_artifact_ref_canonical`,
+/// - an `https://` URL with a non-empty host.
+fn validate_new_return_evidence_kind(value: &str) -> Result<(), BeadError> {
+    if let Some(rest) = value.strip_prefix("https://") {
+        let host_end =
+            rest.find(['/', '?', '#'].as_slice()).unwrap_or(rest.len());
+        let host = &rest[..host_end];
+        if host.is_empty() {
+            return Err(BeadError::validation(format!(
+                "bead return evidence URL must have a host: {value:?}"
+            )));
+        }
+        return Ok(());
+    }
+    if value.contains("://") {
+        return Err(BeadError::validation(format!(
+            "bead return evidence URL must use https:// with a host, not another scheme: {value:?}"
+        )));
+    }
+    // Bare SHAs carry no kind separator. Reuse the core SHA syntax by
+    // parsing through `stitch:`, which enforces the same 7-40 lowercase
+    // hex rule without duplicating it. Values with a separator fall
+    // through to the SASE reference path below.
+    if !value.contains(':') && !value.contains('@') {
+        let is_lower_hex = !value.is_empty()
+            && value.bytes().all(|byte| {
+                byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()
+            });
+        if value.len() >= 7 && value.len() <= 40 && is_lower_hex {
+            parse_artifact_ref_canonical(&format!("stitch:{value}")).map_err(
+                |_| {
+                    BeadError::validation(format!(
+                        "bead return evidence ref must be a commit SHA (7-40 lowercase hex), a SASE reference, or an https:// URL with a host: {value:?}"
+                    ))
+                },
+            )?;
+            return Ok(());
+        }
+    }
+    parse_artifact_ref_canonical(value).map_err(|_| {
+        BeadError::validation(format!(
+            "bead return evidence ref must be a commit SHA (7-40 lowercase hex), a SASE reference, or an https:// URL with a host: {value:?}"
+        ))
+    })?;
+    Ok(())
 }
