@@ -173,3 +173,108 @@ fn zombie_plan_binding_round_trips_the_shared_predicate() {
         assert_eq!(value["rows"][0]["close_token"], json!("z.1:close-1"));
     });
 }
+
+fn epic_rearm_request() -> serde_json::Value {
+    json!({
+        "schema_version": 1,
+        "current_boot_id": "boot-now",
+        "cutoff": 1_800_000_000.0,
+        "guard": false,
+        "epics": [
+            {
+                "project_id": "proj",
+                "epic_id": "e",
+                "epic_status": "in_progress",
+                "zombie_state": null,
+                "already_rearmed": false,
+                "slots": [
+                    {
+                        "name": "e.land",
+                        "artifact_dir": "/artifacts/e.land",
+                        "role": "land",
+                        "pending_wait": true,
+                        "done": false,
+                        "remote": false,
+                        "liveness": "dead",
+                        "identity_boot_id": "boot-old",
+                        "stopped": false,
+                        "user_kill_intent": false,
+                        "started_at": 1_800_000_060.0,
+                        "observed_alive_after_cutoff": false
+                    },
+                    {
+                        "name": "e.1",
+                        "artifact_dir": "/artifacts/e.1",
+                        "role": "phase",
+                        "pending_wait": true,
+                        "liveness": "dead",
+                        "identity_boot_id": "boot-now",
+                        "started_at": 1_800_000_060.0
+                    }
+                ]
+            },
+            {
+                "project_id": "proj",
+                "epic_id": "d",
+                "epic_status": "closed",
+                "slots": []
+            }
+        ]
+    })
+}
+
+#[test]
+fn epic_rearm_binding_round_trips_the_reducer() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let evaluate = module.getattr("epic_rearm_evaluate").unwrap();
+        let request_obj = json_value_to_py(py, &epic_rearm_request()).unwrap();
+        let result = evaluate.call1((request_obj,)).unwrap();
+        assert!(result.downcast::<PyDict>().is_ok());
+        let value = py_to_json_value(&result).unwrap();
+        assert_eq!(value["schema_version"], json!(1));
+        let verdicts = value["verdicts"].as_array().unwrap();
+        assert_eq!(verdicts.len(), 2);
+        assert_eq!(verdicts[0]["epic_id"], json!("d"));
+        assert_eq!(verdicts[0]["action"], json!("skip"));
+        assert_eq!(verdicts[0]["reason"], json!("epic_closed"));
+        assert_eq!(verdicts[1]["epic_id"], json!("e"));
+        assert_eq!(verdicts[1]["action"], json!("rearm"));
+        assert_eq!(verdicts[1]["reason"], json!("eligible"));
+        assert_eq!(verdicts[1]["rearm_slots"], json!(["e.land"]));
+        assert_eq!(verdicts[1]["land_agent"], json!("e.land"));
+        assert_eq!(
+            verdicts[1]["crashed_slots"],
+            json!([{"name": "e.1", "artifact_dir": "/artifacts/e.1"}])
+        );
+        assert_eq!(verdicts[1]["slot_skips"], json!({"same_boot": 1}));
+        assert_eq!(value["counts"]["epic_eligible"], json!(1));
+        assert_eq!(value["counts"]["epic_epic_closed"], json!(1));
+        assert_eq!(value["counts"]["slot_previous_boot"], json!(1));
+        assert_eq!(value["counts"]["slot_same_boot"], json!(1));
+    });
+}
+
+#[test]
+fn epic_rearm_binding_rejects_bad_requests() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let evaluate = module.getattr("epic_rearm_evaluate").unwrap();
+
+        let unknown_field = json!({"current_boot_id": "b", "surprise": true});
+        let request_obj = json_value_to_py(py, &unknown_field).unwrap();
+        let error = evaluate.call1((request_obj,)).unwrap_err();
+        assert!(error.is_instance_of::<PyValueError>(py));
+        assert!(error.to_string().contains("EpicRearmInputWire"));
+
+        let future = json!({"schema_version": 99, "current_boot_id": "b"});
+        let request_obj = json_value_to_py(py, &future).unwrap();
+        let error = evaluate.call1((request_obj,)).unwrap_err();
+        assert!(error.is_instance_of::<PyValueError>(py));
+        assert!(error.to_string().contains("schema_version 99"));
+    });
+}

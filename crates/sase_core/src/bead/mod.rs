@@ -9,6 +9,7 @@ pub mod attachments;
 pub mod board;
 pub mod cli;
 pub mod config;
+pub mod epic_rearm;
 pub mod epic_symbols;
 pub mod events;
 pub mod fingerprint;
