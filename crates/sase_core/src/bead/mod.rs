@@ -4,6 +4,7 @@
 //! codecs without exposing command handlers yet. Later phases build read and
 //! mutation engines on top of these wire records.
 
+pub mod approved_launch;
 pub mod artifact_refs;
 pub mod attachments;
 pub mod board;
@@ -32,6 +33,20 @@ pub mod work;
 pub mod zombie_plan;
 
 pub use crate::artifact_link::BeadLinkWire;
+pub use approved_launch::{
+    approved_launch_dry_run, approved_launch_grant,
+    approved_launch_mark_launched, approved_launch_mark_submitted,
+    approved_launch_pause, approved_launch_release,
+    approved_launch_report_source, approved_launch_reserve,
+    approved_launch_resume, approved_launch_retire, approved_launch_revoke,
+    approved_launch_status, approved_launch_wire_schema_version,
+    evaluate_admission, AdmissionConfigWire, AdmissionDecisionWire,
+    AdmissionEvaluationInputWire, AdmissionProjectBeadsWire,
+    AdmissionReasonCodeWire, AdmissionVerdictWire, ApprovedLaunchError,
+    ApprovedLaunchStatusWire, DailyAdmissionCountWire, LaunchGrantStateWire,
+    LaunchGrantWire, LaunchProofWire, ReservationStateWire, ReservationWire,
+    SourceIntakeWire, SourceReportWire, APPROVED_LAUNCH_WIRE_SCHEMA_VERSION,
+};
 pub use artifact_refs::{
     bead_referenced_artifact_ids, referenced_artifact_ids_in_issues,
     referenced_artifact_ids_in_projection_text,

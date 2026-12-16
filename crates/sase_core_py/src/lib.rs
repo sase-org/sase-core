@@ -30,6 +30,7 @@ mod agent_launch;
 mod agent_run_state;
 mod agent_scan;
 mod agent_tab;
+mod approved_launch;
 mod artifact_links;
 mod artifact_refs;
 mod autonomy;
@@ -133,6 +134,7 @@ fn sase_core_rs(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     staged_handoff::register_staged_handoff(m)?;
     stranded_work::register_stranded_work(m)?;
     agent_holds::register_agent_holds(m)?;
+    approved_launch::register_approved_launch(m)?;
     goals::register_goals(m)?;
     fleet::register_fleet(m)?;
     fleet_attention::register_fleet_attention(m)?;
