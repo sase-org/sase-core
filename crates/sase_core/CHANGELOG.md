@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.7](https://github.com/sase-org/sase-core/compare/v0.46.6...v0.46.7) - 2026-12-16
+
+### Added
+
+- *(bead)* add the epic re-arm reducer and epic_rearm_evaluate binding
+- *(plan)* add expect_commit opt-out to phases, tales, bead wire, and work plans
+- *(finalizer)* add commit-expectation projection and bindings
+
 ## [0.46.6](https://github.com/sase-org/sase-core/compare/v0.46.5...v0.46.6) - 2026-12-15
 
 ### Added
