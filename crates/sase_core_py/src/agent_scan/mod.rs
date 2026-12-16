@@ -10,6 +10,11 @@ use pyo3::wrap_pyfunction;
 use sase_core::agent_models::{
     summarize_agent_models, AgentModelSummaryRequestWire,
 };
+use sase_core::agent_scan::{
+    host_completion_verdict as core_host_completion_verdict,
+    staged_finalizer_settlement_refusal as core_staged_finalizer_settlement_refusal,
+    AgentArtifactRecordWire,
+};
 
 /// Walk an agent-artifact tree and return the snapshot dict.
 ///
@@ -1432,6 +1437,46 @@ fn py_gate_failure_projects_attention(
     core_gate_failure_projects_attention(is_terminal, has_failure)
 }
 
+/// Return the host-completion verdict for artifact records from one session.
+#[pyfunction]
+#[pyo3(name = "host_completion_verdict")]
+fn py_host_completion_verdict<'py>(
+    py: Python<'py>,
+    records: &Bound<'py, PyList>,
+) -> PyResult<PyObject> {
+    let mut wires = Vec::with_capacity(records.len());
+    for record in records.iter() {
+        let value = py_to_json_value(record.as_any())?;
+        let wire: AgentArtifactRecordWire = serde_json::from_value(value)
+            .map_err(|error| {
+                PyValueError::new_err(format!(
+                    "record is not a valid AgentArtifactRecordWire: {error}"
+                ))
+            })?;
+        wires.push(wire);
+    }
+    let verdict = py.allow_threads(|| core_host_completion_verdict(&wires));
+    serialize_to_py(py, &verdict)
+}
+
+/// Validate same-turn finalizer proof for staged handoff adoption.
+#[pyfunction]
+#[pyo3(name = "staged_finalizer_settlement_refusal")]
+fn py_staged_finalizer_settlement_refusal<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request = py_to_json_value(request.as_any())?;
+    let refusal =
+        py.allow_threads(|| core_staged_finalizer_settlement_refusal(&request));
+    json_value_to_py(
+        py,
+        &serde_json::to_value(refusal).map_err(|error| {
+            PyValueError::new_err(format!("internal serialize error: {error}"))
+        })?,
+    )
+}
+
 pub(crate) fn register_agent_scan(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_scan_agent_artifacts, m)?)?;
     m.add_function(wrap_pyfunction!(py_scan_agent_artifacts_list, m)?)?;
@@ -1500,6 +1545,11 @@ pub(crate) fn register_agent_scan(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_find_gate_turn_by_gate_id, m)?)?;
     m.add_function(wrap_pyfunction!(py_gate_failure_resurface_decision, m)?)?;
     m.add_function(wrap_pyfunction!(py_gate_failure_projects_attention, m)?)?;
+    m.add_function(wrap_pyfunction!(py_host_completion_verdict, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        py_staged_finalizer_settlement_refusal,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(py_lookup_agent_artifacts, m)?)?;
     m.add_function(wrap_pyfunction!(py_select_agent_artifact_group, m)?)?;
     m.add_function(wrap_pyfunction!(py_select_named_agent, m)?)?;

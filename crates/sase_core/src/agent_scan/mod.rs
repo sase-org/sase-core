@@ -14,6 +14,7 @@
 pub(crate) mod capacity;
 pub(crate) mod capacity_cache;
 pub(crate) mod context;
+pub mod host_completion;
 pub mod index;
 pub mod layout;
 pub mod list;
@@ -21,6 +22,10 @@ pub mod scanner;
 pub mod selector;
 pub mod wire;
 
+pub use host_completion::{
+    host_completion_verdict, staged_finalizer_settlement_refusal,
+    HostCompletionVerdictWire, HostCompletionWire,
+};
 pub use index::{
     agent_artifact_index_status,
     checkpoint_agent_artifact_index_wal_if_oversized,

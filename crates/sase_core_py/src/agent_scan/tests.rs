@@ -75,6 +75,25 @@ fn scan_agent_artifacts_binding_round_trips_process_identity() {
 }
 
 #[test]
+fn host_completion_verdict_binding_round_trips_the_public_wire() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "agent_scan_test").unwrap();
+        register_agent_scan(&module).unwrap();
+        let records = PyList::empty_bound(py);
+        let result = module
+            .getattr("host_completion_verdict")
+            .unwrap()
+            .call1((records,))
+            .unwrap();
+        let result = py_to_json_value(&result).unwrap();
+        assert_eq!(result["verdict"], json!("unknown"));
+        assert!(result["commits"].as_array().unwrap().is_empty());
+        assert!(result["artifacts"].as_array().unwrap().is_empty());
+    });
+}
+
+#[test]
 fn terminalize_binding_round_trips_diagnostic_fields() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {
