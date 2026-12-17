@@ -416,6 +416,48 @@ fn handle_active_train(
     if eval.exercise_red.is_some() && !eval.publishable {
         return red_train_action(eval, train, workflows, false);
     }
+    if !eval.publishable {
+        let matching = matching_release_run(
+            &workflows.release_yml,
+            &train.tag,
+            &train.sha,
+        );
+        let in_flight = matching.is_some_and(|run| run.status.is_in_flight());
+        let completed =
+            matching.is_some_and(|run| run.status == RunStatusWire::Completed);
+        let unrecoverable = eval.retained_asset_missing
+            || eval.workflow_broken_at_tag
+            || (completed && !eval.rerun_eligible);
+        if !in_flight && unrecoverable {
+            if !version_has_pypi_files(train) {
+                return Draft::new(
+                    PrimaryStateWire::Waiting {
+                        reason: format!(
+                            "sealed candidate {} completed without required retained assets/evidence; version burned",
+                            train.candidate_id
+                        ),
+                    },
+                    format!(
+                        "sealed candidate {} completed without required retained assets/evidence and is burned",
+                        train.candidate_id
+                    ),
+                )
+                .action(abandon_action(eval));
+            }
+            return Draft::new(
+                PrimaryStateWire::Waiting {
+                    reason: format!(
+                        "sealed candidate {} is unrecoverable but already has public PyPI files; candidate preserved",
+                        train.candidate_id
+                    ),
+                },
+                format!(
+                    "sealed candidate {} is unrecoverable but public files exist so the candidate is preserved",
+                    train.candidate_id
+                ),
+            );
+        }
+    }
     if eval.publishable
         && train.py_files_present > 0
         && train.py_files_present < train.py_files_expected

@@ -160,6 +160,124 @@ fn fresh_train_with_unreadable_candidate_is_watcher_broken() {
 }
 
 #[test]
+fn sealed_unpublishable_with_missing_assets_and_completed_run_burns() {
+    // Live v0.19.0 shape: sealed generation 1, no red signals, unpublishable,
+    // retained assets missing, completed release.yml run, zero PyPI files.
+    let mut request = releasable_request();
+    let train = active_train();
+    request.snapshot.trains = FactRead::ready(vec![train.clone()]);
+    let mut eval = publishable_eval(&train.candidate_id, 1);
+    eval.publishable = false;
+    eval.rerun_eligible = false;
+    eval.retained_asset_missing = true;
+    request.snapshot.candidate = FactRead::ready(Some(eval));
+    if let FactRead::Ready { value } = &mut request.snapshot.workflows {
+        value
+            .release_yml
+            .push(release_run(RunStatusWire::Completed));
+    }
+    let result = decide(request);
+    assert!(matches!(result.primary, PrimaryStateWire::Waiting { .. }));
+    let action = result.train_action.expect("one train action");
+    assert_eq!(action.disposition, ActionDispositionWire::Proposed);
+    match action.action {
+        TrainActionKindWire::AbandonCandidate {
+            candidate_id,
+            generation,
+            ..
+        } => {
+            assert_eq!(candidate_id, train.candidate_id);
+            assert_eq!(generation, 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(action
+        .preconditions
+        .iter()
+        .any(|item| item.contains("zero PyPI files")));
+    assert_eq!(result.process_exit, 0);
+}
+
+#[test]
+fn sealed_unpublishable_with_in_flight_run_waits_without_action() {
+    let mut request = releasable_request();
+    let train = active_train();
+    request.snapshot.trains = FactRead::ready(vec![train.clone()]);
+    let mut eval = publishable_eval(&train.candidate_id, 1);
+    eval.publishable = false;
+    eval.rerun_eligible = false;
+    eval.retained_asset_missing = true;
+    request.snapshot.candidate = FactRead::ready(Some(eval));
+    if let FactRead::Ready { value } = &mut request.snapshot.workflows {
+        value
+            .release_yml
+            .push(release_run(RunStatusWire::InProgress));
+    }
+    let result = decide(request);
+    assert!(matches!(result.primary, PrimaryStateWire::Waiting { .. }));
+    assert!(result.train_action.is_none());
+    assert_eq!(result.process_exit, 0);
+}
+
+#[test]
+fn sealed_unpublishable_with_public_files_never_burns() {
+    let mut request = releasable_request();
+    let mut train = active_train();
+    train.py_files_present = 1;
+    request.snapshot.trains = FactRead::ready(vec![train.clone()]);
+    let mut eval = publishable_eval(&train.candidate_id, 1);
+    eval.publishable = false;
+    eval.rerun_eligible = false;
+    eval.retained_asset_missing = true;
+    request.snapshot.candidate = FactRead::ready(Some(eval));
+    if let FactRead::Ready { value } = &mut request.snapshot.workflows {
+        value
+            .release_yml
+            .push(release_run(RunStatusWire::Completed));
+    }
+    let result = decide(request);
+    assert!(matches!(result.primary, PrimaryStateWire::Waiting { .. }));
+    assert!(result.train_action.is_none());
+    assert_eq!(result.process_exit, 0);
+}
+
+#[test]
+fn sealed_unpublishable_with_completed_run_and_missing_observation_burns() {
+    // No retained-asset or workflow flags, but the completed release.yml run
+    // left no publishable candidate and no rerun remains: still burned.
+    let mut request = releasable_request();
+    let train = active_train();
+    request.snapshot.trains = FactRead::ready(vec![train.clone()]);
+    let mut eval = publishable_eval(&train.candidate_id, 1);
+    eval.publishable = false;
+    eval.rerun_eligible = false;
+    eval.retained_asset_missing = false;
+    eval.workflow_broken_at_tag = false;
+    request.snapshot.candidate = FactRead::ready(Some(eval));
+    if let FactRead::Ready { value } = &mut request.snapshot.workflows {
+        value
+            .release_yml
+            .push(release_run(RunStatusWire::Completed));
+    }
+    let result = decide(request);
+    assert!(matches!(result.primary, PrimaryStateWire::Waiting { .. }));
+    let action = result.train_action.expect("one train action");
+    assert_eq!(action.disposition, ActionDispositionWire::Proposed);
+    match action.action {
+        TrainActionKindWire::AbandonCandidate {
+            candidate_id,
+            generation,
+            ..
+        } => {
+            assert_eq!(candidate_id, train.candidate_id);
+            assert_eq!(generation, 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(result.process_exit, 0);
+}
+
+#[test]
 fn sealed_mismatch_still_fails_closed() {
     let mut request = with_fresh_train(releasable_request());
     if let FactRead::Ready { value } = &mut request.snapshot.trains {
