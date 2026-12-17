@@ -4,6 +4,7 @@
 //! then the stranded cause precedence list. See the epic plan
 //! `plan:202610/stranded_epic_work.md` for the full contract.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use chrono::DateTime;
@@ -82,30 +83,47 @@ fn member_recency(member: &StrandedWorkMemberFactsWire) -> f64 {
         .unwrap_or(f64::NEG_INFINITY)
 }
 
-/// Newest member by recency, breaking ties by name so shuffled input still
+/// Single member-ordering comparator: greatest recency (`ended_at`, else
+/// `started_at`) wins; on a tie the member that started later wins; only then
+/// does the name decide, for determinism.
+///
+/// A session root mirrors its final member's done marker with the same
+/// `finished_at`, so ties on `ended_at` are expected. The root always starts
+/// before its successors, so the later-started member is the real last turn
+/// and a mirrored root can never outrank the member it mirrors.
+fn cmp_member_recency(
+    left: &StrandedWorkMemberFactsWire,
+    right: &StrandedWorkMemberFactsWire,
+) -> Ordering {
+    member_recency(left)
+        .total_cmp(&member_recency(right))
+        .then_with(|| {
+            left.started_at
+                .unwrap_or(f64::NEG_INFINITY)
+                .total_cmp(&right.started_at.unwrap_or(f64::NEG_INFINITY))
+        })
+        .then_with(|| left.name.cmp(&right.name))
+}
+
+/// Newest member by the single member-ordering rule, so shuffled input still
 /// reduces identically.
 fn newest_member(
     members: &[StrandedWorkMemberFactsWire],
 ) -> Option<&StrandedWorkMemberFactsWire> {
-    members.iter().max_by(|left, right| {
-        member_recency(left)
-            .total_cmp(&member_recency(right))
-            .then_with(|| left.name.cmp(&right.name))
-    })
+    members
+        .iter()
+        .max_by(|left, right| cmp_member_recency(left, right))
 }
 
-/// Newest member whose turn kind is `agent`.
+/// Newest member whose turn kind is `agent`, by the single member-ordering
+/// rule.
 fn newest_agent_member(
     members: &[StrandedWorkMemberFactsWire],
 ) -> Option<&StrandedWorkMemberFactsWire> {
     members
         .iter()
         .filter(|member| normalize_field(&member.turn_kind) == "agent")
-        .max_by(|left, right| {
-            member_recency(left)
-                .total_cmp(&member_recency(right))
-                .then_with(|| left.name.cmp(&right.name))
-        })
+        .max_by(|left, right| cmp_member_recency(left, right))
 }
 
 /// Owner kind for one member, or `None` when it owns nothing.
@@ -228,17 +246,14 @@ fn owner_kind(member: &StrandedWorkMemberFactsWire) -> Option<String> {
 }
 
 /// Newest qualifying member plus its owner kind, if any own the bead.
+/// Uses the single member-ordering rule.
 fn bead_owner(
     members: &[StrandedWorkMemberFactsWire],
 ) -> Option<(&StrandedWorkMemberFactsWire, String)> {
     members
         .iter()
         .filter_map(|member| owner_kind(member).map(|kind| (member, kind)))
-        .max_by(|left, right| {
-            member_recency(left.0)
-                .total_cmp(&member_recency(right.0))
-                .then_with(|| left.0.name.cmp(&right.0.name))
-        })
+        .max_by(|left, right| cmp_member_recency(left.0, right.0))
 }
 
 /// Direct children of a bead, candidates and context alike.

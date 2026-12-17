@@ -1317,6 +1317,147 @@ fn shuffled_input_reduces_identically() {
 }
 
 #[test]
+fn session_root_mirror_never_outranks_its_final_member() {
+    let t0 = OLD;
+    let t1 = OLD + 100.0;
+    let t2 = OLD + 200.0;
+    let mut planner = agent("x.8--plan");
+    planner.started_at = Some(t0);
+    planner.ended_at = Some(t2);
+    let mut coder = agent("x.8--code");
+    coder.started_at = Some(t1);
+    coder.ended_at = Some(t2);
+    coder.declared_bead_action = Some("keep".to_string());
+    let verdict = reduce(
+        StrandedWorkBeadFactsWire {
+            members: vec![planner, coder],
+            ..bead("x.8", "phase")
+        },
+        Vec::new(),
+    );
+    assert_eq!(verdict.state, "stranded");
+    assert_eq!(verdict.reason.as_deref(), Some("kept"));
+    assert_eq!(verdict.last_turn.as_deref(), Some("x.8--code"));
+    assert_eq!(
+        verdict.last_turn_artifact_dir.as_deref(),
+        Some("/artifacts/x.8--code")
+    );
+    assert_eq!(verdict.declared_bead_action.as_deref(), Some("keep"));
+}
+
+#[test]
+fn session_root_mirror_tie_is_order_independent() {
+    let t0 = OLD;
+    let t1 = OLD + 100.0;
+    let t2 = OLD + 200.0;
+    let mut planner = agent("x.8--plan");
+    planner.started_at = Some(t0);
+    planner.ended_at = Some(t2);
+    let mut coder = agent("x.8--code");
+    coder.started_at = Some(t1);
+    coder.ended_at = Some(t2);
+    coder.declared_bead_action = Some("keep".to_string());
+    for members in [
+        vec![planner.clone(), coder.clone()],
+        vec![coder.clone(), planner.clone()],
+    ] {
+        let verdict = reduce(
+            StrandedWorkBeadFactsWire {
+                members,
+                ..bead("x.8", "phase")
+            },
+            Vec::new(),
+        );
+        assert_eq!(verdict.state, "stranded");
+        assert_eq!(verdict.reason.as_deref(), Some("kept"));
+        assert_eq!(verdict.last_turn.as_deref(), Some("x.8--code"));
+        assert_eq!(
+            verdict.last_turn_artifact_dir.as_deref(),
+            Some("/artifacts/x.8--code")
+        );
+    }
+}
+
+#[test]
+fn session_root_mirror_unclosed_still_reports_coder() {
+    let t0 = OLD;
+    let t1 = OLD + 100.0;
+    let t2 = OLD + 200.0;
+    let mut planner = agent("x.8--plan");
+    planner.started_at = Some(t0);
+    planner.ended_at = Some(t2);
+    let mut coder = agent("x.8--code");
+    coder.started_at = Some(t1);
+    coder.ended_at = Some(t2);
+    let verdict = reduce(
+        StrandedWorkBeadFactsWire {
+            members: vec![planner, coder],
+            ..bead("x.8", "phase")
+        },
+        Vec::new(),
+    );
+    assert_eq!(verdict.state, "stranded");
+    assert_eq!(verdict.reason.as_deref(), Some("unclosed"));
+    assert_eq!(verdict.last_turn.as_deref(), Some("x.8--code"));
+    assert_eq!(
+        verdict.last_turn_artifact_dir.as_deref(),
+        Some("/artifacts/x.8--code")
+    );
+}
+
+#[test]
+fn owner_tie_prefers_later_started_member() {
+    let t2 = OLD + 200.0;
+    let mut early = live_agent("w--1", "running");
+    early.ended_at = Some(t2);
+    early.started_at = Some(OLD);
+    let mut late = live_agent("w--2", "running");
+    late.ended_at = Some(t2);
+    late.started_at = Some(OLD + 100.0);
+    for members in [
+        vec![early.clone(), late.clone()],
+        vec![late.clone(), early.clone()],
+    ] {
+        let verdict = reduce(
+            StrandedWorkBeadFactsWire {
+                members,
+                ..bead("w", "phase")
+            },
+            Vec::new(),
+        );
+        assert_eq!(verdict.state, "owned");
+        assert_eq!(verdict.owner.as_deref(), Some("w--2"));
+    }
+}
+
+#[test]
+fn full_tie_still_breaks_by_name() {
+    let t = OLD + 200.0;
+    let mut first = agent("w--1");
+    first.started_at = Some(t);
+    first.ended_at = Some(t);
+    first.declared_bead_action = Some("keep".to_string());
+    let mut second = agent("w--2");
+    second.started_at = Some(t);
+    second.ended_at = Some(t);
+    second.declared_bead_action = Some("keep".to_string());
+    for members in [
+        vec![first.clone(), second.clone()],
+        vec![second.clone(), first.clone()],
+    ] {
+        let verdict = reduce(
+            StrandedWorkBeadFactsWire {
+                members,
+                ..bead("w", "phase")
+            },
+            Vec::new(),
+        );
+        assert_eq!(verdict.last_turn.as_deref(), Some("w--2"));
+        assert_eq!(verdict.reason.as_deref(), Some("kept"));
+    }
+}
+
+#[test]
 fn wire_defaults_and_unknown_fields() {
     let value = serde_json::json!({
         "now": NOW,
