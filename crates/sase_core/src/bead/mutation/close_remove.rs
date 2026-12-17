@@ -656,6 +656,7 @@ fn close_one_and_delegated_parent(
     {
         return Err(close_requires_return_error(&issue.id));
     }
+    let delegated_child_done = resolution == BeadResolutionWire::Done;
     issue.status = StatusWire::Closed;
     issue.closed_at = Some(closed_at.to_string());
     issue.close_reason = reason;
@@ -684,16 +685,29 @@ fn close_one_and_delegated_parent(
     let Ok(parent) = view.get(parent_id) else {
         return Ok(true);
     };
-    if parent.issue_type != IssueTypeWire::Phase
+    let delegated_task_parent = parent.issue_type == IssueTypeWire::Task
+        && parent.close_on_delegated_child;
+    if (parent.issue_type != IssueTypeWire::Phase && !delegated_task_parent)
         || parent.status == StatusWire::Closed
     {
         return Ok(true);
     }
-    let all_children_closed = view
-        .children(parent_id)?
+    if delegated_task_parent && !delegated_child_done {
+        return Ok(true);
+    }
+    let children = view.children(parent_id)?;
+    let all_children_closed = children
         .iter()
         .all(|candidate| candidate.status == StatusWire::Closed);
     if !all_children_closed {
+        return Ok(true);
+    }
+    if delegated_task_parent
+        && !children.iter().any(|candidate| {
+            candidate.issue_type == IssueTypeWire::Plan
+                && candidate.resolution == Some(BeadResolutionWire::Done)
+        })
+    {
         return Ok(true);
     }
 

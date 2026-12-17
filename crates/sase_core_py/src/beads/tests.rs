@@ -1866,6 +1866,50 @@ fn bead_create_binding_round_trips_the_phase_commit_opt_out() {
 }
 
 #[test]
+fn bead_create_binding_round_trips_delegated_parent_close_stamp() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempfile::tempdir().unwrap();
+    core_bead_init_store(temp.path(), "beads", "sase", "owner").unwrap();
+    let beads_dir = temp.path().join("beads");
+
+    Python::with_gil(|py| {
+        let request = json_value_to_py(
+            py,
+            &json!({
+                "title": "Plan-sponsored task",
+                "issue_type": "task",
+                "size": "small",
+                "task_type": "bug",
+                "close_on_delegated_child": true,
+                "now": "2026-01-01T00:00:00Z"
+            }),
+        )
+        .unwrap();
+        let request = request.bind(py).downcast::<PyDict>().unwrap();
+        let created =
+            py_bead_create(py, beads_dir.to_str().unwrap(), request).unwrap();
+        let value = py_to_json_value(created.bind(py)).unwrap();
+        assert_eq!(value["issue"]["close_on_delegated_child"], json!(true));
+
+        let id = value["issue"]["id"].as_str().unwrap();
+        let fields = json_value_to_py(
+            py,
+            &json!({
+                "description": "Updated after creation",
+                "close_on_delegated_child": false,
+                "now": "2026-01-01T00:01:00Z"
+            }),
+        )
+        .unwrap();
+        let fields = fields.bind(py).downcast::<PyDict>().unwrap();
+        py_bead_update(py, beads_dir.to_str().unwrap(), id, fields).unwrap();
+        let shown = py_bead_show(py, beads_dir.to_str().unwrap(), id).unwrap();
+        let shown = py_to_json_value(shown.bind(py)).unwrap();
+        assert_eq!(shown["close_on_delegated_child"], json!(true));
+    });
+}
+
+#[test]
 fn bead_create_binding_round_trips_creation_reason() {
     pyo3::prepare_freethreaded_python();
     let temp = tempfile::tempdir().unwrap();

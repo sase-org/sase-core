@@ -88,8 +88,77 @@ fn host_completion_verdict_binding_round_trips_the_public_wire() {
             .unwrap();
         let result = py_to_json_value(&result).unwrap();
         assert_eq!(result["verdict"], json!("unknown"));
+        assert_eq!(result["waiting"], json!(false));
         assert!(result["commits"].as_array().unwrap().is_empty());
         assert!(result["artifacts"].as_array().unwrap().is_empty());
+
+        let record = json_value_to_py(
+            py,
+            &json!({
+                "project_name": "fixture",
+                "project_dir": "/fixture",
+                "project_file": "/fixture/project.yml",
+                "workflow_dir_name": "worker",
+                "artifact_dir": "/fixture/artifacts/worker/20261216120000",
+                "timestamp": "20261216120000",
+                "agent_meta": {"name": "worker"},
+                "done": null,
+                "running": null,
+                "waiting": {},
+                "pending_question": null,
+                "workflow_state": null,
+                "plan_path": null,
+                "prompt_steps": [],
+                "raw_prompt_snippet": null,
+                "used_macros": [],
+                "has_done_marker": false
+            }),
+        )
+        .unwrap();
+        let records = PyList::empty_bound(py);
+        records.append(record.bind(py)).unwrap();
+        let result = module
+            .getattr("host_completion_verdict")
+            .unwrap()
+            .call1((records,))
+            .unwrap();
+        let result = py_to_json_value(&result).unwrap();
+        assert_eq!(result["verdict"], json!("unknown"));
+        assert_eq!(result["waiting"], json!(true));
+
+        let rejected = json_value_to_py(
+            py,
+            &json!({
+                "project_name": "fixture",
+                "project_dir": "/fixture",
+                "project_file": "/fixture/project.yml",
+                "workflow_dir_name": "worker",
+                "artifact_dir": "/fixture/artifacts/worker/20261216120000",
+                "timestamp": "20261216120000",
+                "agent_meta": {"name": "worker"},
+                "done": {"outcome": "plan_rejected"},
+                "running": null,
+                "waiting": null,
+                "pending_question": null,
+                "workflow_state": null,
+                "plan_path": null,
+                "prompt_steps": [],
+                "raw_prompt_snippet": null,
+                "used_macros": [],
+                "has_done_marker": true
+            }),
+        )
+        .unwrap();
+        let records = PyList::empty_bound(py);
+        records.append(rejected.bind(py)).unwrap();
+        let result = module
+            .getattr("host_completion_verdict")
+            .unwrap()
+            .call1((records,))
+            .unwrap();
+        let result = py_to_json_value(&result).unwrap();
+        assert_eq!(result["verdict"], json!("failed"));
+        assert_eq!(result["outcome"], json!("plan_rejected"));
     });
 }
 

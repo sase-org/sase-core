@@ -1,9 +1,11 @@
 use super::super::*;
 use super::support::*;
+use crate::bead::wire::BeadResolutionWire;
 use crate::bead::wire::BeadReturnOutcomeWire;
 use crate::bead::wire::IssueTypeWire;
 use crate::bead::wire::StatusWire;
 use crate::bead::wire::BEAD_CLOSE_REQUIRES_RETURN_CODE;
+use serde_json::json;
 
 fn return_request(
     outcome: BeadReturnOutcomeWire,
@@ -73,6 +75,76 @@ fn stamped_bead(
     .issue
     .unwrap()
     .id
+}
+
+fn delegated_task_parent(
+    beads_dir: &std::path::Path,
+    delegated_parent_close: bool,
+    close_requires_return: bool,
+) -> String {
+    create_issue(
+        beads_dir,
+        BeadCreateRequestWire {
+            title: "Delegated task".to_string(),
+            issue_type: IssueTypeWire::Task,
+            size: Some(crate::bead::wire::PhaseSizeWire::Small),
+            task_type: Some("bug".to_string()),
+            close_requires_return: Some(close_requires_return)
+                .filter(|value| *value),
+            close_on_delegated_child: Some(delegated_parent_close)
+                .filter(|value| *value),
+            now: Some("2026-01-01T00:00:00Z".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .issue
+    .unwrap()
+    .id
+}
+
+fn delegated_plan_child(
+    beads_dir: &std::path::Path,
+    parent_id: &str,
+    title: &str,
+    now: &str,
+) -> String {
+    create_issue(
+        beads_dir,
+        BeadCreateRequestWire {
+            title: title.to_string(),
+            issue_type: IssueTypeWire::Plan,
+            parent_id: Some(parent_id.to_string()),
+            now: Some(now.to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .issue
+    .unwrap()
+    .id
+}
+
+fn close_delegated_child(
+    beads_dir: &std::path::Path,
+    child_id: &str,
+    resolution: BeadResolutionWire,
+    now: &str,
+) {
+    let (reason, force) = if resolution == BeadResolutionWire::Done {
+        (None, false)
+    } else {
+        (Some("Child did not land".to_string()), true)
+    };
+    close_issues(
+        beads_dir,
+        &[child_id.to_string()],
+        reason,
+        Some(resolution),
+        force,
+        Some(now.to_string()),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -724,6 +796,230 @@ fn close_stamp_is_immutable_after_create() {
 }
 
 #[test]
+fn delegated_parent_close_stamp_is_immutable_after_create() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let parent = delegated_task_parent(&beads_dir, true, false);
+
+        // Updates and replayable update events cannot carry the create-time stamp.
+        let update = BeadUpdateFieldsWire {
+            status: Some("open".to_string()),
+            now: Some("2026-01-01T00:01:00Z".to_string()),
+            ..Default::default()
+        };
+        update_issues(&beads_dir, std::slice::from_ref(&parent), update)
+            .unwrap();
+        let issues = reduces_to_store(&beads_dir);
+        let issue = issues.iter().find(|issue| issue.id == parent).unwrap();
+        assert!(issue.close_on_delegated_child);
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn delegated_task_parent_closes_after_done_child_when_returned() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let parent = delegated_task_parent(&beads_dir, true, true);
+        record_bead_return(
+            &beads_dir,
+            &parent,
+            return_request(
+                BeadReturnOutcomeWire::Done,
+                Vec::new(),
+                Some("no external evidence required".to_string()),
+            ),
+        )
+        .unwrap();
+        let child = delegated_plan_child(
+            &beads_dir,
+            &parent,
+            "Child epic",
+            "2026-01-01T00:01:00Z",
+        );
+
+        close_delegated_child(
+            &beads_dir,
+            &child,
+            BeadResolutionWire::Done,
+            "2026-01-02T00:00:00Z",
+        );
+        let issues = reduces_to_store(&beads_dir);
+        let parent = issues.iter().find(|issue| issue.id == parent).unwrap();
+        assert_eq!(parent.status, StatusWire::Closed);
+        assert_eq!(parent.resolution, Some(BeadResolutionWire::Done));
+        assert_eq!(
+            parent.close_reason.as_deref(),
+            Some("delegated work landed")
+        );
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn delegated_task_parent_without_return_is_withheld_with_note() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let parent = delegated_task_parent(&beads_dir, true, true);
+        let child = delegated_plan_child(
+            &beads_dir,
+            &parent,
+            "Child epic",
+            "2026-01-01T00:01:00Z",
+        );
+
+        close_delegated_child(
+            &beads_dir,
+            &child,
+            BeadResolutionWire::Done,
+            "2026-01-02T00:00:00Z",
+        );
+        let issues = reduces_to_store(&beads_dir);
+        let parent = issues.iter().find(|issue| issue.id == parent).unwrap();
+        assert_eq!(parent.status, StatusWire::Open);
+        assert!(parent
+            .notes
+            .iter()
+            .any(|note| note.text.contains("Delegated close withheld")));
+        assert_eq!(
+            issues
+                .iter()
+                .find(|issue| issue.id == child)
+                .unwrap()
+                .resolution,
+            Some(BeadResolutionWire::Done)
+        );
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn delegated_task_parent_requires_opt_in_and_done_plan_child() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let parent = delegated_task_parent(&beads_dir, false, false);
+        let child = delegated_plan_child(
+            &beads_dir,
+            &parent,
+            "Done child on non-opted-in parent",
+            "2026-01-01T00:01:00Z",
+        );
+
+        close_delegated_child(
+            &beads_dir,
+            &child,
+            BeadResolutionWire::Done,
+            "2026-01-02T00:00:00Z",
+        );
+        let issues = reduces_to_store(&beads_dir);
+        assert_eq!(
+            issues
+                .iter()
+                .find(|issue| issue.id == parent)
+                .unwrap()
+                .status,
+            StatusWire::Open
+        );
+        assert_dual_mode_parity_for_current_mode();
+
+        let parent = delegated_task_parent(&beads_dir, true, false);
+        let child = delegated_plan_child(
+            &beads_dir,
+            &parent,
+            "Canceled child on opted-in parent",
+            "2026-01-03T00:00:00Z",
+        );
+        close_delegated_child(
+            &beads_dir,
+            &child,
+            BeadResolutionWire::Canceled,
+            "2026-01-04T00:00:00Z",
+        );
+        assert_eq!(
+            reduces_to_store(&beads_dir)
+                .iter()
+                .find(|issue| issue.id == parent)
+                .unwrap()
+                .status,
+            StatusWire::Open
+        );
+        assert_dual_mode_parity_for_current_mode();
+
+        let parent = delegated_task_parent(&beads_dir, true, false);
+        let child = delegated_plan_child(
+            &beads_dir,
+            &parent,
+            "Superseded child",
+            "2026-01-05T00:00:00Z",
+        );
+        close_delegated_child(
+            &beads_dir,
+            &child,
+            BeadResolutionWire::Superseded,
+            "2026-01-06T00:00:00Z",
+        );
+        let issues = reduces_to_store(&beads_dir);
+        assert_eq!(
+            issues
+                .iter()
+                .find(|issue| issue.id == parent)
+                .unwrap()
+                .status,
+            StatusWire::Open
+        );
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn delegated_task_parent_rolls_up_when_superseded_and_done_children_settle() {
+    run_dual_mode_test(|_mode| {
+        let temp = dual_tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let parent = delegated_task_parent(&beads_dir, true, false);
+        let superseded = delegated_plan_child(
+            &beads_dir,
+            &parent,
+            "Replaced child epic",
+            "2026-01-01T00:01:00Z",
+        );
+        let done = delegated_plan_child(
+            &beads_dir,
+            &parent,
+            "Replacement child epic",
+            "2026-01-01T00:02:00Z",
+        );
+
+        close_delegated_child(
+            &beads_dir,
+            &superseded,
+            BeadResolutionWire::Superseded,
+            "2026-01-02T00:00:00Z",
+        );
+        close_delegated_child(
+            &beads_dir,
+            &done,
+            BeadResolutionWire::Done,
+            "2026-01-03T00:00:00Z",
+        );
+        let issues = reduces_to_store(&beads_dir);
+        let parent = issues.iter().find(|issue| issue.id == parent).unwrap();
+        assert_eq!(parent.status, StatusWire::Closed);
+        assert_eq!(parent.resolution, Some(BeadResolutionWire::Done));
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
 fn return_record_survives_jsonl_and_read_model() {
     run_dual_mode_test(|_mode| {
         let temp = dual_tempdir();
@@ -792,6 +1088,7 @@ fn task_type_close_key_round_trips_in_digest() {
     let before = crate::task_type::task_type_spec_digest(&spec).unwrap();
     spec.close = Some(TaskTypeCloseWire {
         require_evidence: true,
+        delegated_parent_close: false,
     });
     crate::task_type::validate_task_type_spec(&spec).unwrap();
     let after = crate::task_type::task_type_spec_digest(&spec).unwrap();
@@ -804,6 +1101,47 @@ fn task_type_close_key_round_trips_in_digest() {
     .unwrap();
     assert!(snapshot.close.is_some());
     assert_eq!(snapshot.to_spec(), spec);
+
+    let close_without_delegation = TaskTypeCloseWire {
+        require_evidence: false,
+        delegated_parent_close: false,
+    };
+    let encoded = serde_json::to_value(&close_without_delegation).unwrap();
+    assert_eq!(encoded, json!({ "require_evidence": false }));
+    let decoded: TaskTypeCloseWire =
+        serde_json::from_value(json!({ "require_evidence": false })).unwrap();
+    assert_eq!(decoded, close_without_delegation);
+    let mut legacy_false_spec = spec.clone();
+    legacy_false_spec.close = Some(decoded);
+    let mut explicit_false_spec = spec.clone();
+    explicit_false_spec.close = Some(close_without_delegation.clone());
+    assert_eq!(
+        crate::task_type::task_type_spec_digest(&legacy_false_spec).unwrap(),
+        crate::task_type::task_type_spec_digest(&explicit_false_spec).unwrap()
+    );
+    let enabled = TaskTypeCloseWire {
+        require_evidence: true,
+        delegated_parent_close: true,
+    };
+    assert_eq!(
+        serde_json::to_value(&enabled).unwrap(),
+        json!({ "require_evidence": true, "delegated_parent_close": true })
+    );
+    let mut enabled_spec = spec.clone();
+    enabled_spec.close = Some(enabled);
+    crate::task_type::validate_task_type_spec(&enabled_spec).unwrap();
+    assert_ne!(
+        crate::task_type::task_type_spec_digest(&spec).unwrap(),
+        crate::task_type::task_type_spec_digest(&enabled_spec).unwrap()
+    );
+    let enabled_snapshot =
+        crate::task_type::TaskTypeSnapshotEntryWire::from_spec(
+            &enabled_spec,
+            crate::task_type::TaskTypeSourceWire::Builtin,
+            "sase",
+        )
+        .unwrap();
+    assert_eq!(enabled_snapshot.to_spec(), enabled_spec);
 }
 
 #[test]

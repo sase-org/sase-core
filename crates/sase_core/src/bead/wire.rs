@@ -1288,6 +1288,10 @@ pub struct IssueWire {
     /// at create. Immutable after create; every close path enforces it.
     #[serde(default = "false_value", skip_serializing_if = "is_false")]
     pub close_requires_return: bool,
+    /// Opt-in for closing this task when its delegated plan children settle.
+    /// Immutable after create; absent on historical beads.
+    #[serde(default = "false_value", skip_serializing_if = "is_false")]
+    pub close_on_delegated_child: bool,
     #[serde(default)]
     pub dependencies: Vec<DependencyWire>,
 }
@@ -1412,6 +1416,8 @@ struct IssueWireRaw {
     pub return_record: Option<BeadReturnWire>,
     #[serde(default = "false_value")]
     pub close_requires_return: bool,
+    #[serde(default = "false_value")]
+    pub close_on_delegated_child: bool,
     #[serde(default)]
     pub dependencies: Vec<DependencyWire>,
 }
@@ -1470,6 +1476,7 @@ impl<'de> Deserialize<'de> for IssueWire {
             creation_reason: raw.creation_reason,
             return_record: raw.return_record,
             close_requires_return: raw.close_requires_return,
+            close_on_delegated_child: raw.close_on_delegated_child,
             dependencies: raw.dependencies,
         })
     }
@@ -1727,6 +1734,7 @@ mod tests {
             creation_reason: String::new(),
             return_record: None,
             close_requires_return: false,
+            close_on_delegated_child: false,
             dependencies: vec![],
         }
     }

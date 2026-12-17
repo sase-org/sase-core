@@ -91,10 +91,16 @@ pub struct TaskTypeTriageWire {
 }
 
 /// Close policy for one task type: whether a `done` close needs a return.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskTypeCloseWire {
     #[serde(default)]
     pub require_evidence: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub delegated_parent_close: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_true() -> bool {

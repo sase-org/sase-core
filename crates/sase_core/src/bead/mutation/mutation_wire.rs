@@ -48,6 +48,10 @@ pub struct BeadCreateRequestWire {
     /// create; no update path carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_requires_return: Option<bool>,
+    /// Create-time opt-in for delegated plan children to close this task.
+    /// No update request carries this stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_on_delegated_child: Option<bool>,
     #[serde(default)]
     pub assignee: String,
     #[serde(default)]

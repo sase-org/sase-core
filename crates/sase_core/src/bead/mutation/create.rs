@@ -175,6 +175,9 @@ fn run_create(
         creation_reason: creation_reason.clone(),
         return_record: None,
         close_requires_return: request.close_requires_return.unwrap_or(false),
+        close_on_delegated_child: request
+            .close_on_delegated_child
+            .unwrap_or(false),
         dependencies: Vec::new(),
     };
     issue.validate()?;

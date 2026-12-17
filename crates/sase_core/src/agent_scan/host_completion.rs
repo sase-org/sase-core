@@ -17,6 +17,8 @@ use super::wire::AgentArtifactRecordWire;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostCompletionWire {
     pub verdict: HostCompletionVerdictWire,
+    #[serde(default)]
+    pub waiting: bool,
     pub outcome: Option<String>,
     pub finalizer_status: Option<String>,
     pub commits: Vec<String>,
@@ -44,6 +46,7 @@ impl HostCompletionWire {
     fn unknown() -> Self {
         Self {
             verdict: HostCompletionVerdictWire::Unknown,
+            waiting: false,
             outcome: None,
             finalizer_status: None,
             commits: Vec::new(),
@@ -77,6 +80,7 @@ pub fn host_completion_verdict(
 
     let mut result = HostCompletionWire {
         verdict: HostCompletionVerdictWire::Unknown,
+        waiting: false,
         outcome: latest.done.as_ref().and_then(|done| done.outcome.clone()),
         finalizer_status: latest
             .agent_meta
@@ -142,13 +146,18 @@ pub fn host_completion_verdict(
     let Some(done) = latest.done.as_ref() else {
         if latest.running.is_some() {
             result.verdict = HostCompletionVerdictWire::Running;
+        } else if latest.waiting.is_some() {
+            result.waiting = true;
         }
         return result;
     };
     let Some(outcome) = done.outcome.as_deref() else {
         return result;
     };
-    if matches!(outcome, "failed" | "killed" | "timeout" | "lost") {
+    if matches!(
+        outcome,
+        "failed" | "killed" | "timeout" | "lost" | "plan_rejected" | "rejected"
+    ) {
         result.verdict = HostCompletionVerdictWire::Failed;
         return result;
     }
@@ -800,7 +809,7 @@ mod tests {
     use super::*;
     use crate::agent_scan::wire::{
         AgentArtifactRecordShapeWire, AgentMetaWire, DoneMarkerWire,
-        FinalizerStatusSummaryWire, RunningMarkerWire,
+        FinalizerStatusSummaryWire, RunningMarkerWire, WaitingMarkerWire,
     };
     use serde_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1082,6 +1091,31 @@ mod tests {
             host_completion_verdict(&[lost]).verdict,
             HostCompletionVerdictWire::Failed
         );
+        for outcome in ["plan_rejected", "rejected"] {
+            let mut rejected = record(&path, "worker", "20261216120000");
+            rejected.done.as_mut().unwrap().outcome = Some(outcome.to_string());
+            let verdict = host_completion_verdict(&[rejected]);
+            assert_eq!(verdict.verdict, HostCompletionVerdictWire::Failed);
+            assert_eq!(verdict.outcome.as_deref(), Some(outcome));
+        }
+    }
+
+    #[test]
+    fn bare_waiting_is_reported_without_becoming_running() {
+        let path = temp_dir("waiting");
+        let mut waiting = record(&path, "worker", "20261216120000");
+        waiting.done = None;
+        waiting.running = None;
+        waiting.waiting = Some(WaitingMarkerWire::default());
+        let verdict = host_completion_verdict(&[waiting.clone()]);
+        assert_eq!(verdict.verdict, HostCompletionVerdictWire::Unknown);
+        assert!(verdict.waiting);
+
+        waiting.pending_question = Some(Default::default());
+        let verdict = host_completion_verdict(&[waiting]);
+        assert_eq!(verdict.verdict, HostCompletionVerdictWire::NeedsYou);
+        assert!(!verdict.waiting);
+        let _ = fs::remove_dir_all(path);
     }
 
     #[test]
