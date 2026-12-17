@@ -223,8 +223,22 @@ fn finalizer_settled(record: &AgentArtifactRecordWire) -> FinalizerSettlement {
         Ok(text) => text,
         Err(_) => return FinalizerSettlement::Unknown,
     };
+    let plan_value: Value = match serde_json::from_str(&plan_text) {
+        Ok(value) => value,
+        Err(_) => return FinalizerSettlement::Unknown,
+    };
+    // The sealed `finalizer_plan.json` wraps the strict plan under its
+    // `"plan"` key alongside host metadata the strict decoder rejects.
+    // Only the inner plan is validated, mirroring the Python projection.
+    let inner = match plan_value.get("plan") {
+        Some(Value::Object(_)) => match plan_value.get("plan") {
+            Some(value) => value,
+            None => return FinalizerSettlement::Unknown,
+        },
+        _ => &plan_value,
+    };
     let plan: crate::finalizer::FinalizerPlanWire =
-        match serde_json::from_str(&plan_text) {
+        match serde_json::from_value(inner.clone()) {
             Ok(plan) => plan,
             Err(_) => return FinalizerSettlement::Unknown,
         };
