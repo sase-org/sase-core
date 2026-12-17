@@ -11,14 +11,14 @@ use super::wire::{
     ARTIFACT_REF_PARSE_WIRE_SCHEMA_VERSION,
 };
 use super::{
-    artifact_ref_kind_catalog, canonical_artifact_ref_kind, parse_artifact_ref,
-    parse_artifact_ref_canonical,
+    artifact_ref_kind_catalog, canonical_artifact_ref_kind, is_valid_kind,
+    parse_artifact_ref, parse_artifact_ref_canonical,
 };
 use crate::artifact_link::{LINKS_BLOCK_END_MARKER, LINKS_BLOCK_START_MARKER};
 use crate::content_layout::{skill_reference_name, split_skill_reference_name};
 use crate::markdown_link_refs::scan_markdown_reference_links;
 
-const TRAILING_PUNCTUATION: &[char] = &['.', ',', ';', ':', '!', '?', ')'];
+const TRAILING_PUNCTUATION: &[char] = &['.', ';', ':', '!', '?'];
 const URL_TRAILING_PUNCTUATION: &[char] = &['.', ',', ';', '!', '?'];
 
 pub fn scan_artifact_refs(text: &str) -> Vec<ArtifactRefPromptCandidateWire> {
@@ -27,29 +27,20 @@ pub fn scan_artifact_refs(text: &str) -> Vec<ArtifactRefPromptCandidateWire> {
         if character != '@' || !has_allowed_left_context(text, start) {
             continue;
         }
-        let raw_end = text[start + 1..]
-            .char_indices()
-            .find_map(|(offset, character)| {
-                (character.is_whitespace()
-                    || matches!(character, '"' | '\'' | '`'))
-                .then_some(start + 1 + offset)
-            })
-            .unwrap_or(text.len());
+        let kind_start = start + 1;
+        let Some(separator) = scan_kind_end(text, kind_start) else {
+            continue;
+        };
+        let kind_end = separator;
+        let kind = &text[kind_start..kind_end];
+        let payload_start = separator + 1;
+        let raw_end = scan_unquoted_end(text, kind_start);
         let end = trim_candidate_end(text, start + 1, raw_end);
         if end <= start + 1 {
             continue;
         }
 
         let reference = &text[start + 1..end];
-        let Some(separator_offset) = reference.find(':') else {
-            continue;
-        };
-        let separator = start + 1 + separator_offset;
-        let kind_start = start + 1;
-        let kind_end = separator;
-        let kind = &text[kind_start..kind_end];
-        let payload_start = separator + 1;
-
         if text[payload_start..].starts_with('"') {
             candidates.push(scan_quoted_candidate(
                 text,
@@ -990,15 +981,10 @@ fn scan_quoted_candidate(
     let argument = unescape_quoted_argument(&text[content_start..close]);
     let (end, fragment_start) =
         if kind != "bug" && text[quote_end..].starts_with('#') {
-            let raw_fragment_end = text[quote_end..]
-                .char_indices()
-                .find_map(|(offset, character)| {
-                    (character.is_whitespace()
-                        || matches!(character, '"' | '\'' | '`'))
-                    .then_some(quote_end + offset)
-                })
-                .unwrap_or(text.len());
-            (raw_fragment_end, Some(quote_end))
+            let raw_fragment_end = scan_unquoted_end(text, quote_end);
+            let fragment_end =
+                trim_candidate_end(text, quote_end + 1, raw_fragment_end);
+            (fragment_end, Some(quote_end))
         } else {
             (quote_end, None)
         };
@@ -1094,7 +1080,21 @@ fn argument_needs_quoting(argument: &str) -> bool {
         return false;
     }
     if argument.chars().any(|character| {
-        character.is_whitespace() || matches!(character, '"' | '\'' | '`')
+        character.is_whitespace()
+            || matches!(
+                character,
+                '"' | '\''
+                    | '`'
+                    | ','
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '<'
+                    | '>'
+            )
     }) {
         return true;
     }
@@ -1126,8 +1126,9 @@ fn trim_candidate_end(text: &str, start: usize, mut end: usize) -> usize {
         if character == ':' {
             let candidate = &text[start..end];
             let colon_count = candidate.matches(':').count();
-            let kind = candidate.split_once(':').map(|(kind, _)| kind);
-            if colon_count == 1 || kind == Some("file") && colon_count == 2 {
+            if colon_count == 1
+                || matches!(candidate, "file:default:" | "file:explicit:")
+            {
                 break;
             }
         }
@@ -1137,6 +1138,64 @@ fn trim_candidate_end(text: &str, start: usize, mut end: usize) -> usize {
         end -= character.len_utf8();
     }
     end
+}
+
+fn scan_kind_end(text: &str, kind_start: usize) -> Option<usize> {
+    let kind = text.get(kind_start..)?;
+    let mut bytes = kind.bytes();
+    if !bytes.next().is_some_and(|byte| byte.is_ascii_lowercase()) {
+        return None;
+    }
+    let mut kind_end = kind_start + 1;
+    for byte in bytes {
+        if byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || matches!(byte, b'_' | b'-')
+        {
+            kind_end += 1;
+        } else {
+            break;
+        }
+    }
+    if !is_valid_kind(&text[kind_start..kind_end])
+        || !text[kind_end..].starts_with(':')
+    {
+        return None;
+    }
+    Some(kind_end)
+}
+
+fn scan_unquoted_end(text: &str, start: usize) -> usize {
+    let mut depths = [0usize; 4];
+    for (offset, character) in text[start..].char_indices() {
+        let index = start + offset;
+        if character.is_whitespace()
+            || matches!(character, '"' | '\'' | '`' | ',')
+        {
+            return index;
+        }
+        let (depth_index, opening) = match character {
+            '(' => (Some(0), true),
+            ')' => (Some(0), false),
+            '[' => (Some(1), true),
+            ']' => (Some(1), false),
+            '{' => (Some(2), true),
+            '}' => (Some(2), false),
+            '<' => (Some(3), true),
+            '>' => (Some(3), false),
+            _ => (None, false),
+        };
+        if let Some(depth_index) = depth_index {
+            if opening {
+                depths[depth_index] += 1;
+            } else if depths[depth_index] == 0 {
+                return index;
+            } else {
+                depths[depth_index] -= 1;
+            }
+        }
+    }
+    text.len()
 }
 
 const fn span(start: usize, end: usize) -> ArtifactRefSpanWire {
@@ -1538,6 +1597,96 @@ mod tests {
     }
 
     #[test]
+    fn rejects_at_tokens_without_a_valid_kind_prefix() {
+        for text in [
+            "+dev #research_swarm(lead_model=@xxl,gemini=true,image=true,image_model=codex/gpt-6.3-astra)::",
+            "#foo(model=@xxl)::",
+            "#foo(model=@xl,note=a:b)",
+            "@src/app.py:42",
+            "@~/foo/bar.py:10-20",
+            "@:foo",
+            "@123:bar",
+            "@FOO:bar",
+            "@xxl)::",
+        ] {
+            assert!(scan_artifact_refs(text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn compact_macro_arguments_and_file_colons_keep_exact_boundaries() {
+        let candidates = scan_artifact_refs(
+            "#foo(lead_model=@xxl,doc=@plan:foo.md,image=true)::",
+        );
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|candidate| candidate.text.as_str())
+                .collect::<Vec<_>>(),
+            ["@plan:foo.md"]
+        );
+
+        let candidates =
+            scan_artifact_refs("#foo(a=@plan:one.md,b=@plan:two.md)");
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|candidate| candidate.text.as_str())
+                .collect::<Vec<_>>(),
+            ["@plan:one.md", "@plan:two.md"]
+        );
+
+        let empty = only("#foo(a=@plan:,b=true)");
+        assert_eq!(empty.text, "@plan:");
+        assert!(!empty.well_formed);
+        assert_eq!(empty.payload_span.start, empty.payload_span.end);
+
+        assert_eq!(only("#foo(a=@file:src/a.py)::").text, "@file:src/a.py");
+        assert_eq!(only("See @file:src/a.py: next").text, "@file:src/a.py");
+        assert_eq!(only("@file:default:").text, "@file:default:");
+        assert_eq!(only("@file:explicit:").text, "@file:explicit:");
+    }
+
+    #[test]
+    fn unquoted_payloads_stop_at_unmatched_delimiters_and_preserve_pairs() {
+        assert_eq!(only("#foo(a=@plan:a(1).md)").text, "@plan:a(1).md");
+        assert_eq!(only("(@plan:a(1))").text, "@plan:a(1)");
+
+        let alternatives = scan_artifact_refs(
+            "%{fast=@plans:202608/design.md | safe=@plans:202608/other.md}",
+        );
+        assert_eq!(
+            alternatives
+                .iter()
+                .map(|candidate| candidate.text.as_str())
+                .collect::<Vec<_>>(),
+            ["@plans:202608/design.md", "@plans:202608/other.md"]
+        );
+        assert_eq!(
+            only("[@file:~/widgets/README.md]").text,
+            "@file:~/widgets/README.md"
+        );
+        assert_eq!(only("<@bead:sase-1ck>").text, "@bead:sase-1ck");
+    }
+
+    #[test]
+    fn quoted_fragments_stop_at_delimiters_and_sentence_punctuation() {
+        let macro_text = r##"#work(@plans:"quoted payload.md"#L12)"##;
+        let inside_macro = only(macro_text);
+        assert_eq!(inside_macro.text, r##"@plans:"quoted payload.md"#L12"##);
+        assert!(inside_macro.well_formed);
+        assert_eq!(
+            &macro_text[inside_macro.fragment_span.unwrap().start
+                ..inside_macro.fragment_span.unwrap().end],
+            "#L12"
+        );
+
+        let prose = only(r##"See @plans:"a b.md"#L12."##);
+        assert_eq!(prose.text, r##"@plans:"a b.md"#L12"##);
+        assert!(prose.well_formed);
+    }
+
+    #[test]
     fn angle_bracket_is_an_allowed_left_context() {
         let candidates = scan_artifact_refs("<@bead:sase-1ck");
         assert_eq!(
@@ -1555,8 +1704,15 @@ mod tests {
             "plain",
             "has space",
             "trailing.period.",
+            "trailing.colon:",
             "with \"quote\"",
             "with backtick ` here",
+            "with,comma",
+            "close)",
+            "open(1)",
+            "close]",
+            "close}",
+            "close>",
         ] {
             let quoted = quote_artifact_ref_argument(argument);
             let text = format!("@plan:{quoted}");

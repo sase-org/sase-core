@@ -1109,6 +1109,23 @@ mod tests {
     }
 
     #[test]
+    fn context_ignores_model_aliases_and_detects_empty_payload_boundaries() {
+        let macro_call = "+dev #research_swarm(lead_model=@xxl,gemini=true,image=true,image_model=codex/gpt-6.3-astra)::";
+        assert!(
+            context(macro_call, macro_call.find("@xxl").unwrap() + 4).is_none()
+        );
+
+        for marked in ["#foo(a=@plan:|,b=true)", "#foo(a=@plan:|)::"] {
+            let cursor = marked.find('|').unwrap();
+            let text = marked.replace('|', "");
+            let detected = context(&text, cursor).unwrap();
+            assert_eq!(detected.stage, AtReferenceStage::Payload, "{marked}");
+            assert_eq!(detected.kind.as_deref(), Some("plan"), "{marked}");
+            assert!(detected.query.is_empty(), "{marked}");
+        }
+    }
+
+    #[test]
     fn detects_path_shaped_kind_queries() {
         for (text, directory, partial, show_hidden) in [
             ("@src/", "src/", "", false),

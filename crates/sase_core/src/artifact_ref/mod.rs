@@ -1247,15 +1247,18 @@ fn resolution(status: &str, rendered: String) -> ArtifactRefResolutionWire {
     }
 }
 
-fn validate_kind(kind: &str) -> Result<(), ArtifactRefError> {
+pub(crate) fn is_valid_kind(kind: &str) -> bool {
     let mut bytes = kind.bytes();
-    if !bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
-        || !bytes.all(|byte| {
+    bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| {
             byte.is_ascii_lowercase()
                 || byte.is_ascii_digit()
                 || matches!(byte, b'_' | b'-')
         })
-    {
+}
+
+fn validate_kind(kind: &str) -> Result<(), ArtifactRefError> {
+    if !is_valid_kind(kind) {
         return Err(ArtifactRefError::validation(
             "artifact reference kind must match [a-z][a-z0-9_-]*",
         ));
