@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.9](https://github.com/sase-org/sase-core/compare/v0.46.8...v0.46.9) - 2026-12-17
+
+### Added
+
+- *(core)* support delegated parent close verdicts
+
 ## [0.46.8](https://github.com/sase-org/sase-core/compare/v0.46.7...v0.46.8) - 2026-12-16
 
 ### Added

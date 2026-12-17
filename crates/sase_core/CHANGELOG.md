@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.9](https://github.com/sase-org/sase-core/compare/v0.46.8...v0.46.9) - 2026-12-17
+
+### Added
+
+- *(core)* support delegated parent close verdicts
+
+### Fixed
+
+- *(plan)* warn on ignored phase expectations
+- *(release-steward)* abandon unrecoverable sealed candidates instead of wedging in Waiting
+- *(artifact-ref)* scan references in prompt syntax
+- *(continuation)* avoid leaking inherited effort onto overridden models
+- *(agent-scan)* accept sealed finalizer plan envelope in host completion
+- *(stranded-work)* order members by recency, later start, then name
+
 ## [0.46.8](https://github.com/sase-org/sase-core/compare/v0.46.7...v0.46.8) - 2026-12-16
 
 ### Added
