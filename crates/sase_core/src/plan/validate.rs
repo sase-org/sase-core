@@ -60,7 +60,7 @@ const TALE_SIZE_DESCRIPTION: &str = "Estimated tale scope: `xsmall`, `small`, or
 const PHASE_SIZE_DESCRIPTION: &str = "Estimated phase scope: `xsmall`, `small`, `medium`, `large`, or `xlarge`; read `sase/memory/sase_sizes.md` with `/sase_memory_read` for size guidance.";
 const PHASE_MODEL_DESCRIPTION: &str = "Model for this phase's agent: an explicit model overrides size-derived routing; read `sase/memory/sase_sizes.md` with `/sase_memory_read` for size and routing guidance.";
 const EXPECT_COMMIT_FIELD_TYPE: &str = "boolean (default true)";
-const PHASE_EXPECT_COMMIT_DESCRIPTION: &str = "Whether this phase's agent is expected to land a commit. Omit it (default `true`) unless the phase only runs commands or verifies state, so finishing without a commit is its intended outcome; then set `false` and say why in the phase `description`. Never set it to excuse work that might turn out to be unnecessary: a commit-expected agent that finds nothing to change reports that itself with a typed `NO_COMMIT_REASON`.";
+const PHASE_EXPECT_COMMIT_DESCRIPTION: &str = "Whether this phase's agent is expected to land a commit. Applies only to `xsmall`, `small`, and `medium` phases; `large` and `xlarge` phases launch with `#plan` to propose a tale or child epic and are not stamped for commits. Omit it (default `true`) unless the phase only runs commands or verifies state, so finishing without a commit is its intended outcome; then set `false` and say why in the phase `description`. Never set it to excuse work that might turn out to be unnecessary: a commit-expected agent that finds nothing to change reports that itself with a typed `NO_COMMIT_REASON`.";
 const TALE_EXPECT_COMMIT_DESCRIPTION: &str = "Whether the tale's coder is expected to land a commit. Omit it (default `true`) unless the tale only runs commands or verifies state, so finishing without a commit is its intended outcome; then set `false` and say why in the plan body. Never set it to excuse work that might turn out to be unnecessary: a commit-expected agent that finds nothing to change reports that itself with a typed `NO_COMMIT_REASON`.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1066,6 +1066,19 @@ impl<'a> Validator<'a> {
                 &format!("{phase_path}.expect_commit"),
                 index,
             );
+            if mapping_value(phase, "expect_commit")
+                .and_then(YamlValue::as_bool)
+                .is_some()
+                && matches!(size.as_str(), "large" | "xlarge")
+            {
+                self.push(
+                    "warning",
+                    "phase-expect-commit-ignored",
+                    &format!("{phase_path}.expect_commit"),
+                    "`expect_commit` has no effect on `large` and `xlarge` phases because they launch with `#plan` to propose a tale or child epic; omit it here and set `expect_commit` on the proposed tale or its `xsmall`/`small`/`medium` child phases instead",
+                    index,
+                );
+            }
             phases.push(PlanPhaseWire {
                 id: ids[phase_index].clone().unwrap_or_default(),
                 title: title.unwrap_or_default(),
@@ -2249,6 +2262,68 @@ mod tests {
     }
 
     #[test]
+    fn phase_expect_commit_is_ignored_with_a_warning_for_planning_sizes() {
+        for size in ["xsmall", "small", "medium"] {
+            let content = valid_epic().replace(
+                "    size: medium\n",
+                &format!("    size: {size}\n    expect_commit: false\n"),
+            );
+            for mode in ["authoring", "launch", "archived"] {
+                let result =
+                    plan_validate_with_mode(&content, "epic", mode).unwrap();
+                assert!(result.ok, "{size} {mode}: {:?}", result.diagnostics);
+                assert!(!result.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.code == "phase-expect-commit-ignored"
+                }));
+            }
+        }
+
+        for size in ["large", "xlarge"] {
+            for value in ["false", "true"] {
+                let content = valid_epic().replace(
+                    "    size: medium\n",
+                    &format!("    size: {size}\n    expect_commit: {value}\n"),
+                );
+                for mode in ["authoring", "launch", "archived"] {
+                    let result =
+                        plan_validate_with_mode(&content, "epic", mode)
+                            .unwrap();
+                    assert!(
+                        result.ok,
+                        "{size} {value} {mode}: {:?}",
+                        result.diagnostics
+                    );
+                    assert!(result.diagnostics.iter().any(|diagnostic| {
+                        diagnostic.severity == "warning"
+                            && diagnostic.code == "phase-expect-commit-ignored"
+                            && diagnostic.field_path
+                                == "phases[0].expect_commit"
+                    }));
+                }
+            }
+
+            let invalid = valid_epic().replace(
+                "    size: medium\n",
+                &format!("    size: {size}\n    expect_commit: 'no'\n"),
+            );
+            let result = plan_validate(&invalid, "epic").unwrap();
+            assert!(!result.ok);
+            let phase_expect_commit_diagnostics = result
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| {
+                    diagnostic.field_path == "phases[0].expect_commit"
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(phase_expect_commit_diagnostics.len(), 1);
+            assert_eq!(
+                phase_expect_commit_diagnostics[0].code,
+                "expect-commit-invalid"
+            );
+        }
+    }
+
+    #[test]
     fn tale_expect_commit_is_tale_only_and_type_checked() {
         let opted_out = valid_tale()
             .replace("size: small\n", "size: small\nexpect_commit: false\n");
@@ -2606,6 +2681,12 @@ mod tests {
             assert_eq!(field.example, json!(false));
             assert!(description.contains("NO_COMMIT_REASON"));
         }
+        assert!(phase_expect_commit
+            .description
+            .contains("xsmall`, `small`, and `medium`"));
+        assert!(phase_expect_commit
+            .description
+            .contains("`large` and `xlarge` phases launch with `#plan`"));
         assert!(epic.iter().all(|field| field.name != "expect_commit"));
         for (name, description) in [
             (
