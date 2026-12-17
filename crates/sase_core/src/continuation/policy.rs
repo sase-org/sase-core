@@ -706,24 +706,26 @@ fn apply_model_and_effort(
     branch: &mut ContinuationPolicyBranchWire,
     request: &ContinuationPolicyResolutionRequestWire,
 ) {
+    let mut model_overridden = false;
     if let Some(cli_model) = &request.cli_model {
         let (model, effort) = split_owned_model(cli_model);
         branch.model = Some(model);
-        if let Some(effort) = effort {
-            branch.effort = Some(effort);
-        }
+        branch.effort = effort;
+        model_overridden = true;
     } else if let Some(policy_model) = branch.model.clone() {
         let (model, effort) = split_owned_model(&policy_model);
         branch.model = Some(model);
         if branch.effort.is_none() {
             branch.effort = effort;
         }
+        model_overridden = true;
     } else if let Some(shared_model) = &request.shared_model {
         let (model, effort) = split_owned_model(shared_model);
         branch.model = Some(model);
         if branch.effort.is_none() {
             branch.effort = effort;
         }
+        model_overridden = true;
     } else if let Some(inherited_model) = &request.inherited_model {
         let (model, effort) = split_owned_model(inherited_model);
         branch.model = Some(model);
@@ -733,7 +735,7 @@ fn apply_model_and_effort(
     }
     if let Some(effort) = &request.cli_effort {
         branch.effort = Some(effort.clone());
-    } else if branch.effort.is_none() {
+    } else if branch.effort.is_none() && !model_overridden {
         branch.effort = request.inherited_effort.clone();
     }
 }
@@ -1086,6 +1088,7 @@ mod tests {
             ContinuationActionWire::Continue
         );
         assert_eq!(frozen.branches.failed.model.as_deref(), Some("@small"));
+        assert_eq!(frozen.branches.failed.effort, None);
         assert_eq!(
             frozen.branches.failed.evidence_policy,
             ContinuationEvidencePolicyWire::File
@@ -1146,5 +1149,107 @@ mod tests {
         .unwrap_err();
 
         assert!(err.message.contains("completed branch"));
+    }
+
+    #[test]
+    fn cli_model_override_does_not_inherit_inherited_effort() {
+        let mut req = request(MonitorOutcomeWire::Completed);
+        req.shared_next = Some("continue work".to_string());
+        req.inherited_model = Some("opus".to_string());
+        req.inherited_effort = Some("xhigh".to_string());
+        req.cli_model = Some("agy/gemini-4-hydrogen-high".to_string());
+
+        let decision = resolve_continuation_policy(req).unwrap();
+
+        assert_eq!(
+            decision.model.as_deref(),
+            Some("agy/gemini-4-hydrogen-high")
+        );
+        assert_eq!(decision.effort, None);
+    }
+
+    #[test]
+    fn cli_model_replaces_prior_policy_branch_effort_unless_cli_effort_is_set()
+    {
+        let mut req = request(MonitorOutcomeWire::Completed);
+        let mut branch = continue_branch("keep going", Some("sonnet"));
+        branch.effort = Some("low".to_string());
+        req.explicit_policy =
+            Some(policy_with(branch, none_branch(), none_branch()));
+        req.cli_model = Some("agy/gemini-4-hydrogen-high".to_string());
+
+        let cleared = resolve_continuation_policy(req.clone()).unwrap();
+        assert_eq!(
+            cleared.model.as_deref(),
+            Some("agy/gemini-4-hydrogen-high")
+        );
+        assert_eq!(cleared.effort, None);
+
+        req.cli_effort = Some("medium".to_string());
+        let overridden = resolve_continuation_policy(req).unwrap();
+        assert_eq!(
+            overridden.model.as_deref(),
+            Some("agy/gemini-4-hydrogen-high")
+        );
+        assert_eq!(overridden.effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn policy_model_override_does_not_inherit_inherited_effort() {
+        let mut req = request(MonitorOutcomeWire::Failed);
+        req.explicit_policy = Some(policy_with(
+            none_branch(),
+            continue_branch("repair", Some("@small")),
+            none_branch(),
+        ));
+        req.inherited_model = Some("gpt-5-codex".to_string());
+        req.inherited_effort = Some("high".to_string());
+
+        let decision = resolve_continuation_policy(req).unwrap();
+
+        assert_eq!(decision.model.as_deref(), Some("@small"));
+        assert_eq!(decision.effort, None);
+    }
+
+    #[test]
+    fn shared_model_override_does_not_inherit_inherited_effort() {
+        let mut req = request(MonitorOutcomeWire::Completed);
+        req.shared_next = Some("continue work".to_string());
+        req.shared_model = Some("agy/gemini-4-neon-xhigh".to_string());
+        req.inherited_model = Some("opus".to_string());
+        req.inherited_effort = Some("high".to_string());
+
+        let decision = resolve_continuation_policy(req).unwrap();
+
+        assert_eq!(decision.model.as_deref(), Some("agy/gemini-4-neon-xhigh"));
+        assert_eq!(decision.effort, None);
+    }
+
+    #[test]
+    fn cli_effort_applies_even_when_model_is_overridden() {
+        let mut req = request(MonitorOutcomeWire::Completed);
+        req.shared_next = Some("continue work".to_string());
+        req.shared_model = Some("claude/sonnet".to_string());
+        req.inherited_model = Some("opus".to_string());
+        req.inherited_effort = Some("low".to_string());
+        req.cli_effort = Some("high".to_string());
+
+        let decision = resolve_continuation_policy(req).unwrap();
+
+        assert_eq!(decision.model.as_deref(), Some("claude/sonnet"));
+        assert_eq!(decision.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn inherited_model_continues_to_inherit_inherited_effort() {
+        let mut req = request(MonitorOutcomeWire::Completed);
+        req.shared_next = Some("continue work".to_string());
+        req.inherited_model = Some("gpt-5-codex".to_string());
+        req.inherited_effort = Some("high".to_string());
+
+        let decision = resolve_continuation_policy(req).unwrap();
+
+        assert_eq!(decision.model.as_deref(), Some("gpt-5-codex"));
+        assert_eq!(decision.effort.as_deref(), Some("high"));
     }
 }
