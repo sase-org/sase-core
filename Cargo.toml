@@ -43,6 +43,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tempfile = "3"
 unicode-normalization = "0.1"
 unicode-casefold = "0.2"
+snipstop-core = { git = "https://github.com/bbugyi200/snipstop", rev = "021c9fccb5f1d30163c4a0cae42efc8ddd72d4c5" }
 
 [profile.release]
 lto = "thin"

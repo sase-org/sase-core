@@ -111,9 +111,6 @@ pub use macro_arg_choices::{
     macro_argument_choice_candidates, macro_input_type_label,
     quote_macro_arg_value, MacroChoiceCandidateWire,
 };
-pub(crate) use macro_args::{
-    find_matching_bracket_for_args, parse_macro_reference_body,
-};
 pub use model_alias_shortcut::{
     detect_model_alias_shortcut_context,
     filter_explicit_model_shortcut_entries,

@@ -1,5 +1,5 @@
 use regex::Regex;
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::sync::OnceLock;
 
 use crate::macro_text_block::find_text_block_close_for_args;
 
@@ -34,34 +34,6 @@ pub(crate) struct ParsedMacroArg {
 pub(crate) struct ParsedMacroArgName {
     pub(crate) value: String,
     pub(crate) span: (usize, usize),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ParsedMacroReference {
-    pub(crate) name: String,
-    pub(crate) positional_args: Vec<String>,
-    pub(crate) named_args: BTreeMap<String, String>,
-}
-
-pub(crate) fn parse_macro_reference_body(
-    body: &str,
-) -> Option<ParsedMacroReference> {
-    let text = format!("#{body}");
-    let call = parse_macro_calls(&text).into_iter().next()?;
-    let mut positional_args = Vec::new();
-    let mut named_args = BTreeMap::new();
-    for arg in call.args {
-        if let Some(name) = arg.name {
-            named_args.insert(name.value, arg.value);
-        } else {
-            positional_args.push(arg.value);
-        }
-    }
-    Some(ParsedMacroReference {
-        name: call.name,
-        positional_args,
-        named_args,
-    })
 }
 
 pub(crate) fn parse_macro_calls(text: &str) -> Vec<ParsedMacroCall> {
@@ -480,13 +452,6 @@ pub(crate) fn find_top_level_equal(
     None
 }
 
-pub(crate) fn find_matching_bracket_for_args(
-    text: &str,
-    open_idx: usize,
-) -> Option<usize> {
-    find_matching_delimiter_for_args(text, open_idx, b'[', b']')
-}
-
 pub(crate) fn find_matching_paren_for_args(
     text: &str,
     open_idx: usize,
@@ -702,6 +667,7 @@ fn macro_ref_re() -> &'static Regex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn one(text: &str) -> ParsedMacroCall {
         let calls = parse_macro_calls(text);
@@ -887,19 +853,6 @@ mod tests {
             "Compare C++ and Rust"
         );
         assert_eq!(one("#foo(`Compare C++`)").args[0].value, "`Compare C++`");
-
-        let reference =
-            parse_macro_reference_body("foo:Application+Support").unwrap();
-        assert_eq!(
-            reference.positional_args,
-            vec!["Application Support".to_string()]
-        );
-        let paren =
-            parse_macro_reference_body("foo(Application+Support)").unwrap();
-        assert_eq!(
-            paren.positional_args,
-            vec!["Application+Support".to_string()]
-        );
     }
 
     #[test]

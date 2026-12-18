@@ -33,6 +33,7 @@ semver = "1"
 libc = { workspace = true }
 tempfile = "3"
 unicode-width = "0.2"
+snipstop-core = { workspace = true }
 sase_workspace_hack = { version = "0.1", path = "../sase_workspace_hack" }
 
 [dev-dependencies]

@@ -1511,6 +1511,216 @@ fn apply_snippet_session_event_binding_rejects_malformed_input() {
 }
 
 #[test]
+fn apply_snippet_session_event_binding_round_trips_rich_placeholder_lengths() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        module
+            .add_function(
+                wrap_pyfunction!(py_apply_snippet_session_event, &module)
+                    .unwrap(),
+            )
+            .unwrap();
+        let state = json_value_to_py(
+            py,
+            &json!({
+                "schema_version": 1,
+                "stops": [],
+                "index": 0,
+                "sessions": [],
+                "next_session_id": 0
+            }),
+        )
+        .unwrap();
+        let event = json_value_to_py(
+            py,
+            &json!({
+                "kind": "plan_rich",
+                "template": "Hello, ${1:team}!$0",
+                "line_indent": "",
+                "indent_continuation_lines": true,
+                "variables": {}
+            }),
+        )
+        .unwrap();
+        let planned = module
+            .getattr("apply_snippet_session_event")
+            .unwrap()
+            .call1((state, event))
+            .unwrap();
+        let planned = py_to_json_value(&planned).unwrap();
+        assert_eq!(planned["text"], json!("Hello, team!"));
+        assert_eq!(planned["stops"][0]["location"], json!(7));
+        assert_eq!(planned["stops"][0]["length"], json!(4));
+
+        let event = json_value_to_py(
+            py,
+            &json!({
+                "kind": "expand_rich",
+                "range_start": 10,
+                "range_end": 22,
+                "stops": planned["stops"]
+            }),
+        )
+        .unwrap();
+        let planned_state = json_value_to_py(py, &planned["state"]).unwrap();
+        let expanded = module
+            .getattr("apply_snippet_session_event")
+            .unwrap()
+            .call1((planned_state, event))
+            .unwrap();
+        let expanded = py_to_json_value(&expanded).unwrap();
+        assert_eq!(expanded["cursor_offset"], json!(17));
+        assert_eq!(expanded["cursor_length"], json!(4));
+        assert_eq!(expanded["state"]["stops"][0]["length"], json!(4));
+
+        let advance_event =
+            json_value_to_py(py, &json!({ "kind": "advance" })).unwrap();
+        let expanded_state = json_value_to_py(py, &expanded["state"]).unwrap();
+        let advanced = module
+            .getattr("apply_snippet_session_event")
+            .unwrap()
+            .call1((expanded_state, advance_event))
+            .unwrap();
+        let advanced = py_to_json_value(&advanced).unwrap();
+        assert_eq!(advanced["cursor_offset"], json!(22));
+        assert_eq!(advanced["cursor_length"], json!(0));
+
+        let retreat_event =
+            json_value_to_py(py, &json!({ "kind": "retreat" })).unwrap();
+        let advanced_state = json_value_to_py(py, &advanced["state"]).unwrap();
+        let retreated = module
+            .getattr("apply_snippet_session_event")
+            .unwrap()
+            .call1((advanced_state, retreat_event))
+            .unwrap();
+        let retreated = py_to_json_value(&retreated).unwrap();
+        assert_eq!(retreated["cursor_length"], json!(4));
+
+        let edit_event = json_value_to_py(
+            py,
+            &json!({
+                "kind": "apply_edit",
+                "edit_start": 17,
+                "edit_end": 21,
+                "inserted_len": 5
+            }),
+        )
+        .unwrap();
+        let retreated_state =
+            json_value_to_py(py, &retreated["state"]).unwrap();
+        let edited = module
+            .getattr("apply_snippet_session_event")
+            .unwrap()
+            .call1((retreated_state, edit_event))
+            .unwrap();
+        let edited = py_to_json_value(&edited).unwrap();
+        assert_eq!(edited["state"]["stops"][0]["length"], json!(5));
+
+        let nested_event = json_value_to_py(
+            py,
+            &json!({
+                "kind": "expand_rich",
+                "range_start": 18,
+                "range_end": 20,
+                "stops": [{ "index": 1, "location": 0, "length": 0 }]
+            }),
+        )
+        .unwrap();
+        let edited_state = json_value_to_py(py, &edited["state"]).unwrap();
+        let nested = module
+            .getattr("apply_snippet_session_event")
+            .unwrap()
+            .call1((edited_state, nested_event))
+            .unwrap();
+        let nested = py_to_json_value(&nested).unwrap();
+        assert_eq!(nested["state"]["sessions"].as_array().unwrap().len(), 2);
+    });
+}
+
+#[test]
+fn snipstop_python_bindings_load_scope_and_validate_suffix_triggers() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        module
+            .add_function(
+                wrap_pyfunction!(py_load_snipstop_catalog, &module).unwrap(),
+            )
+            .unwrap();
+        module
+            .add_function(
+                wrap_pyfunction!(py_validate_snippet_trigger_for_mode, &module)
+                    .unwrap(),
+            )
+            .unwrap();
+
+        let temp = tempfile::tempdir().unwrap();
+        let config_path = temp.path().join("snippets.yml");
+        fs::write(
+            &config_path,
+            "version: 1\nsnippets:\n  demo: 'Hello $1$0'\n  --:\n    body: '—$0'\n    match: suffix\nscopes:\n  sase:\n    greet: 'Hello ${1:team}!$0'\n",
+        )
+        .unwrap();
+        let request = json_value_to_py(
+            py,
+            &json!({ "config_path": config_path, "project_dir": temp.path() }),
+        )
+        .unwrap();
+        let loaded = module
+            .getattr("load_snipstop_catalog")
+            .unwrap()
+            .call1((request,))
+            .unwrap();
+        let loaded = py_to_json_value(&loaded).unwrap();
+        assert!(loaded["entries"].as_array().unwrap().iter().any(|entry| {
+            entry["trigger"] == "greet" && entry["scope"] == "sase"
+        }));
+        assert!(loaded["entries"].as_array().unwrap().iter().any(|entry| {
+            entry["trigger"] == "--" && entry["match_mode"] == "suffix"
+        }));
+
+        let validation = module
+            .getattr("validate_snippet_trigger_for_mode")
+            .unwrap()
+            .call1(("--", "suffix"))
+            .unwrap();
+        assert_eq!(
+            py_to_json_value(&validation).unwrap()["valid"],
+            json!(true)
+        );
+    });
+}
+
+#[test]
+fn register_editor_completion_exposes_the_snipstop_wire_surface() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        register_editor_completion(&module).unwrap();
+        for name in [
+            "snipstop_wire_schema_version",
+            "validate_snippet_trigger_for_mode",
+            "resolve_snipstop_config_path",
+            "resolve_snipstop_write_target",
+            "snipstop_content_digest",
+            "load_snipstop_catalog",
+            "plan_snipstop_upsert",
+            "plan_snipstop_delete",
+            "plan_snipstop_move",
+            "apply_snipstop_upsert",
+            "apply_snipstop_delete",
+            "apply_snipstop_move",
+            "retry_snipstop_chezmoi_apply",
+            "render_snipstop_entry_yaml",
+            "snipstop_lookup_trigger",
+        ] {
+            assert!(module.hasattr(name).unwrap(), "missing binding {name}");
+        }
+    });
+}
+
+#[test]
 fn catalog_options_accept_only_macro_keys() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {

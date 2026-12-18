@@ -157,6 +157,7 @@ pub mod sidecar_publication;
 pub mod snippet_catalog;
 pub mod snippet_session;
 pub mod snippet_variables;
+pub mod snipstop_bridge;
 pub mod source_language;
 pub mod staged_handoff;
 pub mod status;

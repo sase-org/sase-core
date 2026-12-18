@@ -15,6 +15,7 @@ use sase_core::macro_catalog::{
 };
 
 use crate::json_bridge::{json_value_to_py, py_to_json_value, serialize_to_py};
+use serde::de::DeserializeOwned;
 
 use pyo3::wrap_pyfunction;
 
@@ -108,6 +109,222 @@ fn py_validate_snippet_trigger(
         PyValueError::new_err(format!("internal serialize error: {error}"))
     })?;
     json_value_to_py(py, &value)
+}
+
+#[pyfunction]
+#[pyo3(name = "snipstop_wire_schema_version")]
+fn py_snipstop_wire_schema_version() -> u32 {
+    sase_core::snipstop_bridge::SNIPSTOP_WIRE_SCHEMA_VERSION
+}
+
+#[pyfunction]
+#[pyo3(name = "validate_snippet_trigger_for_mode")]
+#[pyo3(signature = (trigger, match_mode = "word"))]
+fn py_validate_snippet_trigger_for_mode(
+    py: Python<'_>,
+    trigger: &str,
+    match_mode: &str,
+) -> PyResult<PyObject> {
+    let validation =
+        sase_core::snipstop_bridge::validate_snippet_trigger_for_mode(
+            trigger, match_mode,
+        )
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    serialize_to_py(py, &validation)
+}
+
+#[pyfunction]
+#[pyo3(name = "resolve_snipstop_config_path")]
+#[pyo3(signature = (explicit = None))]
+fn py_resolve_snipstop_config_path(
+    py: Python<'_>,
+    explicit: Option<&str>,
+) -> PyResult<PyObject> {
+    let response =
+        sase_core::snipstop_bridge::resolve_snipstop_config_path(explicit)
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    serialize_to_py(py, &response)
+}
+
+#[pyfunction]
+#[pyo3(name = "resolve_snipstop_write_target")]
+fn py_resolve_snipstop_write_target(
+    py: Python<'_>,
+    read_path: &str,
+    use_chezmoi: bool,
+) -> PyResult<PyObject> {
+    let response = sase_core::snipstop_bridge::resolve_snipstop_write_target(
+        read_path,
+        use_chezmoi,
+    )
+    .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    serialize_to_py(py, &response)
+}
+
+#[pyfunction]
+#[pyo3(name = "snipstop_content_digest")]
+fn py_snipstop_content_digest(data: &Bound<'_, PyAny>) -> PyResult<String> {
+    if let Ok(text) = data.extract::<String>() {
+        return Ok(sase_core::snipstop_bridge::snipstop_content_digest(
+            text.as_bytes(),
+        ));
+    }
+    let bytes = data.downcast::<PyBytes>().map_err(|_| {
+        PyValueError::new_err("content digest input must be str or bytes")
+    })?;
+    Ok(sase_core::snipstop_bridge::snipstop_content_digest(
+        bytes.as_bytes(),
+    ))
+}
+
+#[pyfunction]
+#[pyo3(name = "load_snipstop_catalog")]
+fn py_load_snipstop_catalog(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let request = decode_snipstop_request(request)?;
+    let response = sase_core::snipstop_bridge::load_snipstop_catalog(&request)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    serialize_to_py(py, &response)
+}
+
+#[pyfunction]
+#[pyo3(name = "plan_snipstop_upsert")]
+fn py_plan_snipstop_upsert(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let request = decode_snipstop_request(request)?;
+    let response =
+        sase_core::snipstop_bridge::plan_snipstop_upsert(&request)
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    serialize_to_py(py, &response)
+}
+
+#[pyfunction]
+#[pyo3(name = "plan_snipstop_delete")]
+fn py_plan_snipstop_delete(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let request = decode_snipstop_request(request)?;
+    let response =
+        sase_core::snipstop_bridge::plan_snipstop_delete(&request)
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    serialize_to_py(py, &response)
+}
+
+#[pyfunction]
+#[pyo3(name = "plan_snipstop_move")]
+fn py_plan_snipstop_move(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let request = decode_snipstop_request(request)?;
+    let response = sase_core::snipstop_bridge::plan_snipstop_move(&request)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    serialize_to_py(py, &response)
+}
+
+#[pyfunction]
+#[pyo3(name = "apply_snipstop_upsert")]
+fn py_apply_snipstop_upsert(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let request = decode_snipstop_request(request)?;
+    let response = sase_core::snipstop_bridge::apply_snipstop_upsert(&request)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    serialize_to_py(py, &response)
+}
+
+#[pyfunction]
+#[pyo3(name = "apply_snipstop_delete")]
+fn py_apply_snipstop_delete(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let request = decode_snipstop_request(request)?;
+    let response = sase_core::snipstop_bridge::apply_snipstop_delete(&request)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    serialize_to_py(py, &response)
+}
+
+#[pyfunction]
+#[pyo3(name = "apply_snipstop_move")]
+fn py_apply_snipstop_move(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let request = decode_snipstop_request(request)?;
+    let response = sase_core::snipstop_bridge::apply_snipstop_move(&request)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    serialize_to_py(py, &response)
+}
+
+#[pyfunction]
+#[pyo3(name = "retry_snipstop_chezmoi_apply")]
+fn py_retry_snipstop_chezmoi_apply(
+    py: Python<'_>,
+    target: &str,
+) -> PyResult<PyObject> {
+    sase_core::snipstop_bridge::retry_snipstop_chezmoi_apply(target)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    serialize_to_py(py, &serde_json::json!({ "applied": true }))
+}
+
+#[pyfunction]
+#[pyo3(name = "render_snipstop_entry_yaml")]
+#[pyo3(signature = (trigger, body, match_mode = "word", capitalize = None, description = None, direct_tab = None, entry_indent = 0))]
+// This binding mirrors the flat public renderer signature; PyO3 counts `py` as an argument.
+#[allow(clippy::too_many_arguments)]
+fn py_render_snipstop_entry_yaml(
+    py: Python<'_>,
+    trigger: &str,
+    body: &str,
+    match_mode: &str,
+    capitalize: Option<bool>,
+    description: Option<String>,
+    direct_tab: Option<bool>,
+    entry_indent: usize,
+) -> PyResult<PyObject> {
+    let request = sase_core::snipstop_bridge::RenderEntryRequestWire {
+        trigger: trigger.to_string(),
+        body: body.to_string(),
+        match_mode: match_mode.to_string(),
+        capitalize,
+        description,
+        direct_tab,
+        entry_indent,
+    };
+    let lines =
+        sase_core::snipstop_bridge::render_snipstop_entry_yaml(&request)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    serialize_to_py(py, &lines)
+}
+
+#[pyfunction]
+#[pyo3(name = "snipstop_lookup_trigger")]
+fn py_snipstop_lookup_trigger(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let request = decode_snipstop_request(request)?;
+    let response =
+        sase_core::snipstop_bridge::snipstop_lookup_trigger(&request)
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    serialize_to_py(py, &response)
+}
+
+fn decode_snipstop_request<T: DeserializeOwned>(
+    request: &Bound<'_, PyDict>,
+) -> PyResult<T> {
+    serde_json::from_value(py_to_json_value(request.as_any())?).map_err(
+        |error| {
+            PyValueError::new_err(format!("invalid Snipstop request: {error}"))
+        },
+    )
 }
 
 #[pyfunction]
@@ -1166,6 +1383,21 @@ pub(crate) fn register_editor_completion(
 ) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_compose_snippet_catalog, m)?)?;
     m.add_function(wrap_pyfunction!(py_validate_snippet_trigger, m)?)?;
+    m.add_function(wrap_pyfunction!(py_snipstop_wire_schema_version, m)?)?;
+    m.add_function(wrap_pyfunction!(py_validate_snippet_trigger_for_mode, m)?)?;
+    m.add_function(wrap_pyfunction!(py_resolve_snipstop_config_path, m)?)?;
+    m.add_function(wrap_pyfunction!(py_resolve_snipstop_write_target, m)?)?;
+    m.add_function(wrap_pyfunction!(py_snipstop_content_digest, m)?)?;
+    m.add_function(wrap_pyfunction!(py_load_snipstop_catalog, m)?)?;
+    m.add_function(wrap_pyfunction!(py_plan_snipstop_upsert, m)?)?;
+    m.add_function(wrap_pyfunction!(py_plan_snipstop_delete, m)?)?;
+    m.add_function(wrap_pyfunction!(py_plan_snipstop_move, m)?)?;
+    m.add_function(wrap_pyfunction!(py_apply_snipstop_upsert, m)?)?;
+    m.add_function(wrap_pyfunction!(py_apply_snipstop_delete, m)?)?;
+    m.add_function(wrap_pyfunction!(py_apply_snipstop_move, m)?)?;
+    m.add_function(wrap_pyfunction!(py_retry_snipstop_chezmoi_apply, m)?)?;
+    m.add_function(wrap_pyfunction!(py_render_snipstop_entry_yaml, m)?)?;
+    m.add_function(wrap_pyfunction!(py_snipstop_lookup_trigger, m)?)?;
     m.add_function(wrap_pyfunction!(py_load_editor_snippet_catalog, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_editor_snippet_catalog_wire_schema_version,
