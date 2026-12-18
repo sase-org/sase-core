@@ -93,6 +93,8 @@ pub struct ProjectStatsOutputWire {
     pub plans_committed: Option<u64>,
     pub plans_epic: Option<u64>,
     pub plans_tale: Option<u64>,
+    #[serde(default)]
+    pub plans_legend: Option<u64>,
     pub models: Vec<ProjectStatsModelWire>,
     pub commit_coverage: ProjectStatsCoverageWire,
     pub plan_coverage: ProjectStatsCoverageWire,
@@ -138,6 +140,8 @@ pub struct ProjectStatsPlanCountsWire {
     pub plans_committed: Option<u64>,
     pub plans_epic: Option<u64>,
     pub plans_tale: Option<u64>,
+    #[serde(default)]
+    pub plans_legend: Option<u64>,
 }
 
 /// Lifetime history, independent of the requested Output date range.
@@ -237,6 +241,8 @@ pub struct ProjectStatsModelWire {
     pub plans: Option<u64>,
     pub plans_epic: Option<u64>,
     pub plans_tale: Option<u64>,
+    #[serde(default)]
+    pub plans_legend: Option<u64>,
     pub unknown_reasons: Vec<String>,
 }
 

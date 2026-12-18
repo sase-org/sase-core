@@ -20,6 +20,7 @@ struct PlanCounts {
     plans: u64,
     epic: u64,
     tale: u64,
+    legend: u64,
 }
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -115,6 +116,7 @@ pub(crate) fn unavailable_output(
         plans_committed: None,
         plans_epic: None,
         plans_tale: None,
+        plans_legend: None,
         models: Vec::new(),
         commit_coverage,
         plan_coverage: ProjectStatsCoverageWire::default(),
@@ -172,6 +174,7 @@ pub(crate) fn model_table(
                 plans: None,
                 plans_epic: None,
                 plans_tale: None,
+                plans_legend: None,
                 unknown_reasons: Vec::new(),
             }
         })
@@ -194,6 +197,7 @@ pub(crate) fn model_table(
         plans: None,
         plans_epic: None,
         plans_tale: None,
+        plans_legend: None,
         unknown_reasons: unknown_reasons.keys().cloned().collect(),
     });
     rows.push(ProjectStatsModelWire {
@@ -205,6 +209,7 @@ pub(crate) fn model_table(
         plans: None,
         plans_epic: None,
         plans_tale: None,
+        plans_legend: None,
         unknown_reasons: Vec::new(),
     });
     rows
@@ -231,6 +236,7 @@ pub(crate) fn output_from_attributions(
         plans_committed: None,
         plans_epic: None,
         plans_tale: None,
+        plans_legend: None,
         models: model_table(attributions),
         commit_coverage,
         plan_coverage: ProjectStatsCoverageWire::default(),
@@ -248,6 +254,7 @@ pub(crate) fn apply_plan_measurement(
     output.plans_committed = plans.counts.plans_committed;
     output.plans_epic = plans.counts.plans_epic;
     output.plans_tale = plans.counts.plans_tale;
+    output.plans_legend = plans.counts.plans_legend;
     output.plan_coverage = plans.coverage.clone();
     if plans.measured {
         output.models =
@@ -281,6 +288,7 @@ fn merge_model_plan_counts(
         match item.tier {
             PlanTier::Epic => bucket.epic += 1,
             PlanTier::Tale => bucket.tale += 1,
+            PlanTier::Legend => bucket.legend += 1,
         }
     }
 
@@ -319,6 +327,7 @@ fn merge_model_plan_counts(
             plans: Some(counts.plans),
             plans_epic: Some(counts.epic),
             plans_tale: Some(counts.tale),
+            plans_legend: Some(counts.legend),
             unknown_reasons: Vec::new(),
         });
     }
@@ -344,6 +353,7 @@ fn merge_model_plan_counts(
                 plans: Some(unknown.plans),
                 plans_epic: Some(unknown.epic),
                 plans_tale: Some(unknown.tale),
+                plans_legend: Some(unknown.legend),
                 unknown_reasons: Vec::new(),
             },
         );
@@ -361,6 +371,7 @@ fn merge_model_plan_counts(
             plans: Some(no_agent.plans),
             plans_epic: Some(no_agent.epic),
             plans_tale: Some(no_agent.tale),
+            plans_legend: Some(no_agent.legend),
             unknown_reasons: Vec::new(),
         });
     }
@@ -372,6 +383,7 @@ fn fill_plan_counts(row: &mut ProjectStatsModelWire, counts: &PlanCounts) {
     row.plans = Some(counts.plans);
     row.plans_epic = Some(counts.epic);
     row.plans_tale = Some(counts.tale);
+    row.plans_legend = Some(counts.legend);
 }
 
 pub(crate) fn attribution_coverage(
@@ -551,14 +563,16 @@ fn check_plan_invariants(
     };
     let epic = output.plans_epic.unwrap_or(0);
     let tale = output.plans_tale.unwrap_or(0);
-    if epic + tale != plans {
+    let legend = output.plans_legend.unwrap_or(0);
+    if epic + tale + legend != plans {
         return Err(format!(
-            "plan epic {epic} plus tale {tale} do not sum to {plans}"
+            "plan epic {epic} plus tale {tale} plus legend {legend} do not sum to {plans}"
         ));
     }
     let mut plan_sum = 0;
     let mut epic_sum = 0;
     let mut tale_sum = 0;
+    let mut legend_sum = 0;
     for row in &output.models {
         let row_plans = row.plans.ok_or_else(|| {
             "measured plans require every model row to carry plan counts"
@@ -567,15 +581,16 @@ fn check_plan_invariants(
         plan_sum += row_plans;
         epic_sum += row.plans_epic.unwrap_or(0);
         tale_sum += row.plans_tale.unwrap_or(0);
+        legend_sum += row.plans_legend.unwrap_or(0);
     }
     if plan_sum != plans {
         return Err(format!(
             "model plan rows sum to {plan_sum}, expected {plans}"
         ));
     }
-    if epic_sum != epic || tale_sum != tale {
+    if epic_sum != epic || tale_sum != tale || legend_sum != legend {
         return Err(
-            "model epic/tale plan subtotals do not match output totals"
+            "model epic/tale/legend plan subtotals do not match output totals"
                 .to_owned(),
         );
     }

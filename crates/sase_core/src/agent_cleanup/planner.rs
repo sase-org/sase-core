@@ -39,6 +39,7 @@ const DISMISSABLE_STATUSES: &[&str] = &[
     "TALE DONE",
     "PLAN REJECTED",
     "EPIC CREATED",
+    "LEGEND CREATED",
     // Repeat-chain STOP: a terminal, non-error slot skipped by a
     // predecessor's STOP. Dismissable like other finished rows; mirrors the
     // Python TUI ``DISMISSABLE_STATUSES``.
@@ -1879,6 +1880,7 @@ mod tests {
         // cleanup planner so a tale finishing also surfaces ``x dismiss``.
         assert!(is_dismissable_status("TALE DONE"));
         assert!(is_dismissable_status("PLAN DONE"));
+        assert!(is_dismissable_status("LEGEND CREATED"));
         assert!(!is_dismissable_status("TALE APPROVED"));
         assert!(!is_dismissable_status("RUNNING"));
     }

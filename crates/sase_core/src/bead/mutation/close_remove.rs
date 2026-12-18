@@ -692,7 +692,7 @@ fn close_one_and_delegated_parent(
     {
         return Ok(true);
     }
-    if delegated_task_parent && !delegated_child_done {
+    if !delegated_child_done {
         return Ok(true);
     }
     let children = view.children(parent_id)?;
@@ -702,12 +702,10 @@ fn close_one_and_delegated_parent(
     if !all_children_closed {
         return Ok(true);
     }
-    if delegated_task_parent
-        && !children.iter().any(|candidate| {
-            candidate.issue_type == IssueTypeWire::Plan
-                && candidate.resolution == Some(BeadResolutionWire::Done)
-        })
-    {
+    if !children.iter().any(|candidate| {
+        candidate.issue_type == IssueTypeWire::Plan
+            && candidate.resolution == Some(BeadResolutionWire::Done)
+    }) {
         return Ok(true);
     }
 

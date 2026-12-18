@@ -24,13 +24,14 @@ use crate::project_stats::wire::{
 
 use super::FacetContext;
 
-const PLANS_CACHE_SCHEMA_VERSION: u32 = 3;
+const PLANS_CACHE_SCHEMA_VERSION: u32 = 4;
 const MAX_PLAN_COMMITS: usize = 500_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanTier {
     Epic,
     Tale,
+    Legend,
 }
 
 #[derive(Debug, Clone)]
@@ -152,11 +153,16 @@ pub(crate) fn measure(context: &FacetContext<'_>) -> PlanMeasurement {
     let mut attributions = Vec::with_capacity(in_range.len());
     let mut epic = 0;
     let mut tale = 0;
+    let mut legend = 0;
     for record in in_range {
         let tier = match record.tier.as_str() {
             "epic" => {
                 epic += 1;
                 PlanTier::Epic
+            }
+            "legend" => {
+                legend += 1;
+                PlanTier::Legend
             }
             _ => {
                 tale += 1;
@@ -177,6 +183,7 @@ pub(crate) fn measure(context: &FacetContext<'_>) -> PlanMeasurement {
         plans_committed: Some(attributions.len() as u64),
         plans_epic: Some(epic),
         plans_tale: Some(tale),
+        plans_legend: Some(legend),
     };
     let coverage = plan_coverage(&attributions);
     PlanMeasurement {
@@ -203,10 +210,12 @@ pub(crate) fn combine(parts: &[PlanMeasurement]) -> Option<PlanMeasurement> {
     let mut committed = 0;
     let mut epic = 0;
     let mut tale = 0;
+    let mut legend = 0;
     for part in parts {
         committed += part.counts.plans_committed.unwrap_or(0);
         epic += part.counts.plans_epic.unwrap_or(0);
         tale += part.counts.plans_tale.unwrap_or(0);
+        legend += part.counts.plans_legend.unwrap_or(0);
         attributions.extend(part.attributions.iter().cloned());
         issues.extend(part.issues.iter().cloned());
         source_tokens.extend(part.source_tokens.iter().cloned());
@@ -216,6 +225,7 @@ pub(crate) fn combine(parts: &[PlanMeasurement]) -> Option<PlanMeasurement> {
             plans_committed: Some(committed),
             plans_epic: Some(epic),
             plans_tale: Some(tale),
+            plans_legend: Some(legend),
         },
         coverage: plan_coverage(&attributions),
         attributions,
@@ -374,7 +384,7 @@ fn record_from_blob(
         .map(parse_frontmatter_map)
         .unwrap_or_default();
     let tier = map.get("tier").map(|value| value.trim().to_lowercase())?;
-    if tier != "tale" && tier != "epic" {
+    if tier != "tale" && tier != "epic" && tier != "legend" {
         return None;
     }
     Some(CachedPlanRecord {
@@ -522,6 +532,7 @@ fn empty_measured(
             plans_committed: Some(0),
             plans_epic: Some(0),
             plans_tale: Some(0),
+            plans_legend: Some(0),
         },
         attributions: Vec::new(),
         coverage: ProjectStatsCoverageWire {

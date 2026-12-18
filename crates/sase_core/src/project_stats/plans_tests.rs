@@ -109,7 +109,11 @@ fn sidecar_root_counts_plans_that_exceed_one_blob_batch() {
     let padding = "x".repeat(4000);
     let files: Vec<(String, String)> = (0..6)
         .map(|index| {
-            let tier = if index < 2 { "epic" } else { "tale" };
+            let tier = match index {
+                0 | 1 => "epic",
+                2 => "legend",
+                _ => "tale",
+            };
             let mut text = plan_markdown(tier, Some("openai/gpt"), None, None);
             text.push_str(&padding);
             (format!("202610/plan-{index}.md"), text)
@@ -134,7 +138,8 @@ fn sidecar_root_counts_plans_that_exceed_one_blob_batch() {
     let output = response.projects[0].output.as_ref().unwrap();
     assert_eq!(output.plans_committed, Some(6));
     assert_eq!(output.plans_epic, Some(2));
-    assert_eq!(output.plans_tale, Some(4));
+    assert_eq!(output.plans_tale, Some(3));
+    assert_eq!(output.plans_legend, Some(1));
     assert!(response.issues.iter().all(|issue| {
         issue.code != "plans_unavailable" && issue.code != "plans_truncated"
     }));

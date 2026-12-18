@@ -14,18 +14,19 @@
 pub fn status_bucket_for_status(canonical_status: &str) -> &'static str {
     match canonical_status {
         "DONE" | "PLAN DONE" | "TALE DONE" | "PLAN REJECTED"
-        | "EPIC CREATED" | "STOPPED" | "FEEDBACK" => "Done",
-        "EPIC" | "TALE" | "PLAN" | "QUESTION" | "HIJACKED" | "INTERRUPTED" => {
-            "Stopped"
-        }
+        | "EPIC CREATED" | "LEGEND CREATED" | "STOPPED" | "FEEDBACK" => "Done",
+        "EPIC" | "TALE" | "PLAN" | "LEGEND" | "QUESTION" | "HIJACKED"
+        | "INTERRUPTED" => "Stopped",
         "STARTING" => "Starting",
-        "PLAN APPROVED" | "TALE APPROVED" | "WORKING PLAN" | "WORKING TALE"
-        | "ANSWERED" | "ESCALATED" | "CONTINUED" => "Running",
+        "PLAN APPROVED" | "TALE APPROVED" | "EPIC APPROVED"
+        | "LEGEND APPROVED" | "WORKING PLAN" | "WORKING TALE" | "ANSWERED"
+        | "ESCALATED" | "CONTINUED" => "Running",
         "QUEUED" => "Queued",
         "WAITING" => "Waiting",
         "NOT ADOPTED" => "Failed",
         _ if canonical_status == "PLAN FAILED"
             || canonical_status == "EPIC FAILED"
+            || canonical_status == "LEGEND FAILED"
             || canonical_status.starts_with("FAILED") =>
         {
             "Failed"
@@ -59,6 +60,7 @@ mod tests {
             "TALE DONE",
             "PLAN REJECTED",
             "EPIC CREATED",
+            "LEGEND CREATED",
             "STOPPED",
             "FEEDBACK",
         ] {
@@ -72,6 +74,7 @@ mod tests {
             "EPIC",
             "TALE",
             "PLAN",
+            "LEGEND",
             "QUESTION",
             "HIJACKED",
             "INTERRUPTED",
@@ -84,6 +87,7 @@ mod tests {
     fn handoff_and_transient_statuses_bucket_as_running() {
         for status in [
             "PLAN APPROVED",
+            "LEGEND APPROVED",
             "TALE APPROVED",
             "WORKING PLAN",
             "WORKING TALE",
@@ -108,7 +112,13 @@ mod tests {
 
     #[test]
     fn failure_statuses_bucket_as_failed() {
-        for status in ["FAILED", "FAILED RETRY", "PLAN FAILED", "EPIC FAILED"] {
+        for status in [
+            "FAILED",
+            "FAILED RETRY",
+            "PLAN FAILED",
+            "EPIC FAILED",
+            "LEGEND FAILED",
+        ] {
             assert_eq!(status_bucket_for_status(status), "Failed", "{status}");
         }
     }

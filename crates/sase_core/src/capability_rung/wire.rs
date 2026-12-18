@@ -29,6 +29,8 @@ pub enum EscalationTrigger {
     TalePlan,
     /// An epic plan proposal.
     EpicPlan,
+    /// A legend plan proposal.
+    LegendPlan,
     /// A stranded work episode.
     Strand,
     /// An explicitly requested voluntary escalation.
@@ -67,6 +69,8 @@ pub struct CapabilityFloorsWire {
     pub tale_plan: Option<String>,
     #[serde(default)]
     pub epic_plan: Option<String>,
+    #[serde(default)]
+    pub legend_plan: Option<String>,
     #[serde(default)]
     pub strand: Option<String>,
     #[serde(default)]

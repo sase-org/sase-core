@@ -24,6 +24,7 @@ fn floor_for(
         EscalationTrigger::Question => policy.floors.question.as_deref(),
         EscalationTrigger::TalePlan => policy.floors.tale_plan.as_deref(),
         EscalationTrigger::EpicPlan => policy.floors.epic_plan.as_deref(),
+        EscalationTrigger::LegendPlan => policy.floors.legend_plan.as_deref(),
         EscalationTrigger::Strand => policy.floors.strand.as_deref(),
         EscalationTrigger::Voluntary => policy.floors.voluntary.as_deref(),
     }?;
@@ -59,11 +60,12 @@ pub fn capability_policy_digest(policy: &CapabilityPolicyWire) -> String {
         CrossProviderPolicy::SameProviderOnly => "same_provider_only",
     };
     format!(
-        "v1:ladder={};floors=q:{}:t:{}:e:{}:s:{}:v:{};top={};cross={};pinned={};pipe={}/{};budget={}/{}",
+        "v1:ladder={};floors=q:{}:t:{}:e:{}:l:{}:s:{}:v:{};top={};cross={};pinned={};pipe={}/{};budget={}/{}",
         ladder.join(","),
         floor(&policy.floors.question),
         floor(&policy.floors.tale_plan),
         floor(&policy.floors.epic_plan),
+        floor(&policy.floors.legend_plan),
         floor(&policy.floors.strand),
         floor(&policy.floors.voluntary),
         policy.top_models.join(","),
@@ -368,6 +370,7 @@ mod tests {
                 question: Some(floor.to_owned()),
                 tale_plan: Some("@large".to_owned()),
                 epic_plan: Some("@large".to_owned()),
+                legend_plan: None,
                 strand: Some("@xlarge".to_owned()),
                 voluntary: Some("@xlarge".to_owned()),
             },
@@ -670,6 +673,24 @@ mod tests {
             floor_policy,
         );
         assert_eq!(out.verdict, EscalationVerdict::Escalate);
+    }
+
+    #[test]
+    fn legend_plan_floor_escalates_and_is_in_the_policy_digest() {
+        let mut floor_policy = policy("@large");
+        floor_policy.floors.legend_plan = Some("@xlarge".to_owned());
+        let out = decide(
+            EscalationTrigger::LegendPlan,
+            facts(Some("medium"), Some("claude"), Some("sonnet"), Some("high")),
+            floor_policy.clone(),
+        );
+        assert_eq!(out.verdict, EscalationVerdict::Escalate);
+        assert_eq!(out.to_rung.as_deref(), Some("@xlarge"));
+        assert!(out
+            .policy_digest
+            .contains("floors=q:@large:t:@large:e:@large:l:@xlarge:"));
+        floor_policy.floors.legend_plan = Some("@large".to_owned());
+        assert_ne!(capability_policy_digest(&floor_policy), out.policy_digest);
     }
 
     #[test]

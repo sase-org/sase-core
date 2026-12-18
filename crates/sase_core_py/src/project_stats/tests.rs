@@ -134,6 +134,7 @@ fn project_stats_query_round_trips_a_nontrivial_repo() {
         assert_eq!(value["schema_version"], json!(1));
         assert_eq!(value["projects"][0]["output"]["commits"], json!(1));
         assert_eq!(value["projects"][0]["output"]["agent_commits"], json!(1));
+        assert_eq!(value["projects"][0]["output"]["plans_legend"], json!(0));
         assert!(value["projects"][0]["code"].is_null());
         assert!(value["projects"][0]["runs"].is_null());
         assert!(value["projects"][0]["output"]["commits"].is_number());

@@ -13,6 +13,7 @@ fn auto_subject(gate_kind: &str) -> &str {
     match gate_kind {
         "plan" => "tale",
         "epic_plan" => "epic",
+        "legend_plan" => "legend",
         "question" => "question",
         _ => gate_kind,
     }
@@ -23,6 +24,7 @@ fn ask_subject(gate_kind: &str) -> &str {
     match gate_kind {
         "plan" => "tale plan",
         "epic_plan" => "epic plan",
+        "legend_plan" => "legend plan",
         "question" => "question",
         _ => gate_kind,
     }

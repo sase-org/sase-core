@@ -371,6 +371,7 @@ pub fn escalation_trigger_class(
         EscalationTrigger::Question
         | EscalationTrigger::TalePlan
         | EscalationTrigger::EpicPlan
+        | EscalationTrigger::LegendPlan
         | EscalationTrigger::Voluntary => {
             super::wire::EscalationTriggerClass::SessionBoundary
         }

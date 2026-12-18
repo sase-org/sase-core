@@ -212,6 +212,10 @@ fn questions_and_plans_share_session_class() {
         EscalationTriggerClass::SessionBoundary
     );
     assert_eq!(
+        escalation_trigger_class(EscalationTrigger::LegendPlan),
+        EscalationTriggerClass::SessionBoundary
+    );
+    assert_eq!(
         escalation_trigger_class(EscalationTrigger::Voluntary),
         EscalationTriggerClass::SessionBoundary
     );

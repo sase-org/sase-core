@@ -514,6 +514,13 @@ fn fleet_auto_approved_routes_through_evaluate() {
     // Bare `%auto` covers both tiers.
     assert!(fleet_auto_approved(true, None, None, Some("tale")));
     assert!(fleet_auto_approved(true, None, None, Some("epic")));
+    assert!(!fleet_auto_approved(true, None, None, Some("legend")));
+    assert!(!fleet_auto_approved(
+        false,
+        Some("epic"),
+        None,
+        Some("legend")
+    ));
     // `:tale` covers tale plans only.
     assert!(fleet_auto_approved(false, Some("tale"), None, Some("tale")));
     assert!(!fleet_auto_approved(
@@ -550,6 +557,13 @@ fn fleet_auto_approved_routes_through_evaluate() {
         Some(&record),
         Some("epic")
     ));
+}
+
+#[test]
+fn legend_plan_gate_is_always_privileged() {
+    let decision = decide(Some(""), "legend_plan");
+    assert_eq!(decision.outcome, "ask");
+    assert_eq!(decision.rule, "not_auto_allowable");
 }
 
 use super::wires::AutonomyLastWire;

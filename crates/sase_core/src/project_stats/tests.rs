@@ -109,6 +109,7 @@ fn response_fixture() -> ProjectStatsResponseWire {
             plans: Some(2),
             plans_epic: Some(1),
             plans_tale: Some(1),
+            plans_legend: Some(0),
             unknown_reasons: Vec::new(),
         },
         ProjectStatsModelWire {
@@ -120,6 +121,7 @@ fn response_fixture() -> ProjectStatsResponseWire {
             plans: Some(0),
             plans_epic: Some(0),
             plans_tale: Some(0),
+            plans_legend: Some(0),
             unknown_reasons: vec!["page_unpublished".to_owned()],
         },
         ProjectStatsModelWire {
@@ -131,6 +133,7 @@ fn response_fixture() -> ProjectStatsResponseWire {
             plans: Some(0),
             plans_epic: Some(0),
             plans_tale: Some(0),
+            plans_legend: Some(0),
             unknown_reasons: Vec::new(),
         },
     ];
@@ -141,6 +144,7 @@ fn response_fixture() -> ProjectStatsResponseWire {
         plans_committed: Some(2),
         plans_epic: Some(1),
         plans_tale: Some(1),
+        plans_legend: Some(0),
         models: models.clone(),
         commit_coverage: coverage(),
         plan_coverage: ProjectStatsCoverageWire {

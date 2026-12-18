@@ -212,6 +212,87 @@ fn closing_child_epic_closes_completed_parent_phase() {
 }
 
 #[test]
+fn canceled_or_superseded_child_epics_leave_parent_phase_open() {
+    run_dual_mode_test(|_mode| {
+        for resolution in
+            [BeadResolutionWire::Canceled, BeadResolutionWire::Superseded]
+        {
+            let temp = tempdir();
+            let beads_dir = temp.path().join("sdd/beads");
+            fs::create_dir_all(&beads_dir).unwrap();
+            save_config(&beads_dir, &default_config("sase", "")).unwrap();
+            fs::write(
+                beads_dir.join("issues.jsonl"),
+                [
+                    issue(
+                        "sase-1",
+                        "Root epic",
+                        "plan",
+                        None,
+                        "open",
+                        "2026-01-01T00:00:00Z",
+                    ),
+                    issue(
+                        "sase-1.1",
+                        "Delegated phase",
+                        "phase",
+                        Some("sase-1"),
+                        "open",
+                        "2026-01-01T00:01:00Z",
+                    ),
+                    issue(
+                        "sase-1.1.1",
+                        "Child epic",
+                        "plan",
+                        Some("sase-1.1"),
+                        "open",
+                        "2026-01-01T00:02:00Z",
+                    ),
+                    issue(
+                        "sase-1.1.1.1",
+                        "Child phase",
+                        "phase",
+                        Some("sase-1.1.1"),
+                        "open",
+                        "2026-01-01T00:03:00Z",
+                    ),
+                ]
+                .join("\n")
+                    + "\n",
+            )
+            .unwrap();
+
+            close_issues(
+                &beads_dir,
+                &["sase-1.1.1.1".to_string()],
+                Some("child phase complete".to_string()),
+                Some(BeadResolutionWire::Done),
+                false,
+                Some("2026-01-01T12:00:00Z".to_string()),
+            )
+            .unwrap();
+            close_issues(
+                &beads_dir,
+                &["sase-1.1.1".to_string()],
+                Some("child epic did not land".to_string()),
+                Some(resolution.clone()),
+                false,
+                Some("2026-01-02T00:00:00Z".to_string()),
+            )
+            .unwrap();
+
+            let store = MutableStore::load(&beads_dir).unwrap();
+            assert_eq!(
+                store.get_issue("sase-1.1").unwrap().status,
+                StatusWire::Open,
+                "resolution {resolution:?} must not auto-close the phase"
+            );
+        }
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
 fn open_sibling_delegated_work_keeps_parent_phase_open() {
     run_dual_mode_test(|_mode| {
         let temp = tempdir();

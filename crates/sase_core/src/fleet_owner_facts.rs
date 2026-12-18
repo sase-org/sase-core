@@ -128,7 +128,8 @@ impl OwnerFileObserver for InjectedOwnerFilesWire {
 
 fn normalize_plan_tier(value: &str) -> Option<String> {
     let normalized = value.trim().to_ascii_lowercase();
-    matches!(normalized.as_str(), "tale" | "epic").then_some(normalized)
+    matches!(normalized.as_str(), "tale" | "epic" | "legend")
+        .then_some(normalized)
 }
 
 fn plan_tier_from_content(content: &str) -> Option<String> {
@@ -350,7 +351,15 @@ fn plan_status(
     plan_tier: Option<&str>,
     plan_committed: Option<bool>,
 ) -> Option<&'static str> {
-    if matches!(plan_action, Some("failed" | "epic_failed")) {
+    if matches!(
+        plan_action,
+        Some("failed" | "epic_failed" | "legend_failed")
+    ) {
+        if plan_tier == Some("legend")
+            && matches!(plan_action, Some("epic_failed" | "legend_failed"))
+        {
+            return Some("LEGEND FAILED");
+        }
         return Some(if plan_action == Some("epic_failed") {
             "EPIC FAILED"
         } else {
@@ -362,6 +371,9 @@ fn plan_status(
             Some("commit") if plan_committed == Some(false) => None,
             Some("commit") => Some("PLAN COMMITTED"),
             Some("tale") => Some("TALE APPROVED"),
+            Some("epic") if plan_tier == Some("legend") => {
+                Some("LEGEND APPROVED")
+            }
             Some("epic") => Some("EPIC APPROVED"),
             _ => Some("PLAN APPROVED"),
         };
@@ -370,6 +382,7 @@ fn plan_status(
         return Some(match plan_tier {
             Some("tale") => "TALE",
             Some("epic") => "EPIC",
+            Some("legend") => "LEGEND",
             _ => "PLAN",
         });
     }
@@ -461,7 +474,7 @@ pub fn derive_owner_record_facts(
                 && record.done.is_none()
                 && liveness == OwnerLivenessWire::Alive;
         }
-        if plan_submitted && !meta.plan_approved && !auto_approved {
+        if plan_submitted {
             plan_tier = files.plan_tier(record);
         }
         if eligible {
@@ -698,6 +711,28 @@ mod tests {
             derive(&record(meta), &Files::default()).status,
             "EPIC FAILED"
         );
+
+        let mut legend = AgentMetaWire {
+            plan: true,
+            plan_approved: true,
+            plan_action: Some("epic".into()),
+            plan_submitted_at: vec!["2026-09-20T06:00:00Z".into()],
+            ..Default::default()
+        };
+        let legend_files = Files {
+            tier: Some("legend"),
+            ..Files::default()
+        };
+        assert_eq!(
+            derive(&record(legend.clone()), &legend_files).status,
+            "LEGEND APPROVED"
+        );
+        legend.plan_approved = false;
+        legend.plan_action = Some("epic_failed".into());
+        assert_eq!(
+            derive(&record(legend), &legend_files).status,
+            "LEGEND FAILED"
+        );
     }
 
     #[test]
@@ -715,6 +750,11 @@ mod tests {
         assert_eq!(derived.status, "TALE");
         assert_eq!(derived.facts.plan_tier.as_deref(), Some("tale"));
         assert_eq!(derived.facts.plan_submitted_at_unix.len(), 1);
+        let legend = Files {
+            tier: Some("legend"),
+            ..Default::default()
+        };
+        assert_eq!(derive(&record(meta.clone()), &legend).status, "LEGEND");
         assert_eq!(
             derive(&record(meta.clone()), &Files::default()).status,
             "PLAN"

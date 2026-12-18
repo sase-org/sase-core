@@ -32,6 +32,7 @@ const PRIVILEGED_KINDS: &[&str] = &[
     "flag_triage",
     "bead_stale_cleanup",
     "plugins_required",
+    "legend_plan",
 ];
 
 fn ask(
@@ -158,7 +159,7 @@ pub fn evaluate(
 /// `approve`/`action` are the scanned legacy wire fields and `record` the
 /// scanned `autonomy` record, if present. `plan_tier` is `tale`, `epic`,
 /// or `None` when unreadable; an unreadable tier falls back to the legacy
-/// boolean so facts never go missing.
+/// boolean so facts never go missing. Legend plans always require human review.
 pub fn fleet_auto_approved(
     approve: bool,
     action: Option<&str>,
@@ -169,6 +170,7 @@ pub fn fleet_auto_approved(
     let gate_kind = match plan_tier {
         Some("tale") => "plan",
         Some("epic") => "epic_plan",
+        Some("legend") => "legend_plan",
         _ => return legacy_bool,
     };
     let owned;
