@@ -17,6 +17,9 @@ pub fn prune_provider_usage_history(
     retention_days: u32,
     now: f64,
 ) -> Result<(), String> {
+    if !now.is_finite() || now <= 0.0 {
+        return Err("current timestamp must be finite and positive".to_string());
+    }
     let path = provider_usage_history_path(sase_home);
     if !path.exists() {
         return Ok(());

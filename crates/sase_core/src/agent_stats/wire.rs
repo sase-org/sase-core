@@ -58,6 +58,9 @@ pub struct AgentRunStatsRequestWire {
     /// Exact artifact-index project name to include, or every project.
     #[serde(default)]
     pub project: Option<String>,
+    /// Exact normalized LLM provider name to include, or every provider.
+    #[serde(default)]
+    pub provider: Option<String>,
     /// Maximum number of Patch work rows returned.
     #[serde(default = "default_work_top_n")]
     pub work_top_n: u32,
@@ -632,7 +635,24 @@ mod tests {
         assert_eq!(decoded.macro_top_n, 40);
         assert_eq!(decoded.macro_breakdown_top_n, 5);
         assert_eq!(decoded.macro_focus, None);
+        assert_eq!(decoded.provider, None);
         assert!(decoded.excluded_commit_repo_names.is_empty());
+    }
+
+    #[test]
+    fn run_stats_request_round_trips_provider_filter() {
+        let from_wire: AgentRunStatsRequestWire =
+            serde_json::from_value(serde_json::json!({
+                "start_ts": 1,
+                "end_ts": 2,
+                "provider": "claude",
+            }))
+            .unwrap();
+        assert_eq!(from_wire.provider.as_deref(), Some("claude"));
+        let round_tripped: AgentRunStatsRequestWire =
+            serde_json::from_value(serde_json::to_value(&from_wire).unwrap())
+                .unwrap();
+        assert_eq!(round_tripped, from_wire);
     }
 
     #[test]

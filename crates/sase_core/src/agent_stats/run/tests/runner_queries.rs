@@ -541,6 +541,7 @@ fn runner_fixed_and_all_time_empty_ranges_have_distinct_contracts() {
             bucket_seconds: 1_000_000,
             top_n: 10,
             project: None,
+            provider: None,
             work_top_n: 50,
             macro_top_n: 40,
             macro_breakdown_top_n: 5,

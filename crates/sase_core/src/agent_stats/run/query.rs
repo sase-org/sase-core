@@ -152,6 +152,11 @@ pub(super) fn query_run_stats_with_liveness(
         if !launch_in_window && !runner_candidate && !runner_handoff_carry {
             continue;
         }
+        if let Some(expected_provider) = request.provider.as_deref() {
+            if normalized(row.provider.as_deref()) != expected_provider {
+                continue;
+            }
+        }
         let Ok(record) =
             serde_json::from_str::<AgentArtifactRecordWire>(&row.record_json)
         else {
@@ -163,6 +168,11 @@ pub(super) fn query_run_stats_with_liveness(
             }
             continue;
         };
+        if let Some(expected_provider) = request.provider.as_deref() {
+            if provider_key(&record, &row).provider != expected_provider {
+                continue;
+            }
+        }
         if record_is_user_hidden(&record) {
             if runner_candidate && is_runner_occupancy_record(&record) {
                 runner_stats.record_user_hidden();

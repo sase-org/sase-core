@@ -342,6 +342,122 @@ fn agent_stats_binding_round_trips_python_dict() {
 }
 
 #[test]
+fn agent_stats_binding_filters_by_normalized_provider() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let temp = temp_agent_stats_root();
+        let root = temp.path();
+        let projects = root.join("projects");
+        let codex_dir = projects.join("proj/artifacts/ace-run/20260710010000");
+        let claude_dir = projects.join("proj/artifacts/ace-run/20260710020000");
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::create_dir_all(&claude_dir).unwrap();
+        fs::write(
+            projects.join("proj/proj.sase"),
+            "NAME: codex-spec\nSTATUS: Ready\n\nNAME: claude-spec\nSTATUS: Ready\n",
+        )
+        .unwrap();
+        fs::write(
+            codex_dir.join("agent_meta.json"),
+            serde_json::to_vec(&json!({
+                "name": "codex-agent",
+                "run_started_at": "100",
+                "llm_provider": "codex",
+                "model": "gpt-5",
+                "cl_name": "codex-spec"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            codex_dir.join("done.json"),
+            serde_json::to_vec(&json!({
+                "outcome": "completed",
+                "finished_at": 160.0
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            claude_dir.join("agent_meta.json"),
+            serde_json::to_vec(&json!({
+                "name": "claude-agent",
+                "run_started_at": "110",
+                "llm_provider": "claude",
+                "model": "opus",
+                "cl_name": "claude-spec"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            claude_dir.join("done.json"),
+            serde_json::to_vec(&json!({
+                "outcome": "completed",
+                "finished_at": 180.0
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let index = root.join("agent_artifact_index.sqlite");
+        sase_core::rebuild_agent_artifact_index(
+            &index,
+            &projects,
+            sase_core::AgentArtifactScanOptionsWire::default(),
+        )
+        .unwrap();
+
+        let filtered_req_obj = json_value_to_py(
+            py,
+            &json!({
+                "start_ts": 0,
+                "end_ts": 250,
+                "runtime_group_by": "agent",
+                "bucket_seconds": 100,
+                "top_n": 5,
+                "provider": "claude"
+            }),
+        )
+        .unwrap();
+        let filtered_req =
+            filtered_req_obj.bind(py).downcast::<PyDict>().unwrap();
+        let filtered = py_agent_stats_query_runs(
+            py,
+            index.to_str().unwrap(),
+            filtered_req,
+        )
+        .unwrap();
+        let filtered_val = py_to_json_value(filtered.bind(py)).unwrap();
+        assert_eq!(filtered_val["totals"]["runs"], json!(1));
+        assert_eq!(filtered_val["providers"][0]["provider"], json!("claude"));
+        assert_eq!(
+            filtered_val["work"]["changespecs"][0]["name"],
+            json!("claude-spec")
+        );
+
+        let all_req_obj = json_value_to_py(
+            py,
+            &json!({
+                "start_ts": 0,
+                "end_ts": 250,
+                "runtime_group_by": "agent",
+                "bucket_seconds": 100,
+                "top_n": 5
+            }),
+        )
+        .unwrap();
+        let all_req = all_req_obj.bind(py).downcast::<PyDict>().unwrap();
+        let all =
+            py_agent_stats_query_runs(py, index.to_str().unwrap(), all_req)
+                .unwrap();
+        assert_eq!(
+            py_to_json_value(all.bind(py)).unwrap()["totals"]["runs"],
+            json!(2)
+        );
+    });
+}
+
+#[test]
 fn agent_stats_query_macro_usage_binding_returns_parent_split() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {

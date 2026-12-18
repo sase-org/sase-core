@@ -79,6 +79,7 @@ pub(crate) fn load(request: &ProjectStatsRequestWire) -> RunsSnapshot {
         bucket_seconds: span.max(1),
         top_n: 10,
         project: None,
+        provider: None,
         work_top_n: RUNS_WORK_TOP_N,
         macro_top_n: 1,
         macro_breakdown_top_n: 1,

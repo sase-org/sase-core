@@ -369,3 +369,101 @@ fn rejects_invalid_ranges_and_bucket_explosions() {
         .unwrap_err()
         .contains("maximum"));
 }
+
+#[test]
+fn filters_runs_and_work_by_normalized_provider() {
+    let tmp = tempdir().unwrap();
+    let projects = tmp.path().join("projects");
+    add_project_run(
+        &projects,
+        "alpha",
+        "20260710010000",
+        json!({
+            "name": "claude-run",
+            "run_started_at": "2026-07-10T01:00:00Z",
+            "llm_provider": "claude",
+            "model": "opus"
+        }),
+        Some(json!({
+            "outcome": "completed",
+            "finished_at": finish_at("2026-07-10T01:00:00Z", 120.0)
+        })),
+        false,
+    );
+    add_project_run(
+        &projects,
+        "beta",
+        "20260710020000",
+        json!({
+            "name": "claude-fail",
+            "run_started_at": "2026-07-10T02:00:00Z",
+            "llm_provider": "claude",
+            "model": "sonnet"
+        }),
+        Some(json!({
+            "outcome": "failed",
+            "finished_at": finish_at("2026-07-10T02:00:00Z", 60.0)
+        })),
+        false,
+    );
+    add_project_run(
+        &projects,
+        "gamma",
+        "20260710030000",
+        json!({
+            "name": "codex-run",
+            "run_started_at": "2026-07-10T03:00:00Z",
+            "llm_provider": "codex",
+            "model": "gpt-5"
+        }),
+        Some(json!({
+            "outcome": "completed",
+            "finished_at": finish_at("2026-07-10T03:00:00Z", 90.0)
+        })),
+        false,
+    );
+    add_project_run(
+        &projects,
+        "delta",
+        "20260710040000",
+        json!({
+            "name": "missing-provider-run",
+            "run_started_at": "2026-07-10T04:00:00Z"
+        }),
+        Some(json!({
+            "outcome": "completed",
+            "finished_at": finish_at("2026-07-10T04:00:00Z", 30.0)
+        })),
+        false,
+    );
+
+    let index = tmp.path().join("agent_artifact_index.sqlite");
+    rebuild_agent_artifact_index(
+        &index,
+        &projects,
+        AgentArtifactScanOptionsWire::default(),
+    )
+    .unwrap();
+
+    let mut req = request();
+    req.provider = Some("claude".to_string());
+    let claude = query_run_stats(&index, req).unwrap();
+    assert_eq!(claude.totals.runs, 2);
+    assert_eq!(claude.totals.completed, 1);
+    assert_eq!(claude.totals.failed, 1);
+    assert_eq!(claude.providers.len(), 2);
+    assert!(claude.providers.iter().all(|row| row.provider == "claude"));
+    let project_names: Vec<&str> = claude
+        .work
+        .projects
+        .iter()
+        .map(|row| row.project.as_str())
+        .collect();
+    assert_eq!(project_names, vec!["alpha", "beta"]);
+
+    let mut unknown_req = request();
+    unknown_req.provider = Some("unknown".to_string());
+    let unknown = query_run_stats(&index, unknown_req).unwrap();
+    assert_eq!(unknown.totals.runs, 1);
+    assert_eq!(unknown.work.projects[0].project, "delta");
+}

@@ -708,11 +708,13 @@ fn provider_pool_reservation_eligible(
         .map_err(provider_priority_error_to_pyerr)
 }
 
+mod usage_stats;
+
 fn provider_usage_error_to_pyerr(err: ProviderUsageDomainError) -> PyErr {
     PyValueError::new_err(err.to_string())
 }
 
-fn provider_usage_store_error_to_pyerr(
+pub(super) fn provider_usage_store_error_to_pyerr(
     err: ProviderUsageStoreDomainError,
 ) -> PyErr {
     let message = err.to_string();
@@ -818,19 +820,28 @@ fn py_provider_usage_load<'py>(
 }
 
 #[pyfunction]
-#[pyo3(name = "provider_usage_record_observation")]
+#[pyo3(
+    name = "provider_usage_record_observation",
+    signature = (sase_home, observation, now, history_retention_days = None)
+)]
 fn py_provider_usage_record_observation<'py>(
     py: Python<'py>,
     sase_home: &str,
     observation: &Bound<'_, PyDict>,
     now: f64,
+    history_retention_days: Option<u32>,
 ) -> PyResult<PyObject> {
     let observation: ProviderUsageObservationWire =
         provider_priority_dict_from_py(observation.as_any(), "observation")?;
     let home = PathBuf::from(sase_home);
     let outcome = py
         .allow_threads(|| {
-            core_record_provider_usage_observation(&home, observation, now)
+            sase_core::provider_usage::record_provider_usage_observation_with_history(
+                &home,
+                observation,
+                now,
+                history_retention_days,
+            )
         })
         .map_err(provider_usage_store_error_to_pyerr)?;
     serialize_to_py(py, &outcome)
@@ -1427,8 +1438,11 @@ pub(crate) fn register_provider_policy(
     m.add_function(wrap_pyfunction!(py_resolve_effective_effort, m)?)?;
     m.add_function(wrap_pyfunction!(py_size_model_route, m)?)?;
     m.add_function(wrap_pyfunction!(py_select_epic_land_model, m)?)?;
+    usage_stats::register_usage_stats(m)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod usage_stats_tests;

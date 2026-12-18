@@ -1498,6 +1498,7 @@ fn provider_usage_store_bindings_record_load_context_and_reserve() {
             &home,
             observation_dict,
             now,
+            None,
         )
         .unwrap();
         let write_value = py_to_json_value(write.bind(py)).unwrap();
@@ -1532,6 +1533,7 @@ fn provider_usage_store_bindings_record_load_context_and_reserve() {
             &home,
             observation_dict,
             now + 2.0,
+            None,
         )
         .unwrap();
         let stale_value = py_to_json_value(stale.bind(py)).unwrap();
@@ -1942,8 +1944,14 @@ fn provider_usage_load_with_floors_binding() {
             }]
         });
         let observation_dict = binding_dict(py, observation);
-        py_provider_usage_record_observation(py, &home, &observation_dict, now)
-            .unwrap();
+        py_provider_usage_record_observation(
+            py,
+            &home,
+            &observation_dict,
+            now,
+            None,
+        )
+        .unwrap();
 
         let base =
             py_provider_usage_load(py, &home, now, 300.0, 75.0, 90.0, None)

@@ -29,8 +29,15 @@ pub use muse::{
 
 pub use history::{
     provider_usage_history_path, prune_provider_usage_history,
+    query_provider_usage_stats, ProviderUsageStatsError,
+    ProviderUsageStatsQueryRequestWire, ProviderUsageStatsQueryResponseWire,
+    UsageStatsBinVariantWire, UsageStatsBinWire, UsageStatsCoverageWire,
+    UsageStatsCycleWire, UsageStatsEventWire, UsageStatsObservationPointWire,
+    UsageStatsPaceState, UsageStatsPaceWire, UsageStatsProviderWire,
+    UsageStatsRangeStatsWire, UsageStatsRangeWire, UsageStatsWindowWire,
     DEFAULT_USAGE_HISTORY_DAYS, MAX_USAGE_HISTORY_BYTES,
     PROVIDER_USAGE_HISTORY_FILENAME, PROVIDER_USAGE_HISTORY_SCHEMA_VERSION,
+    PROVIDER_USAGE_STATS_WIRE_SCHEMA_VERSION,
 };
 pub use indicator::{
     project_usage_indicator, validate_usage_indicator_config,

@@ -112,6 +112,7 @@ fn agent_request() -> AgentRunStatsRequestWire {
         bucket_seconds: (END_TS - START_TS) as u64,
         top_n: 10,
         project: None,
+        provider: None,
         work_top_n: 10_000,
         macro_top_n: 1,
         macro_breakdown_top_n: 1,

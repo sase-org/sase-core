@@ -997,7 +997,6 @@ pub(crate) use sase_core::provider_usage::{
     project_usage_indicator as core_project_usage_indicator,
     project_usage_snapshot as core_project_usage_snapshot,
     provider_usage_state_path as core_provider_usage_state_path,
-    record_provider_usage_observation as core_record_provider_usage_observation,
     record_provider_usage_refresh_attempt as core_record_provider_usage_refresh_attempt,
     release_provider_usage_refresh as core_release_provider_usage_refresh,
     remaining_percent as core_remaining_percent,
