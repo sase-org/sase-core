@@ -174,6 +174,7 @@ pub(super) fn bridge_with_catalog_and_snippets(
                 scope: MobileHelperProjectScopeWire::Explicit,
             },
             entries: snippets,
+            revision: None,
             stats: EditorSnippetCatalogStatsWire {
                 total_count: snippet_total_count,
             },
@@ -305,7 +306,11 @@ pub(super) fn snippet_entry(
         source: source.to_string(),
         macro_name: None,
         description: Some(format!("{trigger} snippet")),
-        source_path_display: Some("ace.snippets".to_string()),
+        source_path_display: Some(
+            "~/.config/snipstop/snippets.yml".to_string(),
+        ),
+        match_mode: "word".to_string(),
+        scope: Some("global".to_string()),
     }
 }
 

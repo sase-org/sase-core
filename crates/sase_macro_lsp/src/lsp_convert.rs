@@ -933,7 +933,30 @@ pub fn sase_snippet_completion_item(
 }
 
 fn first_tabstop_is_immediately_inside_angles(template: &str) -> bool {
-    let marker = ["$1", "$0"].into_iter().find_map(|needle| {
+    if let Some((start, end)) = plain_tabstop_inside_angles(template) {
+        if template
+            .get(..start)
+            .is_some_and(|before| before.ends_with('<'))
+            && template
+                .get(end..)
+                .is_some_and(|after| after.starts_with('>'))
+        {
+            return true;
+        }
+    }
+    if let Some((start, end)) = braced_tabstop_span(template) {
+        return template
+            .get(..start)
+            .is_some_and(|before| before.ends_with('<'))
+            && template
+                .get(end..)
+                .is_some_and(|after| after.starts_with('>'));
+    }
+    false
+}
+
+fn plain_tabstop_inside_angles(template: &str) -> Option<(usize, usize)> {
+    ["$1", "$0"].into_iter().find_map(|needle| {
         template.match_indices(needle).find_map(|(index, marker)| {
             let end = index + marker.len();
             let digit_continues = template
@@ -942,40 +965,22 @@ fn first_tabstop_is_immediately_inside_angles(template: &str) -> bool {
                 .is_some_and(|ch| ch.is_ascii_digit());
             (!digit_continues).then_some((index, end))
         })
-    });
-    let Some((start, end)) = marker else {
-        return false;
-    };
-    template
-        .get(..start)
-        .is_some_and(|before| before.ends_with('<'))
-        && template
-            .get(end..)
-            .is_some_and(|after| after.starts_with('>'))
+    })
+}
+
+fn braced_tabstop_span(template: &str) -> Option<(usize, usize)> {
+    ["${1", "${0"].into_iter().find_map(|needle| {
+        template.match_indices(needle).find_map(|(index, _)| {
+            let rest = template.get(index + 3..)?;
+            let mut chars = rest.char_indices();
+            let (offset, _) = chars.find(|(_, ch)| *ch == '}')?;
+            Some((index, index + 3 + offset + 1))
+        })
+    })
 }
 
 pub fn sase_template_to_lsp_snippet(template: &str) -> String {
-    let mut converted = String::with_capacity(template.len());
-    let mut chars = template.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '$' if chars.peek().is_some_and(|next| next.is_ascii_digit()) => {
-                converted.push('$');
-                while let Some(next) = chars.peek().copied() {
-                    if !next.is_ascii_digit() {
-                        break;
-                    }
-                    converted.push(next);
-                    chars.next();
-                }
-            }
-            '$' => converted.push_str("\\$"),
-            '}' => converted.push_str("\\}"),
-            '\\' => converted.push_str("\\\\"),
-            _ => converted.push(ch),
-        }
-    }
-    converted
+    snipstop_core::export::to_vscode_snippet_body(template)
 }
 
 pub fn hover(payload: HoverPayload) -> lsp_types::Hover {
@@ -2222,10 +2227,11 @@ mod tests {
     #[test]
     fn converts_sase_snippet_template_to_lsp_snippet_syntax() {
         assert_eq!(
-            sase_template_to_lsp_snippet(r"cost $5 $1 \ path } $0"),
-            r"cost $5 $1 \\ path \} $0"
+            sase_template_to_lsp_snippet("Hello ${1:world}$0"),
+            "Hello ${1:world}$0"
         );
         assert_eq!(sase_template_to_lsp_snippet("$foo"), r"\$foo");
+        assert_eq!(sase_template_to_lsp_snippet(r"cost \$1"), r"cost \$1");
     }
 
     #[test]
@@ -2262,6 +2268,21 @@ mod tests {
             range,
         );
         assert!(ordinary.command.is_none());
+
+        let braced = sase_snippet_completion_item(
+            "braced".to_string(),
+            "`<${1:default}>`$0".to_string(),
+            None,
+            None,
+            range,
+        );
+        assert_eq!(
+            braced
+                .command
+                .as_ref()
+                .map(|command| command.command.as_str()),
+            Some("editor.action.triggerSuggest")
+        );
     }
 
     fn finalizer_candidate(

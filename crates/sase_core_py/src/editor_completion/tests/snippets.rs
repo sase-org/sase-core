@@ -127,8 +127,11 @@ fn validate_snippet_trigger_binding_returns_plain_dict_shape() {
     });
 }
 
+static SNIPSTOP_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn load_editor_snippet_catalog_binding_returns_plain_dict_shape() {
+    let _lock = SNIPSTOP_ENV_LOCK.lock().unwrap();
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {
         let temp = tempfile::tempdir().unwrap();
@@ -140,11 +143,16 @@ fn load_editor_snippet_catalog_binding_returns_plain_dict_shape() {
             "---\nsnippet: fixit\ndescription: Fix a bug\n---\nFix it",
         )
         .unwrap();
+        let config_path = root.join("snippets.yml");
         fs::write(
-            root.join("sase/sase.yml"),
-            "ace:\n  snippets:\n    todo: TODO $1$0\n",
+            &config_path,
+            "version: 1\nsettings:\n  chezmoi: false\nsnippets:\n  todo: TODO $1$0\n",
         )
         .unwrap();
+        let prev = std::env::var_os("SNIPSTOP_CONFIG");
+        unsafe {
+            std::env::set_var("SNIPSTOP_CONFIG", &config_path);
+        }
 
         let result = py_load_editor_snippet_catalog(
             py,
@@ -165,6 +173,14 @@ fn load_editor_snippet_catalog_binding_returns_plain_dict_shape() {
         assert!(triggers.contains(&"Fixit"));
         assert!(triggers.contains(&"todo"));
         assert_eq!(value["result"]["status"], json!("success"));
+
+        unsafe {
+            if let Some(value) = prev {
+                std::env::set_var("SNIPSTOP_CONFIG", value);
+            } else {
+                std::env::remove_var("SNIPSTOP_CONFIG");
+            }
+        }
     });
 }
 

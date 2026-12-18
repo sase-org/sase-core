@@ -18,3 +18,10 @@ pub use types::{
 
 #[cfg(test)]
 mod tests;
+
+/// Serializes tests that mutate the process-global `SNIPSTOP_CONFIG`
+/// environment variable so parallel snippet tests never load each other's
+/// fixture file.
+#[cfg(test)]
+pub(crate) static SNIPSTOP_ENV_LOCK: std::sync::Mutex<()> =
+    std::sync::Mutex::new(());

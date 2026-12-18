@@ -608,6 +608,38 @@ pub fn build_snippet_completion_candidates(
     let partial_lower = token.to_lowercase();
     let mut candidates = Vec::new();
     for entry in entries {
+        if entry.match_mode.as_str() == "suffix" {
+            let trigger = entry.trigger.as_str();
+            let matched = token.ends_with(trigger)
+                || (!token.is_empty() && trigger.starts_with(token));
+            if !matched {
+                continue;
+            }
+            let range = replacement_range.map(|full| {
+                if token.ends_with(trigger) {
+                    suffix_replacement_range(full, trigger)
+                } else {
+                    full
+                }
+            });
+            candidates.push(CompletionCandidate {
+                display: entry.trigger.clone(),
+                insertion: entry.template.clone(),
+                detail: Some(entry.source.clone()),
+                documentation: snippet_documentation(entry),
+                is_dir: false,
+                name: entry.trigger.clone(),
+                replacement: range.map(|range| EditorTextEdit {
+                    range,
+                    new_text: entry.template.clone(),
+                }),
+                additional_edits: Vec::new(),
+                kind: String::new(),
+                project: String::new(),
+                status: String::new(),
+            });
+            continue;
+        }
         if !entry.trigger.to_lowercase().starts_with(&partial_lower) {
             continue;
         }
@@ -632,6 +664,22 @@ pub fn build_snippet_completion_candidates(
     CompletionList {
         shared_extension: shared_extension(&candidates, token),
         candidates,
+    }
+}
+
+fn suffix_replacement_range(full: EditorRange, trigger: &str) -> EditorRange {
+    if full.start.line != full.end.line {
+        return full;
+    }
+    let suffix_units =
+        u32::try_from(trigger.encode_utf16().count()).unwrap_or(u32::MAX);
+    let start_character = full.end.character.saturating_sub(suffix_units);
+    EditorRange {
+        start: crate::editor::wire::EditorPosition {
+            line: full.end.line,
+            character: start_character.max(full.start.character),
+        },
+        end: full.end,
     }
 }
 fn input_label(input: &MacroInputHint) -> String {

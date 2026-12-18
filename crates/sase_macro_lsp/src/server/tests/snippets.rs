@@ -185,9 +185,9 @@ async fn bare_trigger_snippet_completion_uses_snippet_items() {
                     snippet_entry(
                         "foo",
                         r"literal $ $1 \ brace } $0",
-                        "ace.snippets",
+                        "snipstop",
                     ),
-                    snippet_entry("bar", "bar", "ace.snippets"),
+                    snippet_entry("bar", "bar", "snipstop"),
                 ],
             )),
         )
@@ -216,8 +216,8 @@ async fn bare_trigger_snippet_completion_uses_snippet_items() {
     };
 
     assert_eq!(items.len(), 1);
-    assert_snippet_item(&items, "foo", r"literal \$ $1 \\ brace \} $0");
-    assert_eq!(items[0].detail.as_deref(), Some("ace.snippets"));
+    assert_snippet_item(&items, "foo", r"literal \$ $1 \ brace } $0");
+    assert_eq!(items[0].detail.as_deref(), Some("snipstop"));
 }
 
 #[tokio::test]
@@ -227,7 +227,7 @@ async fn placeholder_tabstop_snippet_item_retriggers_suggestions() {
             client,
             Arc::new(bridge_with_catalog_and_snippets(
                 Vec::new(),
-                vec![snippet_entry("cbi", "`<$1>`$0", "ace.snippets")],
+                vec![snippet_entry("cbi", "`<$1>`$0", "snipstop")],
             )),
         )
     });
@@ -263,7 +263,7 @@ async fn bare_trigger_snippets_require_client_snippet_support() {
             client,
             Arc::new(bridge_with_catalog_and_snippets(
                 Vec::new(),
-                vec![snippet_entry("foo", "$1$0", "ace.snippets")],
+                vec![snippet_entry("foo", "$1$0", "snipstop")],
             )),
         )
     });
@@ -654,7 +654,7 @@ async fn snippet_items_with_vcs_catalog(
                 vec![snippet_entry(
                     "epic",
                     "the #{project}-$1 epic bead",
-                    "ace.snippets",
+                    "snipstop",
                 )],
             )),
         )
@@ -723,5 +723,5 @@ async fn snippet_project_variable_stays_literal_without_a_project() {
 
     let items = snippet_items_with_vcs_catalog("ep", &catalog_path).await;
 
-    assert_snippet_item(&items, "epic", r"the #{project\}-$1 epic bead");
+    assert_snippet_item(&items, "epic", r"the #{project}-$1 epic bead");
 }

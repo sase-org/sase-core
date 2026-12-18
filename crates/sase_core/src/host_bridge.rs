@@ -789,6 +789,8 @@ pub struct EditorSnippetCatalogResponseWire {
     pub context: MobileHelperProjectContextWire,
     pub entries: Vec<EditorSnippetEntryWire>,
     pub stats: EditorSnippetCatalogStatsWire,
+    #[serde(default)]
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -802,6 +804,14 @@ pub struct EditorSnippetEntryWire {
     pub description: Option<String>,
     #[serde(default)]
     pub source_path_display: Option<String>,
+    #[serde(default = "default_snippet_match_mode")]
+    pub match_mode: String,
+    #[serde(default)]
+    pub scope: Option<String>,
+}
+
+fn default_snippet_match_mode() -> String {
+    "word".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1134,11 +1144,16 @@ mod tests {
                 entries: vec![EditorSnippetEntryWire {
                     trigger: "fix".to_string(),
                     template: "Fix $1$0".to_string(),
-                    source: "user_config".to_string(),
+                    source: "snipstop".to_string(),
                     macro_name: None,
                     description: Some("Fix snippet".to_string()),
-                    source_path_display: Some("ace.snippets".to_string()),
+                    source_path_display: Some(
+                        "~/.config/snipstop/snippets.yml".to_string(),
+                    ),
+                    match_mode: "word".to_string(),
+                    scope: Some("global".to_string()),
                 }],
+                revision: None,
                 stats: EditorSnippetCatalogStatsWire { total_count: 1 },
             },
             vcs_repo_catalog_response: VcsRepoCatalogResponse {
@@ -1308,11 +1323,14 @@ mod tests {
                 "entries": [{
                     "trigger": "fix",
                     "template": "Fix $1$0",
-                    "source": "user_config",
+                    "source": "snipstop",
                     "macro_name": null,
                     "description": "Fix snippet",
-                    "source_path_display": "ace.snippets"
+                    "source_path_display": "~/.config/snipstop/snippets.yml",
+                    "match_mode": "word",
+                    "scope": "global"
                 }],
+                "revision": null,
                 "stats": {"total_count": 1}
             })
         );
@@ -1470,9 +1488,12 @@ mod tests {
                     "source": "macro",
                     "macro_name": null,
                     "description": null,
-                    "source_path_display": null
+                    "source_path_display": null,
+                    "match_mode": "word",
+                    "scope": null
                 }],
-                "stats": {"total_count": 1}
+                "stats": {"total_count": 1},
+                "revision": null
             })
         );
     }
@@ -1504,7 +1525,7 @@ if [ "$1" != "editor" ] || [ "$2" != "helper-bridge" ] || [ "$3" != "snippet-cat
   exit 7
 fi
 cat >/dev/null
-printf '%s\n' '{"schema_version":2,"result":{"status":"success","message":null,"warnings":[],"skipped":[],"partial_failure_count":null},"context":{"project":"sase","scope":"explicit"},"entries":[{"trigger":"fix","template":"Fix $1$0","source":"user_config","macro_name":null,"description":null,"source_path_display":"ace.snippets"}],"stats":{"total_count":1}}'
+printf '%s\n' '{"schema_version":2,"result":{"status":"success","message":null,"warnings":[],"skipped":[],"partial_failure_count":null},"context":{"project":"sase","scope":"explicit"},"entries":[{"trigger":"fix","template":"Fix $1$0","source":"snipstop","macro_name":null,"description":null,"source_path_display":"~/.config/snipstop/snippets.yml","match_mode":"word","scope":"global"}],"revision":null,"stats":{"total_count":1}}'
 "#,
         )
         .unwrap();

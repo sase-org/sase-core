@@ -529,39 +529,6 @@ impl CatalogLoader {
         Ok(result)
     }
 
-    pub(super) fn load_user_snippets(
-        &self,
-    ) -> Result<BTreeMap<String, String>, MacroCatalogLoadError> {
-        let mut snippets = BTreeMap::new();
-        for (_source, path) in self.config_paths()? {
-            let Some(data) = load_yaml_mapping(&path)? else {
-                continue;
-            };
-            let Some(ace) = mapping_get(&data, "ace") else {
-                continue;
-            };
-            let Some(ace_mapping) = ace.as_mapping() else {
-                continue;
-            };
-            let Some(raw_snippets) = mapping_get(ace_mapping, "snippets")
-            else {
-                continue;
-            };
-            let Some(snippet_mapping) = raw_snippets.as_mapping() else {
-                continue;
-            };
-            for (trigger, template) in snippet_mapping {
-                let (Some(trigger), Some(template)) =
-                    (value_as_string(trigger), template.as_str())
-                else {
-                    continue;
-                };
-                snippets.insert(trigger, template.to_string());
-            }
-        }
-        Ok(snippets)
-    }
-
     fn project_config_read_path(
         &self,
         root: &Path,

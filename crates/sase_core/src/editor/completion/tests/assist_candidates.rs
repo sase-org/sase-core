@@ -8,7 +8,9 @@ use crate::editor::wire::{
     AgentCompletionEntry, CompletionContextKind,
     DirectiveCompletionInventories, DirectiveSyntaxForm,
 };
-use crate::{EditorSnippetEntryWire, MemoryTierWire};
+use crate::{
+    EditorPosition, EditorRange, EditorSnippetEntryWire, MemoryTierWire,
+};
 use std::collections::BTreeSet;
 
 #[test]
@@ -115,7 +117,7 @@ fn builds_snippet_completions_by_case_insensitive_prefix() {
         "fo",
         None,
         &[
-            snippet_entry("Foo", "body $1$0", "ace.snippets"),
+            snippet_entry("Foo", "body $1$0", "snipstop"),
             snippet_entry("bar", "bar", "macro"),
         ],
     );
@@ -123,7 +125,70 @@ fn builds_snippet_completions_by_case_insensitive_prefix() {
     assert_eq!(list.candidates.len(), 1);
     assert_eq!(list.candidates[0].display, "Foo");
     assert_eq!(list.candidates[0].insertion, "body $1$0");
-    assert_eq!(list.candidates[0].detail.as_deref(), Some("ace.snippets"));
+    assert_eq!(list.candidates[0].detail.as_deref(), Some("snipstop"));
+}
+
+#[test]
+fn suffix_trigger_completes_standalone_and_word_suffix() {
+    let suffix = EditorSnippetEntryWire {
+        trigger: "--".to_string(),
+        template: "—".to_string(),
+        source: "snipstop".to_string(),
+        macro_name: None,
+        description: Some("Em dash".to_string()),
+        source_path_display: None,
+        match_mode: "suffix".to_string(),
+        scope: Some("global".to_string()),
+    };
+    let range = EditorRange {
+        start: EditorPosition {
+            line: 0,
+            character: 0,
+        },
+        end: EditorPosition {
+            line: 0,
+            character: 2,
+        },
+    };
+    let standalone = build_snippet_completion_candidates(
+        "--",
+        Some(range),
+        std::slice::from_ref(&suffix),
+    );
+    assert_eq!(standalone.candidates.len(), 1);
+    assert_eq!(
+        standalone.candidates[0].replacement.as_ref().unwrap().range,
+        range
+    );
+    assert_eq!(
+        standalone.candidates[0]
+            .replacement
+            .as_ref()
+            .unwrap()
+            .new_text,
+        "—"
+    );
+
+    let word_range = EditorRange {
+        start: EditorPosition {
+            line: 0,
+            character: 0,
+        },
+        end: EditorPosition {
+            line: 0,
+            character: 7,
+        },
+    };
+    let word = build_snippet_completion_candidates(
+        "word--",
+        Some(word_range),
+        &[suffix],
+    );
+    assert_eq!(word.candidates.len(), 1);
+    let replacement = word.candidates[0].replacement.as_ref().unwrap();
+    assert_eq!(replacement.range.start.character, 5);
+    assert_eq!(replacement.range.end.character, 7);
+    assert_eq!(replacement.new_text, "—");
 }
 fn snippet_entry(
     trigger: &str,
@@ -137,6 +202,8 @@ fn snippet_entry(
         macro_name: None,
         description: None,
         source_path_display: None,
+        match_mode: "word".to_string(),
+        scope: None,
     }
 }
 #[test]

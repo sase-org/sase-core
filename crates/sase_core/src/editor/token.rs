@@ -227,10 +227,28 @@ pub fn is_path_like_token(token: &str) -> bool {
 }
 
 pub fn is_snippet_trigger_token(token: &str) -> bool {
-    !token.is_empty()
-        && token
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    if token.is_empty() {
+        return false;
+    }
+    if token
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        return true;
+    }
+    // Suffix triggers such as `--`: standalone `--` or a word prefix
+    // followed by `--` (for example `word--`). Higher-priority contexts
+    // (`#`, `/`, `%`, `<`, `+`) are classified before this check runs.
+    if token == "--" {
+        return true;
+    }
+    if let Some(prefix) = token.strip_suffix("--") {
+        return !prefix.is_empty()
+            && prefix
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    }
+    false
 }
 
 /// Whether `token` has the `+query` VCS-project trigger spelling.
@@ -503,5 +521,8 @@ mod tests {
         assert!(!is_snippet_trigger_token("@foo"));
         assert!(!is_snippet_trigger_token("foo-bar"));
         assert!(!is_snippet_trigger_token(""));
+        assert!(is_snippet_trigger_token("--"));
+        assert!(is_snippet_trigger_token("word--"));
+        assert!(!is_snippet_trigger_token("foo-"));
     }
 }

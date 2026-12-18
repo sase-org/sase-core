@@ -172,6 +172,7 @@ fn spacer_bridge() -> SpacerBridge {
                 scope: sase_core::MobileHelperProjectScopeWire::Explicit,
             },
             entries: Vec::new(),
+            revision: None,
             stats: sase_core::EditorSnippetCatalogStatsWire {
                 total_count: 0,
             },

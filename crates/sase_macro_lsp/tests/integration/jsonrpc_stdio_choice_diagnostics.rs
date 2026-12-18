@@ -120,6 +120,7 @@ impl HelperHostBridge for ChoiceDiagBridge {
                 scope: MobileHelperProjectScopeWire::Explicit,
             },
             entries: Vec::new(),
+            revision: None,
             stats: EditorSnippetCatalogStatsWire { total_count: 0 },
         })
     }

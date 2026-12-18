@@ -99,11 +99,14 @@ impl HelperHostBridge for FixtureBridge {
             entries: vec![EditorSnippetEntryWire {
                 trigger: "demo".to_string(),
                 template: "body $1$0".to_string(),
-                source: "ace.snippets".to_string(),
+                source: "snipstop".to_string(),
                 macro_name: None,
                 description: None,
-                source_path_display: Some("ace.snippets".to_string()),
+                source_path_display: Some("snipstop".to_string()),
+                match_mode: "word".to_string(),
+                scope: None,
             }],
+            revision: None,
             stats: EditorSnippetCatalogStatsWire { total_count: 1 },
         })
     }

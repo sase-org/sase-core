@@ -46,6 +46,8 @@ struct CachedCatalog {
 #[derive(Debug, Clone)]
 struct CachedSnippetCatalog {
     entries: Arc<Vec<EditorSnippetEntryWire>>,
+    #[allow(dead_code)]
+    revision: Option<String>,
     refreshed_at: Instant,
 }
 
@@ -185,13 +187,22 @@ impl CatalogCache {
     }
 
     pub fn snippets_stale_or_missing(&self, key: &str) -> bool {
-        let Ok(catalogs) = self.snippet_catalogs.read() else {
+        let cached = {
+            let Ok(catalogs) = self.snippet_catalogs.read() else {
+                return true;
+            };
+            catalogs.get(key).cloned()
+        };
+        let Some(cached) = cached else {
             return true;
         };
-        catalogs
-            .get(key)
-            .map(|catalog| catalog.refreshed_at.elapsed() >= CACHE_TTL)
-            .unwrap_or(true)
+        if cached.refreshed_at.elapsed() >= CACHE_TTL {
+            return true;
+        }
+        if snipstop_config_changed_since(cached.refreshed_at) {
+            return true;
+        }
+        false
     }
 
     pub fn snippets_stale_or_missing_with_policy(
@@ -691,56 +702,40 @@ impl CatalogCache {
         // Same policy rule as catalogs: under false, never merge unverified
         // helper snippets; the Rust result (or its failure) is authoritative.
         if !accept_legacy {
-            let entries = refresh_snippets_with_rust_catalog(
+            let (entries, revision) = refresh_snippets_with_rust_catalog(
                 request,
                 root_dir,
                 accept_legacy,
             )
             .await?;
-            return Ok(self.store_snippets(key, entries));
+            return Ok(self.store_snippets(key, entries, revision));
         }
-        let rust_result = if self.prefer_rust_catalog {
-            Some(
-                refresh_snippets_with_rust_catalog(
-                    request.clone(),
-                    root_dir,
-                    accept_legacy,
-                )
-                .await,
+        if self.prefer_rust_catalog {
+            match refresh_snippets_with_rust_catalog(
+                request.clone(),
+                root_dir,
+                accept_legacy,
             )
-        } else {
-            None
-        };
+            .await
+            {
+                Ok((entries, revision)) => {
+                    // Rust catalog is the sole authoritative snapshot.
+                    // Replace the prior revision atomically, including
+                    // when the refreshed catalog is empty so deleting the
+                    // last snippet never leaves stale entries behind.
+                    return Ok(self.store_snippets(key, entries, revision));
+                }
+                Err(error) => {
+                    warn!(
+                        "rust snippet catalog loader failed: {}",
+                        error.message
+                    );
+                }
+            }
+        }
         let entries =
-            match self.refresh_snippets_with_helper(&request, timeout).await {
-                Ok(helper_entries) => match rust_result {
-                    Some(Ok(rust_entries)) if !rust_entries.is_empty() => {
-                        merge_snippet_entries(helper_entries, rust_entries)
-                    }
-                    Some(Err(error)) => {
-                        warn!(
-                            "rust snippet catalog loader failed: {}",
-                            error.message
-                        );
-                        helper_entries
-                    }
-                    _ => helper_entries,
-                },
-                Err(helper_error) => match rust_result {
-                    Some(Ok(rust_entries)) if !rust_entries.is_empty() => {
-                        rust_entries
-                    }
-                    Some(Err(error)) => {
-                        warn!(
-                            "rust snippet catalog loader failed: {}",
-                            error.message
-                        );
-                        return Err(helper_error);
-                    }
-                    _ => return Err(helper_error),
-                },
-            };
-        Ok(self.store_snippets(key, entries))
+            self.refresh_snippets_with_helper(&request, timeout).await?;
+        Ok(self.store_snippets(key, entries, None))
     }
 
     async fn refresh_vcs_repo_catalog(
@@ -876,10 +871,12 @@ impl CatalogCache {
         &self,
         key: String,
         entries: Vec<EditorSnippetEntryWire>,
+        revision: Option<String>,
     ) -> Arc<Vec<EditorSnippetEntryWire>> {
         let entries = Arc::new(entries);
         let cached = CachedSnippetCatalog {
             entries: entries.clone(),
+            revision,
             refreshed_at: Instant::now(),
         };
         if let Ok(mut catalogs) = self.snippet_catalogs.write() {
@@ -930,24 +927,6 @@ fn merge_catalog_entries(
     helper_entries
 }
 
-fn merge_snippet_entries(
-    mut helper_entries: Vec<EditorSnippetEntryWire>,
-    rust_entries: Vec<EditorSnippetEntryWire>,
-) -> Vec<EditorSnippetEntryWire> {
-    let mut indexes = helper_entries
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| (entry.trigger.clone(), index))
-        .collect::<HashMap<_, _>>();
-    for rust_entry in rust_entries {
-        if !indexes.contains_key(&rust_entry.trigger) {
-            indexes.insert(rust_entry.trigger.clone(), helper_entries.len());
-            helper_entries.push(rust_entry);
-        }
-    }
-    helper_entries
-}
-
 async fn refresh_with_rust_catalog(
     request: EditorMacroCatalogRequestWire,
     root_dir: Option<PathBuf>,
@@ -982,7 +961,7 @@ async fn refresh_snippets_with_rust_catalog(
     request: EditorSnippetCatalogRequestWire,
     root_dir: Option<PathBuf>,
     accept_legacy: bool,
-) -> Result<Vec<EditorSnippetEntryWire>, CatalogFailure> {
+) -> Result<(Vec<EditorSnippetEntryWire>, Option<String>), CatalogFailure> {
     let task = tokio::task::spawn_blocking(move || {
         load_editor_snippet_catalog(
             &request,
@@ -1005,7 +984,32 @@ async fn refresh_snippets_with_rust_catalog(
             });
         }
     };
-    Ok(response.entries)
+    Ok((response.entries, response.revision))
+}
+
+fn snipstop_config_changed_since(cached_at: Instant) -> bool {
+    let path = match snipstop_core::config::resolve_config_path(None) {
+        Ok(resolved) => resolved.path,
+        Err(_) => return false,
+    };
+    let Ok(metadata) = std::fs::metadata(&path) else {
+        return false;
+    };
+    let Ok(mtime) = metadata.modified() else {
+        return false;
+    };
+    let now = std::time::SystemTime::now();
+    let cache_age = cached_at.elapsed();
+    let Ok(now_instant) = now.duration_since(std::time::UNIX_EPOCH) else {
+        return false;
+    };
+    let Some(cache_store_epoch) = now_instant.checked_sub(cache_age) else {
+        return true;
+    };
+    let Ok(mtime_epoch) = mtime.duration_since(std::time::UNIX_EPOCH) else {
+        return false;
+    };
+    mtime_epoch > cache_store_epoch
 }
 
 fn failure_from_bridge_error(
@@ -1315,12 +1319,95 @@ mod tests {
             entries: vec![EditorSnippetEntryWire {
                 trigger: trigger.to_string(),
                 template: format!("{trigger} $1$0"),
-                source: "user_config".to_string(),
+                source: "snipstop".to_string(),
                 macro_name: None,
                 description: None,
-                source_path_display: Some("ace.snippets".to_string()),
+                source_path_display: Some(
+                    "~/.config/snipstop/snippets.yml".to_string(),
+                ),
+                match_mode: "word".to_string(),
+                scope: Some("global".to_string()),
             }],
+            revision: None,
             stats: EditorSnippetCatalogStatsWire { total_count: 1 },
+        }
+    }
+
+    static SNIPSTOP_ENV_LOCK: tokio::sync::Mutex<()> =
+        tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn rust_snippet_reload_drops_deleted_triggers_without_ghosts() {
+        let _lock = SNIPSTOP_ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let config_path = temp.path().join("snippets.yml");
+        std::fs::write(
+            &config_path,
+            "version: 1\nsettings:\n  chezmoi: false\nsnippets:\n  __snipstop_probe: \"Probe $0\"\n  greet: \"Hello $0\"\n",
+        )
+        .unwrap();
+        let prev = std::env::var_os("SNIPSTOP_CONFIG");
+        unsafe {
+            std::env::set_var("SNIPSTOP_CONFIG", &config_path);
+        }
+        let cache = CatalogCache::command_backed();
+        let first = cache
+            .refresh_snippets_for_completion("test".to_string(), None, None)
+            .await
+            .unwrap();
+        assert!(
+            first
+                .iter()
+                .any(|entry| entry.trigger == "__snipstop_probe"),
+            "probe trigger should load"
+        );
+
+        std::fs::write(
+            &config_path,
+            "version: 1\nsettings:\n  chezmoi: false\nsnippets:\n  greet: \"Hello $0\"\n",
+        )
+        .unwrap();
+        let second = cache
+            .refresh_snippets_for_completion("test".to_string(), None, None)
+            .await
+            .unwrap();
+        assert!(
+            !second
+                .iter()
+                .any(|entry| entry.trigger == "__snipstop_probe"),
+            "deleted trigger must not resurrect"
+        );
+        assert!(
+            second.iter().any(|entry| entry.trigger == "greet"),
+            "remaining trigger should persist"
+        );
+
+        std::fs::write(
+            &config_path,
+            "version: 1\nsettings:\n  chezmoi: false\nsnippets: {}\n",
+        )
+        .unwrap();
+        let third = cache
+            .refresh_snippets_for_completion("test".to_string(), None, None)
+            .await
+            .unwrap();
+        assert!(
+            !third.iter().any(|entry| entry.trigger == "greet"),
+            "emptying the catalog must not leave stale entries"
+        );
+        assert!(
+            !third
+                .iter()
+                .any(|entry| entry.trigger == "__snipstop_probe"),
+            "deleted trigger must stay gone after emptying"
+        );
+
+        unsafe {
+            if let Some(value) = prev {
+                std::env::set_var("SNIPSTOP_CONFIG", value);
+            } else {
+                std::env::remove_var("SNIPSTOP_CONFIG");
+            }
         }
     }
 

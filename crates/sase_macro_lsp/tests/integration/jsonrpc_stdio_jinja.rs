@@ -77,6 +77,7 @@ impl HelperHostBridge for EmptyBridge {
                 scope: MobileHelperProjectScopeWire::Explicit,
             },
             entries: Vec::new(),
+            revision: None,
             stats: EditorSnippetCatalogStatsWire { total_count: 0 },
         })
     }
