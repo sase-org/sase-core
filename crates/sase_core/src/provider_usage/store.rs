@@ -5,6 +5,10 @@
 //! reservation primitives and refresh admission; provider subprocess
 //! execution remains outside the core crate.
 
+use super::history::{
+    persist_history_fail_open, HistoryCollector, HistoryEventKind,
+    DEFAULT_USAGE_HISTORY_DAYS,
+};
 use super::refresh::{
     empty_refresh_schedule, evaluate_adaptive_refresh_due,
     evaluate_refresh_due, jitter_adaptive_backoff_seconds,
@@ -304,13 +308,30 @@ pub fn record_provider_usage_observation(
     observation: ProviderUsageObservationWire,
     now: f64,
 ) -> Result<ProviderUsageStoreWriteOutcomeWire, ProviderUsageStoreError> {
+    record_provider_usage_observation_with_history(
+        sase_home,
+        observation,
+        now,
+        None,
+    )
+}
+
+pub fn record_provider_usage_observation_with_history(
+    sase_home: &Path,
+    observation: ProviderUsageObservationWire,
+    now: f64,
+    history_retention_days: Option<u32>,
+) -> Result<ProviderUsageStoreWriteOutcomeWire, ProviderUsageStoreError> {
     validate_now(now)?;
     let observation = validate_usage_observation(observation, now)?;
-    with_usage_lock(
+    let mut collector = HistoryCollector::default();
+    let outcome = with_usage_lock(
         sase_home,
         LockMode::Exclusive,
         "record_provider_usage_observation",
         || {
+            collector.json_store_existed =
+                provider_usage_state_path(sase_home).exists();
             let mut state = read_state_unlocked(sase_home, now)?;
             let provider = observation.provider.clone();
             let incoming_generation = observation.account_generation;
@@ -328,8 +349,12 @@ pub fn record_provider_usage_observation(
                             ),
                         )
                     } else {
-                        let changed =
-                            merge_observation_into_record(record, observation);
+                        let changed = merge_observation_into_record(
+                            record,
+                            observation,
+                            &mut collector,
+                            false,
+                        );
                         usage_write_outcome(
                             if changed {
                                 ProviderUsageStoreWriteStatus::Recorded
@@ -344,7 +369,8 @@ pub fn record_provider_usage_observation(
                     }
                 }
                 None => {
-                    let record = record_from_observation(observation);
+                    let record =
+                        record_from_observation(observation, &mut collector);
                     state.providers.insert(provider.clone(), record);
                     usage_write_outcome(
                         ProviderUsageStoreWriteStatus::Recorded,
@@ -360,7 +386,14 @@ pub fn record_provider_usage_observation(
             }
             Ok(outcome)
         },
-    )
+    )?;
+    if history_retention_days != Some(0) {
+        let retention =
+            history_retention_days.unwrap_or(DEFAULT_USAGE_HISTORY_DAYS);
+        let _ =
+            persist_history_fail_open(sase_home, &collector, now, retention);
+    }
+    Ok(outcome)
 }
 
 pub fn prepare_provider_usage_account_context(
@@ -1134,6 +1167,7 @@ fn observation_is_stale_for_record(
 
 fn record_from_observation(
     observation: ProviderUsageObservationWire,
+    collector: &mut HistoryCollector,
 ) -> ProviderUsageStoredProviderWire {
     let mut record = ProviderUsageStoredProviderWire {
         version: PROVIDER_USAGE_STORE_SCHEMA_VERSION,
@@ -1148,18 +1182,46 @@ fn record_from_observation(
         windows: BTreeMap::new(),
         tombstones: BTreeMap::new(),
     };
-    merge_observation_into_record(&mut record, observation);
+    merge_observation_into_record(&mut record, observation, collector, true);
     record
 }
 
 fn merge_observation_into_record(
     record: &mut ProviderUsageStoredProviderWire,
     observation: ProviderUsageObservationWire,
+    collector: &mut HistoryCollector,
+    is_new_record: bool,
 ) -> bool {
     let before = record.clone();
+    let previous_outcome = if is_new_record {
+        None
+    } else {
+        Some(record.last_attempt.outcome)
+    };
+    let previous_window_keys: Vec<String> =
+        record.windows.keys().cloned().collect();
     let advanced_generation =
         observation.account_generation > record.account_generation;
     if advanced_generation {
+        collector.record_event(
+            record.provider.clone(),
+            observation.ordering_token,
+            HistoryEventKind::AccountGenerationChanged,
+            None,
+            Some(format!(
+                "generation {} -> {}",
+                record.account_generation, observation.account_generation
+            )),
+        );
+        for key in &previous_window_keys {
+            collector.record_event(
+                record.provider.clone(),
+                observation.ordering_token,
+                HistoryEventKind::InventoryRemoved,
+                Some(key.clone()),
+                None,
+            );
+        }
         record.context_id = observation.context_id.clone();
         record.account_generation = observation.account_generation;
         record.windows.clear();
@@ -1174,19 +1236,47 @@ fn merge_observation_into_record(
     }
     match observation.outcome {
         UsageCollectionOutcome::Ok => {
-            merge_ok_observation(record, &observation);
+            if previous_outcome == Some(UsageCollectionOutcome::Error) {
+                collector.record_event(
+                    record.provider.clone(),
+                    observation.ordering_token,
+                    HistoryEventKind::CollectorRecovered,
+                    None,
+                    None,
+                );
+            }
+            merge_ok_observation(record, &observation, collector);
         }
         UsageCollectionOutcome::NotApplicable
         | UsageCollectionOutcome::Unauthenticated
         | UsageCollectionOutcome::Unsupported => {
             if attempt_wins_or_equal(&observation, record) {
+                for key in record.windows.keys() {
+                    collector.record_event(
+                        record.provider.clone(),
+                        observation.ordering_token,
+                        HistoryEventKind::InventoryRemoved,
+                        Some(key.clone()),
+                        None,
+                    );
+                }
                 record.windows.clear();
                 record.tombstones.clear();
                 record.last_full_observation_at = None;
                 record.last_full_ordering_token = None;
             }
         }
-        UsageCollectionOutcome::Error => {}
+        UsageCollectionOutcome::Error => {
+            if previous_outcome != Some(UsageCollectionOutcome::Error) {
+                collector.record_event(
+                    record.provider.clone(),
+                    observation.ordering_token,
+                    HistoryEventKind::CollectorErrorStart,
+                    None,
+                    None,
+                );
+            }
+        }
     }
     before != *record
 }
@@ -1194,11 +1284,21 @@ fn merge_observation_into_record(
 fn merge_ok_observation(
     record: &mut ProviderUsageStoredProviderWire,
     observation: &ProviderUsageObservationWire,
+    collector: &mut HistoryCollector,
 ) {
     if observation.authoritative_empty
         && observation.completeness == UsageCompleteness::Complete
     {
         if complete_inventory_wins(observation, record) {
+            for key in record.windows.keys() {
+                collector.record_event(
+                    record.provider.clone(),
+                    observation.ordering_token,
+                    HistoryEventKind::InventoryRemoved,
+                    Some(key.clone()),
+                    None,
+                );
+            }
             record.windows.clear();
             record.tombstones.clear();
             record.last_full_observation_at = Some(observation.ordering_token);
@@ -1216,10 +1316,15 @@ fn merge_ok_observation(
         .map(|window| window.key.clone())
         .collect::<BTreeSet<_>>();
     for window in &observation.windows {
-        merge_window(record, observation, window.clone());
+        merge_window(record, observation, window.clone(), collector);
     }
     if complete_inventory {
-        reconcile_complete_inventory(record, observation, &observed_keys);
+        reconcile_complete_inventory(
+            record,
+            observation,
+            &observed_keys,
+            collector,
+        );
         record.last_full_observation_at = Some(observation.ordering_token);
         record.last_full_ordering_token = Some(observation.ordering_token);
     }
@@ -1229,6 +1334,7 @@ fn merge_window(
     record: &mut ProviderUsageStoredProviderWire,
     observation: &ProviderUsageObservationWire,
     window: UsageWindowObservationWire,
+    collector: &mut HistoryCollector,
 ) {
     if record
         .tombstones
@@ -1245,6 +1351,16 @@ fn merge_window(
     match record.windows.get(&incoming.window.key) {
         Some(existing) if !stored_window_wins(&incoming, existing) => {}
         _ => {
+            if sample_eligible_for_history(&incoming.window) {
+                collector.record_sample(
+                    record.provider.clone(),
+                    record.context_id.clone(),
+                    record.account_generation,
+                    incoming.window.clone(),
+                    incoming.ordering_token,
+                    incoming.received_at,
+                );
+            }
             record.tombstones.remove(&incoming.window.key);
             record.windows.insert(incoming.window.key.clone(), incoming);
         }
@@ -1255,6 +1371,7 @@ fn reconcile_complete_inventory(
     record: &mut ProviderUsageStoredProviderWire,
     observation: &ProviderUsageObservationWire,
     observed_keys: &BTreeSet<String>,
+    collector: &mut HistoryCollector,
 ) {
     let to_remove = record
         .windows
@@ -1271,9 +1388,32 @@ fn reconcile_complete_inventory(
         })
         .collect::<Vec<_>>();
     for key in to_remove {
+        collector.record_event(
+            record.provider.clone(),
+            observation.ordering_token,
+            HistoryEventKind::InventoryRemoved,
+            Some(key.clone()),
+            None,
+        );
         record.windows.remove(&key);
         record.tombstones.insert(key, observation.ordering_token);
     }
+}
+
+fn sample_eligible_for_history(window: &UsageWindowObservationWire) -> bool {
+    if window
+        .resets_at
+        .is_some_and(|reset| reset <= window.observed_at)
+    {
+        return false;
+    }
+    if window
+        .period_start
+        .is_some_and(|start| window.observed_at < start)
+    {
+        return false;
+    }
+    true
 }
 
 fn attempt_wins(

@@ -13,6 +13,7 @@ use thiserror::Error;
 mod agy;
 mod compatibility;
 mod grok;
+mod history;
 mod indicator;
 mod muse;
 mod refresh;
@@ -26,6 +27,11 @@ pub use muse::{
     normalize_muse_usage, ProviderUsageNormalizeMuseUsageRequestWire,
 };
 
+pub use history::{
+    provider_usage_history_path, prune_provider_usage_history,
+    DEFAULT_USAGE_HISTORY_DAYS, MAX_USAGE_HISTORY_BYTES,
+    PROVIDER_USAGE_HISTORY_FILENAME, PROVIDER_USAGE_HISTORY_SCHEMA_VERSION,
+};
 pub use indicator::{
     project_usage_indicator, validate_usage_indicator_config,
     UsageIndicatorConfigValidationWire, UsageIndicatorConfigWire,
@@ -60,6 +66,7 @@ pub use store::{
     load_provider_usage_store_with_floors, mark_provider_usage_hot,
     mark_provider_usage_refresh_due, prepare_provider_usage_account_context,
     provider_usage_state_path, record_provider_usage_observation,
+    record_provider_usage_observation_with_history,
     record_provider_usage_refresh_attempt, release_provider_usage_refresh,
     reserve_provider_usage_refresh, ListProviderUsageRefreshReservationsWire,
     MarkProviderUsageHotOutcomeWire, MarkProviderUsageHotRequestWire,
