@@ -1118,6 +1118,10 @@ mod tests {
             &sdd.join("plans").join("202606").join("e.md"),
             "---\ntier: epic\n---\n# Epic\n",
         );
+        write(
+            &sdd.join("plans").join("202606").join("g.md"),
+            "---\ntier: legend\n---\n# Legend\n",
+        );
         write(&local.join("l.md"), "# Local\n");
 
         let results = search_plans(
@@ -1135,13 +1139,31 @@ mod tests {
         )
         .unwrap();
 
-        // Repo tale is filtered out by --kind; the epic and the (kind-agnostic)
-        // local plan remain.
+        // Repo tale and legend are filtered out by --kind; the epic and the
+        // (kind-agnostic) local plan remain.
         let kinds: Vec<&str> =
             results.iter().map(|r| r.plan.kind.as_str()).collect();
         assert!(kinds.contains(&"epic"));
         assert!(kinds.contains(&"local"));
         assert!(!kinds.contains(&"tale"));
+        assert!(!kinds.contains(&"legend"));
+
+        let legend_results = search_plans(
+            Some(&sdd),
+            None,
+            None,
+            Some(&["legend".to_string()]),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(relpaths(&legend_results), vec!["plans/202606/g.md"]);
+        assert_eq!(legend_results[0].plan.kind, "legend");
     }
 
     #[test]

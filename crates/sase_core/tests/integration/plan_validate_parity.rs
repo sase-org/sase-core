@@ -171,3 +171,51 @@ fn plan_validate_decisions_wire_shape_is_additive() {
     assert_eq!(rust_value["plan"]["decided_by"], json!("reviewer"));
     assert_eq!(rust_value["plan"]["decided_via"], json!("tui"));
 }
+
+const LEGEND_PLAN: &str = r#"---
+tier: legend
+title: Multi-epic platform program
+goal: Ship coordinated epics end to end
+research:
+  - research:202612/program_research.md
+  - docs/research/notes.md
+phases:
+  - id: core
+    title: Core architecture
+    depends_on: []
+    description: Core architecture section delivers the foundational epic.
+    size: xlarge
+  - id: surface
+    title: Surface integration
+    depends_on: [core]
+    description: Surface integration section delivers the follow-on epic.
+    size: xlarge
+  - id: polish
+    title: Polish and docs
+    depends_on: [surface]
+    description: Polish section cleans up docs and checks.
+    size: small
+---
+# Legend Plan
+
+Coordinate the program.
+"#;
+
+#[test]
+fn plan_validate_legend_wire_shape_is_additive() {
+    let rust_value =
+        serde_json::to_value(plan_validate(LEGEND_PLAN, "legend").unwrap())
+            .unwrap();
+    assert_eq!(rust_value["schema_version"], json!(3));
+    assert_eq!(rust_value["ok"], json!(true));
+    assert_eq!(rust_value["diagnostics"], json!([]));
+    assert_eq!(rust_value["plan"]["tier"], json!("legend"));
+    assert_eq!(
+        rust_value["plan"]["research"],
+        json!([
+            "research:202612/program_research.md",
+            "docs/research/notes.md"
+        ])
+    );
+    assert_eq!(rust_value["plan"]["phases"].as_array().unwrap().len(), 3);
+}

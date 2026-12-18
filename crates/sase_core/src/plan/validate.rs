@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use serde_yaml::{Mapping, Value as YamlValue};
 
+use crate::artifact_ref::{
+    canonical_artifact_ref_kind, parse_artifact_ref, ArtifactRefKindWire,
+    ArtifactRefPayloadWire,
+};
 use crate::bead::validate_model_value;
 
 use super::artifact_link::sdd_plan_header_block_problem;
@@ -43,6 +47,14 @@ const SYSTEM_FIELDS: &[&str] = &[
 ];
 const EPIC_FIELDS: &[&str] =
     &["phases", "patch", "changespec", "bug_id", "parent_bead"];
+const LEGEND_FIELDS: &[&str] = &[
+    "phases",
+    "research",
+    "patch",
+    "changespec",
+    "bug_id",
+    "parent_bead",
+];
 const PHASE_FIELDS: &[&str] = &[
     "id",
     "title",
@@ -67,6 +79,7 @@ const TALE_EXPECT_COMMIT_DESCRIPTION: &str = "Whether the tale's coder is expect
 enum PlanTier {
     Tale,
     Epic,
+    Legend,
 }
 
 impl PlanTier {
@@ -74,8 +87,9 @@ impl PlanTier {
         match value {
             "tale" => Ok(Self::Tale),
             "epic" => Ok(Self::Epic),
+            "legend" => Ok(Self::Legend),
             _ => Err(PlanError::validation(format!(
-                "unsupported plan tier `{value}`; expected `tale` or `epic`"
+                "unsupported plan tier `{value}`; expected `tale`, `epic`, or `legend`"
             ))),
         }
     }
@@ -84,7 +98,12 @@ impl PlanTier {
         match self {
             Self::Tale => "tale",
             Self::Epic => "epic",
+            Self::Legend => "legend",
         }
+    }
+
+    fn is_multi_phase(self) -> bool {
+        matches!(self, Self::Epic | Self::Legend)
     }
 }
 
@@ -153,7 +172,7 @@ pub struct PlanPhaseWire {
 
 /// The normalized plan structure returned after successful validation.
 ///
-/// The decision fields are additive: plans without decisions serialize
+/// The decision and research fields are additive: plans without them serialize
 /// exactly as before, so `PLAN_WIRE_SCHEMA_VERSION` stays 3.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidatedPlanWire {
@@ -162,14 +181,16 @@ pub struct ValidatedPlanWire {
     pub size: Option<String>,
     pub model: Option<String>,
     pub title: Option<String>,
-    /// Tale-only commit expectation; always `true` for epics, whose opt-out
-    /// lives on each phase. Serialized only when `false`.
+    /// Tale-only commit expectation; always `true` for multi-phase plans,
+    /// whose opt-out lives on each phase. Serialized only when `false`.
     #[serde(
         default = "expect_commit_default",
         skip_serializing_if = "is_true"
     )]
     pub expect_commit: bool,
     pub phases: Vec<PlanPhaseWire>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub research: Vec<String>,
     #[serde(rename = "changespec", alias = "patch")]
     pub patch: Option<String>,
     pub bug_id: Option<i64>,
@@ -234,7 +255,7 @@ pub fn plan_frontmatter_schema(
     let mut fields = vec![
         field_spec(
             "tier",
-            "tale | epic",
+            "tale | epic | legend",
             true,
             "Plan-file tier. It must match the tier supplied by the caller.",
             json!(tier.as_str()),
@@ -247,6 +268,7 @@ pub fn plan_frontmatter_schema(
             json!(match tier {
                 PlanTier::Tale => "Ship the requested capability",
                 PlanTier::Epic => "Workspace GC rewrite",
+                PlanTier::Legend => "Multi-epic platform program",
             }),
         ),
         field_spec(
@@ -257,6 +279,16 @@ pub fn plan_frontmatter_schema(
             json!("The requested capability works end to end."),
         ),
     ];
+
+    if tier == PlanTier::Legend {
+        fields.push(field_spec(
+            "research",
+            "non-empty string or 1-5 list",
+            true,
+            "Pre-existing, non-plan research locator(s) backing this legend: a non-plan artifact ref (`research:...`, `attachment:...`, or custom `<doc>:`) or safe repo-relative file path; 1-5 unique entries.",
+            json!("research:202612/program_research.md"),
+        ));
+    }
 
     if tier == PlanTier::Tale {
         fields.push(field_spec(
@@ -282,6 +314,7 @@ pub fn plan_frontmatter_schema(
         match tier {
             PlanTier::Tale => "Model for the tale's coder follow-up.",
             PlanTier::Epic => "Model for the epic's land agent.",
+            PlanTier::Legend => "Model for the legend's land agent.",
         },
         json!("codex/gpt-5.6-sol"),
     ));
@@ -352,12 +385,30 @@ pub fn plan_frontmatter_schema(
         ),
     ]);
 
-    if tier == PlanTier::Epic {
-        fields.extend([
-            field_spec(
-                "phases",
+    if tier.is_multi_phase() {
+        let (phases_type, phases_description, phases_example) = match tier {
+            PlanTier::Legend => (
+                "non-empty list of phase mappings (>= 2 xlarge)",
+                "Legend phases in creation and execution order; at least 2 phases must declare `size: xlarge`, and every phase requires a `description`.",
+                json!([
+                    {
+                        "id": "core",
+                        "title": "Core architecture",
+                        "depends_on": [],
+                        "description": "'Core architecture' section: deliver the foundational child epic.",
+                        "size": "xlarge"
+                    },
+                    {
+                        "id": "surface",
+                        "title": "Surface integration",
+                        "depends_on": ["core"],
+                        "description": "'Surface integration' section: deliver the downstream child epic.",
+                        "size": "xlarge"
+                    }
+                ]),
+            ),
+            PlanTier::Epic | PlanTier::Tale => (
                 "non-empty list of phase mappings",
-                true,
                 "Epic phases in creation and execution order.",
                 json!([{
                     "id": "core",
@@ -365,6 +416,15 @@ pub fn plan_frontmatter_schema(
                     "depends_on": [],
                     "size": "small"
                 }]),
+            ),
+        };
+        fields.extend([
+            field_spec(
+                "phases",
+                phases_type,
+                true,
+                phases_description,
+                phases_example,
             ),
             field_spec(
                 "phases[].id",
@@ -389,8 +449,12 @@ pub fn plan_frontmatter_schema(
             ),
             field_spec(
                 "phases[].description",
-                "string",
-                false,
+                if tier == PlanTier::Legend {
+                    "non-empty string"
+                } else {
+                    "string"
+                },
+                tier == PlanTier::Legend,
                 PHASE_DESCRIPTION_DESCRIPTION,
                 json!("'Core validator' section: build the shared validation engine and its JSON wire."),
             ),
@@ -608,13 +672,13 @@ impl<'a> Validator<'a> {
         let goal = self.required_non_empty_string(mapping, "goal", &index);
         let size = match self.tier {
             PlanTier::Tale => self.validate_tale_size(mapping, &index),
-            PlanTier::Epic => None,
+            PlanTier::Epic | PlanTier::Legend => None,
         };
         let expect_commit = match self.tier {
             PlanTier::Tale => {
                 self.optional_expect_commit_at(mapping, "expect_commit", &index)
             }
-            PlanTier::Epic => true,
+            PlanTier::Epic | PlanTier::Legend => true,
         };
         let model = self.optional_model(mapping, "model", &index);
         let project =
@@ -635,9 +699,14 @@ impl<'a> Validator<'a> {
             );
         }
 
-        let (phases, patch, bug_id, parent_bead) = match self.tier {
-            PlanTier::Tale => (Vec::new(), None, None, None),
-            PlanTier::Epic => {
+        let (phases, research, patch, bug_id, parent_bead) = match self.tier {
+            PlanTier::Tale => (Vec::new(), Vec::new(), None, None, None),
+            PlanTier::Epic | PlanTier::Legend => {
+                let research = if self.tier == PlanTier::Legend {
+                    self.validate_research(mapping, &index)
+                } else {
+                    Vec::new()
+                };
                 let patch = self
                     .optional_non_empty_string(mapping, "patch", &index)
                     .or_else(|| {
@@ -664,7 +733,7 @@ impl<'a> Validator<'a> {
                     &index,
                 );
                 let phases = self.validate_phases(mapping, &index);
-                (phases, patch, bug_id, parent_bead)
+                (phases, research, patch, bug_id, parent_bead)
             }
         };
 
@@ -711,6 +780,7 @@ impl<'a> Validator<'a> {
             title,
             expect_commit,
             phases,
+            research,
             patch,
             bug_id,
             parent_bead,
@@ -799,16 +869,30 @@ impl<'a> Validator<'a> {
                 continue;
             }
             if TALE_FIELDS.contains(&key) {
-                if self.tier == PlanTier::Epic {
-                    self.push(
-                        "error",
-                        "unknown-key",
-                        key,
-                        format!(
-                            "tale-only field `{key}` is invalid when validating an epic"
-                        ),
-                        index,
-                    );
+                match self.tier {
+                    PlanTier::Tale => {}
+                    PlanTier::Epic => {
+                        self.push(
+                            "error",
+                            "unknown-key",
+                            key,
+                            format!(
+                                "tale-only field `{key}` is invalid when validating an epic"
+                            ),
+                            index,
+                        );
+                    }
+                    PlanTier::Legend => {
+                        self.push(
+                            "error",
+                            "legend-inert-field",
+                            key,
+                            format!(
+                                "tale-only field `{key}` is forbidden at top level on a legend"
+                            ),
+                            index,
+                        );
+                    }
                 }
                 continue;
             }
@@ -820,6 +904,21 @@ impl<'a> Validator<'a> {
                         key,
                         format!(
                             "epic-only field `{key}` is inert when validating a tale"
+                        ),
+                        index,
+                    );
+                }
+                continue;
+            }
+            if LEGEND_FIELDS.contains(&key) {
+                if self.tier != PlanTier::Legend {
+                    self.push(
+                        "warning",
+                        "research-inert-field",
+                        key,
+                        format!(
+                            "legend-only field `{key}` is inert when validating a {}",
+                            self.tier.as_str()
                         ),
                         index,
                     );
@@ -842,12 +941,12 @@ impl<'a> Validator<'a> {
         index: &SourceIndex,
     ) -> Option<String> {
         let tier = self.required_non_empty_string(mapping, "tier", index)?;
-        if tier != "tale" && tier != "epic" {
+        if !matches!(tier.as_str(), "tale" | "epic" | "legend") {
             self.push(
                 "error",
                 "tier-invalid",
                 "tier",
-                "`tier` must be exactly `tale` or `epic`",
+                "`tier` must be `tale`, `epic`, or `legend`",
                 index,
             );
             return None;
@@ -865,6 +964,357 @@ impl<'a> Validator<'a> {
             );
         }
         Some(tier)
+    }
+
+    fn validate_research(
+        &mut self,
+        mapping: &Mapping,
+        index: &SourceIndex,
+    ) -> Vec<String> {
+        let Some(value) = mapping_value(mapping, "research") else {
+            self.push(
+                "error",
+                "required-missing",
+                "research",
+                "required field `research` is missing",
+                index,
+            );
+            return Vec::new();
+        };
+        match value {
+            YamlValue::String(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    self.push(
+                        "error",
+                        "research-empty",
+                        "research",
+                        "field `research` must not be empty",
+                        index,
+                    );
+                    return Vec::new();
+                }
+                self.validate_research_entry(trimmed, "research", index)
+                    .into_iter()
+                    .collect()
+            }
+            YamlValue::Sequence(items) => {
+                if items.is_empty() {
+                    self.push(
+                        "error",
+                        "research-empty",
+                        "research",
+                        "field `research` list must contain 1 to 5 entries",
+                        index,
+                    );
+                    return Vec::new();
+                }
+                if items.len() > 5 {
+                    self.push(
+                        "error",
+                        "research-too-many",
+                        "research",
+                        format!(
+                            "field `research` accepts at most 5 entries, found {}",
+                            items.len()
+                        ),
+                        index,
+                    );
+                }
+                let mut normalized = Vec::with_capacity(items.len());
+                let mut seen = BTreeSet::new();
+                for (item_index, item) in items.iter().enumerate() {
+                    let item_path = format!("research[{item_index}]");
+                    let Some(raw) = item.as_str() else {
+                        self.push(
+                            "error",
+                            "type-mismatch",
+                            &item_path,
+                            format!(
+                                "research entry must be a string, found {}",
+                                yaml_type_name(item)
+                            ),
+                            index,
+                        );
+                        continue;
+                    };
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        self.push(
+                            "error",
+                            "research-empty",
+                            &item_path,
+                            "research entry must not be empty",
+                            index,
+                        );
+                        continue;
+                    }
+                    if let Some(entry) =
+                        self.validate_research_entry(trimmed, &item_path, index)
+                    {
+                        if !seen.insert(entry.clone()) {
+                            self.push(
+                                "error",
+                                "research-duplicate",
+                                &item_path,
+                                format!(
+                                    "duplicate research locator `{trimmed}`"
+                                ),
+                                index,
+                            );
+                        } else {
+                            normalized.push(entry);
+                        }
+                    } else if !seen.insert(trimmed.to_string()) {
+                        self.push(
+                            "error",
+                            "research-duplicate",
+                            &item_path,
+                            format!("duplicate research locator `{trimmed}`"),
+                            index,
+                        );
+                    }
+                }
+                normalized
+            }
+            _ => {
+                self.push(
+                    "error",
+                    "type-mismatch",
+                    "research",
+                    format!(
+                        "field `research` must be a string or list of strings, found {}",
+                        yaml_type_name(value)
+                    ),
+                    index,
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    fn validate_research_entry(
+        &mut self,
+        entry: &str,
+        field_path: &str,
+        index: &SourceIndex,
+    ) -> Option<String> {
+        if entry.starts_with('@') {
+            self.push(
+                "error",
+                "research-at-prefix",
+                field_path,
+                "research locator must not begin with `@`; write `<kind>:<arg>` or a repo-relative file path",
+                index,
+            );
+            return None;
+        }
+        if is_research_placeholder(entry) {
+            self.push_research_placeholder(entry, field_path, index);
+            return None;
+        }
+        let lower = entry.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            self.push(
+                "error",
+                "research-url-not-allowed",
+                field_path,
+                "cite a resolvable artifact reference or repo-relative file path; place external URLs in the plan body",
+                index,
+            );
+            return None;
+        }
+        if let Some((kind_label, raw_payload)) = entry.split_once(':') {
+            return self.validate_research_artifact_ref(
+                entry,
+                kind_label,
+                raw_payload,
+                field_path,
+                index,
+            );
+        }
+        self.validate_research_relative_path(entry, field_path, index)
+    }
+
+    fn validate_research_artifact_ref(
+        &mut self,
+        entry: &str,
+        kind_label: &str,
+        raw_payload: &str,
+        field_path: &str,
+        index: &SourceIndex,
+    ) -> Option<String> {
+        match parse_artifact_ref(entry) {
+            Ok(parsed) => match &parsed.kind {
+                ArtifactRefKindWire::File => match &parsed.payload {
+                    ArtifactRefPayloadWire::File { .. } => {
+                        Some(parsed.rendered)
+                    }
+                    ArtifactRefPayloadWire::FilePath { path } => self
+                        .check_research_path_payload(
+                            entry, path, field_path, index,
+                        )
+                        .then_some(parsed.rendered),
+                    _ => {
+                        self.push_research_kind_not_allowed(
+                            kind_label, field_path, index,
+                        );
+                        None
+                    }
+                },
+                ArtifactRefKindWire::Document { role } => {
+                    if is_disallowed_research_kind(role) {
+                        self.push_research_kind_not_allowed(
+                            role, field_path, index,
+                        );
+                        return None;
+                    }
+                    if let ArtifactRefPayloadWire::Document { path } =
+                        &parsed.payload
+                    {
+                        if !self.check_research_path_payload(
+                            entry, path, field_path, index,
+                        ) {
+                            return None;
+                        }
+                    }
+                    Some(parsed.rendered)
+                }
+                _ => {
+                    self.push_research_kind_not_allowed(
+                        parsed.kind.label(),
+                        field_path,
+                        index,
+                    );
+                    None
+                }
+            },
+            Err(error) => {
+                let payload_before_fragment = raw_payload
+                    .split_once('#')
+                    .map_or(raw_payload, |(path, _)| path);
+                if is_unsafe_research_path(payload_before_fragment)
+                    || error.message.contains("must be relative")
+                    || error.message.contains("must not contain '..'")
+                    || error.message.contains("backslash")
+                {
+                    self.push_research_unsafe_path(field_path, index);
+                } else if is_disallowed_research_kind(kind_label) {
+                    self.push_research_kind_not_allowed(
+                        kind_label, field_path, index,
+                    );
+                } else if error.message.contains("do not support fragments") {
+                    self.push(
+                        "error",
+                        "research-fragment-not-allowed",
+                        field_path,
+                        error.message,
+                        index,
+                    );
+                } else {
+                    self.push(
+                        "error",
+                        "research-invalid-ref",
+                        field_path,
+                        format!(
+                            "invalid research artifact reference `{entry}`: {}",
+                            error.message
+                        ),
+                        index,
+                    );
+                }
+                None
+            }
+        }
+    }
+
+    fn validate_research_relative_path(
+        &mut self,
+        entry: &str,
+        field_path: &str,
+        index: &SourceIndex,
+    ) -> Option<String> {
+        if entry.contains('#') {
+            self.push(
+                "error",
+                "research-fragment-not-allowed",
+                field_path,
+                "repo-relative file paths in `research` do not support `#` fragments",
+                index,
+            );
+            return None;
+        }
+        if !is_clean_relative_research_path(entry) {
+            self.push_research_unsafe_path(field_path, index);
+            return None;
+        }
+        Some(entry.to_string())
+    }
+
+    fn check_research_path_payload(
+        &mut self,
+        entry: &str,
+        path: &str,
+        field_path: &str,
+        index: &SourceIndex,
+    ) -> bool {
+        if !is_clean_relative_research_path(path) {
+            self.push_research_unsafe_path(field_path, index);
+            return false;
+        }
+        if is_research_placeholder(path) {
+            self.push_research_placeholder(entry, field_path, index);
+            return false;
+        }
+        true
+    }
+
+    fn push_research_placeholder(
+        &mut self,
+        entry: &str,
+        field_path: &str,
+        index: &SourceIndex,
+    ) {
+        self.push(
+            "error",
+            "research-placeholder",
+            field_path,
+            format!(
+                "research locator `{entry}` is a placeholder; cite pre-existing research"
+            ),
+            index,
+        );
+    }
+
+    fn push_research_unsafe_path(
+        &mut self,
+        field_path: &str,
+        index: &SourceIndex,
+    ) {
+        self.push(
+            "error",
+            "research-unsafe-path",
+            field_path,
+            "research file path must be a clean repo-relative path (no leading `/`, `~/`, or `..` segments)",
+            index,
+        );
+    }
+
+    fn push_research_kind_not_allowed(
+        &mut self,
+        kind: &str,
+        field_path: &str,
+        index: &SourceIndex,
+    ) {
+        self.push(
+            "error",
+            "research-kind-not-allowed",
+            field_path,
+            format!(
+                "artifact reference kind `{kind}:` is not allowed in `research`; cite pre-existing non-plan research (`research:`, `file:`, `attachment:`, custom document kind, or a repo-relative file path)"
+            ),
+            index,
+        );
     }
 
     fn validate_tale_size(
@@ -967,7 +1417,10 @@ impl<'a> Validator<'a> {
                 "error",
                 "phases-empty",
                 "phases",
-                "epic `phases` must contain at least one phase",
+                format!(
+                    "{} `phases` must contain at least one phase",
+                    self.tier.as_str()
+                ),
                 index,
             );
             return Vec::new();
@@ -1038,25 +1491,34 @@ impl<'a> Validator<'a> {
             let depends_on =
                 self.validate_dependencies(phase, phase_index, &ids, index);
             let description_path = format!("{phase_path}.description");
-            if mapping_value(phase, "description").is_none() {
-                let phase_id =
-                    ids[phase_index].as_deref().unwrap_or("<unknown>");
-                self.push(
-                    "warning",
-                    "phase-description-missing",
+            let description = if self.tier == PlanTier::Legend {
+                self.validate_legend_phase_description(
+                    phase,
+                    ids[phase_index].as_deref().unwrap_or("<unknown>"),
                     &description_path,
-                    format!(
-                        "phase `{phase_id}` has no `description`; add one naming its plan-body section and briefly summarizing that section"
-                    ),
                     index,
-                );
-            }
-            let description = self.optional_string_at(
-                phase,
-                "description",
-                &description_path,
-                index,
-            );
+                )
+            } else {
+                if mapping_value(phase, "description").is_none() {
+                    let phase_id =
+                        ids[phase_index].as_deref().unwrap_or("<unknown>");
+                    self.push(
+                        "warning",
+                        "phase-description-missing",
+                        &description_path,
+                        format!(
+                            "phase `{phase_id}` has no `description`; add one naming its plan-body section and briefly summarizing that section"
+                        ),
+                        index,
+                    );
+                }
+                self.optional_string_at(
+                    phase,
+                    "description",
+                    &description_path,
+                    index,
+                )
+            };
             let size = self.validate_phase_size(phase, phase_index, index);
             let model_path = format!("{phase_path}.model");
             let model =
@@ -1089,7 +1551,73 @@ impl<'a> Validator<'a> {
                 expect_commit,
             });
         }
+        if self.tier == PlanTier::Legend {
+            let xlarge_count =
+                phases.iter().filter(|phase| phase.size == "xlarge").count();
+            if xlarge_count < 2 {
+                let severity = match self.mode {
+                    PlanValidationMode::Authoring
+                    | PlanValidationMode::Archived => "error",
+                    PlanValidationMode::Launch => "warning",
+                };
+                self.push(
+                    severity,
+                    "legend-too-few-xlarge-phases",
+                    "phases",
+                    format!(
+                        "found {xlarge_count} xlarge phase(s); legend plans coordinate at least 2 child epics — use `tier: epic` or declare >= 2 `xlarge` phases"
+                    ),
+                    index,
+                );
+            }
+        }
         phases
+    }
+
+    fn validate_legend_phase_description(
+        &mut self,
+        phase: &Mapping,
+        phase_id: &str,
+        description_path: &str,
+        index: &SourceIndex,
+    ) -> Option<String> {
+        match mapping_value(phase, "description") {
+            None => {}
+            Some(value) if value.is_null() => {}
+            Some(value) => match value.as_str() {
+                None => {
+                    self.push(
+                        "error",
+                        "type-mismatch",
+                        description_path,
+                        format!(
+                            "field `description` must be a string, found {}",
+                            yaml_type_name(value)
+                        ),
+                        index,
+                    );
+                    return None;
+                }
+                Some(text) if text.trim().is_empty() => {}
+                Some(text) => return Some(text.to_string()),
+            },
+        }
+        let severity = match self.mode {
+            PlanValidationMode::Authoring | PlanValidationMode::Archived => {
+                "error"
+            }
+            PlanValidationMode::Launch => "warning",
+        };
+        self.push(
+            severity,
+            "legend-phase-description-missing",
+            description_path,
+            format!(
+                "legend phase `{phase_id}` requires a non-empty `description`; add one naming its plan-body section and briefly summarizing that section"
+            ),
+            index,
+        );
+        None
     }
 
     fn validate_phase_size(
@@ -1572,6 +2100,61 @@ fn is_tale_size(value: &str) -> bool {
     matches!(value, "xsmall" | "small" | "medium")
 }
 
+fn is_research_placeholder(value: &str) -> bool {
+    let trimmed = value.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "tbd"
+            | "todo"
+            | "none"
+            | "n/a"
+            | "na"
+            | "tba"
+            | "fixme"
+            | "placeholder"
+            | "unknown"
+            | "pending"
+            | "..."
+    ) || (trimmed.contains('<') && trimmed.contains('>'))
+}
+
+fn is_unsafe_research_path(path: &str) -> bool {
+    path.starts_with('/')
+        || path == "~"
+        || path.starts_with("~/")
+        || path.contains('\\')
+        || path.contains('\0')
+        || path.split('/').any(|segment| segment == "..")
+}
+
+fn is_clean_relative_research_path(path: &str) -> bool {
+    !path.is_empty()
+        && !is_unsafe_research_path(path)
+        && path != "."
+        && !path.ends_with('/')
+        && !path.ends_with("/.")
+        && !path.chars().any(char::is_control)
+        && !path.split('/').any(str::is_empty)
+}
+
+fn is_disallowed_research_kind(label: &str) -> bool {
+    let canonical = canonical_artifact_ref_kind(label).canonical;
+    matches!(
+        canonical.as_str(),
+        "plan"
+            | "chop"
+            | "tool"
+            | "bead"
+            | "stitch"
+            | "patch"
+            | "goal"
+            | "agent"
+            | "chat"
+            | "bug"
+    )
+}
+
 /// Best-effort YAML source index. Exact source spans are not available from
 /// `serde_yaml::Value`, so this records key lines and falls back to the nearest
 /// containing phase, decision, or top-level field for flow-style YAML.
@@ -1587,6 +2170,8 @@ impl SourceIndex {
         let mut lines = BTreeMap::new();
         let mut in_phases = false;
         let mut phase_index = None;
+        let mut in_research = false;
+        let mut research_index = None;
         let mut in_decisions = false;
         let mut decisions_stack: Vec<(usize, String)> = Vec::new();
 
@@ -1600,14 +2185,25 @@ impl SourceIndex {
             let indent = raw_line.len() - trimmed.len();
             if indent == 0 {
                 phase_index = None;
+                research_index = None;
                 decisions_stack.clear();
                 if let Some(key) = yaml_key(trimmed) {
                     lines.entry(key.to_string()).or_insert(file_line);
                     in_phases = key == "phases";
+                    in_research = key == "research";
                     in_decisions = key == "decisions";
                 } else {
                     in_phases = false;
+                    in_research = false;
                     in_decisions = false;
+                }
+                continue;
+            }
+            if in_research {
+                if trimmed == "-" || trimmed.starts_with("- ") {
+                    let next = research_index.map_or(0, |index| index + 1);
+                    research_index = Some(next);
+                    lines.insert(format!("research[{next}]"), file_line);
                 }
                 continue;
             }
@@ -1744,6 +2340,7 @@ mod tests {
                 title: Some("Ship the feature".to_string()),
                 expect_commit: true,
                 phases: Vec::new(),
+                research: Vec::new(),
                 patch: None,
                 bug_id: None,
                 parent_bead: None,
@@ -2041,6 +2638,7 @@ mod tests {
                     model: None,
                     expect_commit: true,
                 }],
+                research: Vec::new(),
                 patch: None,
                 bug_id: None,
                 parent_bead: None,
@@ -2888,5 +3486,326 @@ mod tests {
             .unwrap_err();
         assert!(error.message.contains("authoring"));
         assert!(plan_frontmatter_schema("story").is_err());
+    }
+
+    fn valid_legend() -> &'static str {
+        "---\ntier: legend\ntitle: Multi-epic platform program\ngoal: Ship coordinated epics end to end\nresearch: research:202612/program_research.md\nphases:\n  - id: core\n    title: Core architecture\n    depends_on: []\n    description: Core architecture section delivers the foundational epic.\n    size: xlarge\n  - id: surface\n    title: Surface integration\n    depends_on: [core]\n    description: Surface integration section delivers the follow-on epic.\n    size: xlarge\n  - id: polish\n    title: Polish and docs\n    depends_on: [surface]\n    description: Polish section cleans up docs and checks.\n    size: small\n---\n# Legend Plan\nCoordinate the program.\n"
+    }
+
+    #[test]
+    fn valid_legend_supports_scalar_and_list_research_plus_mixed_phases() {
+        let scalar = plan_validate(valid_legend(), "legend").unwrap();
+        assert!(scalar.ok, "{:?}", scalar.diagnostics);
+        assert!(scalar.diagnostics.is_empty());
+        let plan = scalar.plan.unwrap();
+        assert_eq!(plan.tier, "legend");
+        assert_eq!(plan.size, None);
+        assert!(plan.expect_commit);
+        assert_eq!(plan.research, ["research:202612/program_research.md"]);
+        assert_eq!(plan.phases.len(), 3);
+        assert_eq!(plan.phases[0].size, "xlarge");
+        assert_eq!(plan.phases[1].size, "xlarge");
+        assert_eq!(plan.phases[2].size, "small");
+
+        let list = valid_legend().replace(
+            "research: research:202612/program_research.md\n",
+            "research:\n  - research:202612/program_research.md#l12\n  - docs/research/overview.md\n  - attachment:sase-10/notes.md\n  - file:explicit:0123456789abcdef01234567\n  - designs:arch/summary.md\n",
+        );
+        let list_result = plan_validate(&list, "legend").unwrap();
+        assert!(list_result.ok, "{:?}", list_result.diagnostics);
+        assert_eq!(
+            list_result.plan.unwrap().research,
+            [
+                "research:202612/program_research.md#L12",
+                "docs/research/overview.md",
+                "attachment:sase-10/notes.md",
+                "file:explicit:0123456789abcdef01234567",
+                "designs:arch/summary.md",
+            ]
+        );
+    }
+
+    #[test]
+    fn legend_enforces_xlarge_phase_count_and_required_phase_descriptions() {
+        let one_xl = valid_legend().replace(
+            "    size: xlarge\n  - id: polish",
+            "    size: large\n  - id: polish",
+        );
+        for mode in ["authoring", "archived"] {
+            let result =
+                plan_validate_with_mode(&one_xl, "legend", mode).unwrap();
+            assert!(!result.ok, "{mode}: {:?}", result.diagnostics);
+            assert_eq!(codes(&result), ["legend-too-few-xlarge-phases"]);
+            assert_eq!(result.diagnostics[0].severity, "error");
+            assert_eq!(result.diagnostics[0].field_path, "phases");
+            assert!(result.diagnostics[0]
+                .message
+                .contains("found 1 xlarge phase(s)"));
+        }
+        let launch_xl =
+            plan_validate_with_mode(&one_xl, "legend", "launch").unwrap();
+        assert!(launch_xl.ok, "{:?}", launch_xl.diagnostics);
+        assert_eq!(codes(&launch_xl), ["legend-too-few-xlarge-phases"]);
+        assert_eq!(launch_xl.diagnostics[0].severity, "warning");
+
+        let no_desc = valid_legend().replace(
+            "    description: Polish section cleans up docs and checks.\n",
+            "",
+        );
+        for mode in ["authoring", "archived"] {
+            let result =
+                plan_validate_with_mode(&no_desc, "legend", mode).unwrap();
+            assert!(!result.ok, "{mode}: {:?}", result.diagnostics);
+            assert_eq!(codes(&result), ["legend-phase-description-missing"]);
+            assert_eq!(result.diagnostics[0].severity, "error");
+            assert_eq!(
+                result.diagnostics[0].field_path,
+                "phases[2].description"
+            );
+        }
+        let empty_desc = valid_legend().replace(
+            "    description: Polish section cleans up docs and checks.\n",
+            "    description: '   '\n",
+        );
+        let empty_result = plan_validate(&empty_desc, "legend").unwrap();
+        assert!(!empty_result.ok);
+        assert_eq!(codes(&empty_result), ["legend-phase-description-missing"]);
+
+        let launch_desc =
+            plan_validate_with_mode(&no_desc, "legend", "launch").unwrap();
+        assert!(launch_desc.ok, "{:?}", launch_desc.diagnostics);
+        assert_eq!(codes(&launch_desc), ["legend-phase-description-missing"]);
+        assert_eq!(launch_desc.diagnostics[0].severity, "warning");
+    }
+
+    #[test]
+    fn legend_research_validation_covers_all_diagnostic_rules() {
+        let missing = valid_legend()
+            .replace("research: research:202612/program_research.md\n", "");
+        let res = plan_validate(&missing, "legend").unwrap();
+        assert!(!res.ok);
+        assert_eq!(codes(&res), ["required-missing"]);
+        assert_eq!(res.diagnostics[0].field_path, "research");
+
+        for replacement in [
+            "research: ''\n",
+            "research: '   '\n",
+            "research: []\n",
+            "research:\n  - ''\n",
+        ] {
+            let content = valid_legend().replace(
+                "research: research:202612/program_research.md\n",
+                replacement,
+            );
+            let res = plan_validate(&content, "legend").unwrap();
+            assert!(!res.ok, "{replacement}: {:?}", res.diagnostics);
+            assert_eq!(codes(&res), ["research-empty"], "{replacement}");
+        }
+
+        let too_many = valid_legend().replace(
+            "research: research:202612/program_research.md\n",
+            "research:\n  - docs/r1.md\n  - docs/r2.md\n  - docs/r3.md\n  - docs/r4.md\n  - docs/r5.md\n  - docs/r6.md\n",
+        );
+        let res = plan_validate(&too_many, "legend").unwrap();
+        assert!(!res.ok);
+        assert_eq!(codes(&res), ["research-too-many"]);
+
+        let dup = valid_legend().replace(
+            "research: research:202612/program_research.md\n",
+            "research:\n  - research:202612/a.md#l10\n  - research:202612/a.md#L10\n",
+        );
+        let res = plan_validate(&dup, "legend").unwrap();
+        assert!(!res.ok);
+        assert_eq!(codes(&res), ["research-duplicate"]);
+        assert_eq!(res.diagnostics[0].field_path, "research[1]");
+        assert_eq!(res.diagnostics[0].line, Some(7));
+
+        for (locator, expected_code) in [
+            ("@research:202612/a.md", "research-at-prefix"),
+            ("TBD", "research-placeholder"),
+            ("TODO", "research-placeholder"),
+            ("none", "research-placeholder"),
+            ("n/a", "research-placeholder"),
+            ("<research-ref>", "research-placeholder"),
+            ("research:<path>", "research-placeholder"),
+            ("https://example.com/report", "research-url-not-allowed"),
+            ("http://example.com/report", "research-url-not-allowed"),
+            ("/abs/path/report.md", "research-unsafe-path"),
+            ("~/notes/report.md", "research-unsafe-path"),
+            ("../outside/report.md", "research-unsafe-path"),
+            ("docs/../secret.md", "research-unsafe-path"),
+            ("file:/abs/path.md", "research-unsafe-path"),
+            ("file:~/notes.md", "research-unsafe-path"),
+            ("file:../outside.md", "research-unsafe-path"),
+            ("research:~/notes.md", "research-unsafe-path"),
+            ("research:../outside.md", "research-unsafe-path"),
+            (
+                "attachment:sase-1/notes.md#L10",
+                "research-fragment-not-allowed",
+            ),
+            ("docs/report.md#L10", "research-fragment-not-allowed"),
+            ("plan:202612/other.md", "research-kind-not-allowed"),
+            ("plans:202612/other.md", "research-kind-not-allowed"),
+            ("chop:hooks/check", "research-kind-not-allowed"),
+            ("job:hooks/check", "research-kind-not-allowed"),
+            ("tool:run-1", "research-kind-not-allowed"),
+            ("bead:sase-1", "research-kind-not-allowed"),
+            ("stitch:0123456", "research-kind-not-allowed"),
+            (
+                "commit:sase@0123456789abcdef0123456789abcdef01234567",
+                "research-kind-not-allowed",
+            ),
+            ("patch:my_patch", "research-kind-not-allowed"),
+            ("goal:g1", "research-kind-not-allowed"),
+            ("agent:worker", "research-kind-not-allowed"),
+            ("chat:202612/main.md", "research-kind-not-allowed"),
+            ("bug:sase#123", "research-kind-not-allowed"),
+        ] {
+            let content = valid_legend().replace(
+                "research: research:202612/program_research.md\n",
+                &format!("research: '{locator}'\n"),
+            );
+            let res = plan_validate(&content, "legend").unwrap();
+            assert!(!res.ok, "{locator}: {:?}", res.diagnostics);
+            assert_eq!(codes(&res), [expected_code], "{locator}");
+        }
+    }
+
+    #[test]
+    fn legend_field_inertness_and_forbidden_top_level_keys() {
+        for forbidden in ["size: small\n", "expect_commit: false\n"] {
+            let content = valid_legend().replace(
+                "research: research:202612/program_research.md\n",
+                &format!("research: research:202612/program_research.md\n{forbidden}"),
+            );
+            let res = plan_validate(&content, "legend").unwrap();
+            assert!(!res.ok, "{forbidden}");
+            assert_eq!(codes(&res), ["legend-inert-field"], "{forbidden}");
+            assert_eq!(res.diagnostics[0].severity, "error");
+        }
+
+        let unknown = valid_legend().replace(
+            "research: research:202612/program_research.md\n",
+            "research: research:202612/program_research.md\nepic_count: 2\n",
+        );
+        let res = plan_validate(&unknown, "legend").unwrap();
+        assert!(!res.ok);
+        assert_eq!(codes(&res), ["unknown-key"]);
+
+        let tale_with_research = valid_tale().replace(
+            "size: small\n",
+            "size: small\nresearch: research:202612/program_research.md\n",
+        );
+        let res = plan_validate(&tale_with_research, "tale").unwrap();
+        assert!(res.ok, "{:?}", res.diagnostics);
+        assert_eq!(codes(&res), ["research-inert-field"]);
+        assert_eq!(res.diagnostics[0].severity, "warning");
+        assert!(res.plan.unwrap().research.is_empty());
+
+        let epic_with_research = valid_epic().replace(
+            "model: claude/opus\n",
+            "model: claude/opus\nresearch: research:202612/program_research.md\n",
+        );
+        let res = plan_validate(&epic_with_research, "epic").unwrap();
+        assert!(res.ok, "{:?}", res.diagnostics);
+        assert_eq!(
+            codes(&res),
+            ["research-inert-field", "parent-frontmatter-deprecated"]
+        );
+        assert_eq!(res.diagnostics[0].severity, "warning");
+        assert!(res.plan.unwrap().research.is_empty());
+    }
+
+    #[test]
+    fn legend_schema_declares_required_research_phases_and_descriptions() {
+        let legend = plan_frontmatter_schema("legend").unwrap();
+        assert_eq!(legend[0].field_type, "tale | epic | legend");
+        assert_eq!(legend[0].example, json!("legend"));
+
+        let research = legend.iter().find(|f| f.name == "research").unwrap();
+        assert!(research.required);
+        assert_eq!(research.field_type, "non-empty string or 1-5 list");
+
+        let phases = legend.iter().find(|f| f.name == "phases").unwrap();
+        assert!(phases.required);
+        assert!(phases.field_type.contains(">= 2 xlarge"));
+
+        let phase_desc = legend
+            .iter()
+            .find(|f| f.name == "phases[].description")
+            .unwrap();
+        assert!(phase_desc.required);
+        assert_eq!(phase_desc.field_type, "non-empty string");
+
+        for expected in [
+            "patch",
+            "bug_id",
+            "parent_bead",
+            "model",
+            "decisions",
+            "links",
+        ] {
+            assert!(
+                legend.iter().any(|f| f.name == expected),
+                "missing {expected} in legend schema"
+            );
+        }
+        assert!(legend.iter().all(|f| f.name != "size"));
+        assert!(legend.iter().all(|f| f.name != "expect_commit"));
+
+        // Minimal example derived from required top-level schema fields validates cleanly.
+        let mut yaml = String::from("---\n");
+        for field in &legend {
+            if field.required
+                && !field.name.contains("[]")
+                && !field.name.contains('.')
+            {
+                let value = serde_yaml::to_string(&field.example).unwrap();
+                let value = value.trim_start_matches("---\n").trim_end();
+                if value.contains('\n') {
+                    yaml.push_str(&format!("{}:\n", field.name));
+                    for line in value.lines() {
+                        yaml.push_str(&format!("  {line}\n"));
+                    }
+                } else {
+                    yaml.push_str(&format!("{}: {value}\n", field.name));
+                }
+            }
+        }
+        yaml.push_str("---\n# Plan\nDescribe the program.\n");
+        let validated = plan_validate(&yaml, "legend").unwrap();
+        assert!(validated.ok, "{yaml}\n{:?}", validated.diagnostics);
+        assert!(validated.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn legend_supports_decisions_and_multi_phase_metadata() {
+        let content = valid_legend().replace(
+            "research: research:202612/program_research.md\n",
+            concat!(
+                "research: research:202612/program_research.md\n",
+                "model: claude/opus\n",
+                "patch: legend_program\n",
+                "bug_id: 99\n",
+                "parent_bead: sase-10\n",
+                "links:\n",
+                "  - ref: research:202612/program_research.md\n",
+                "    relation: derives-from\n",
+                "    description: background design\n",
+                "decisions:\n",
+                "  locators:\n",
+                "    ask: Accept repo paths?\n",
+                "    default: true\n",
+            ),
+        );
+        let res = plan_validate(&content, "legend").unwrap();
+        assert!(res.ok, "{:?}", res.diagnostics);
+        let plan = res.plan.unwrap();
+        assert_eq!(plan.model.as_deref(), Some("claude/opus"));
+        assert_eq!(plan.patch.as_deref(), Some("legend_program"));
+        assert_eq!(plan.bug_id, Some(99));
+        assert_eq!(plan.parent_bead.as_deref(), Some("sase-10"));
+        assert_eq!(plan.decisions.len(), 1);
+        assert_eq!(plan.decisions[0].id, "locators");
     }
 }

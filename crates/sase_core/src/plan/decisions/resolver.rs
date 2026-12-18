@@ -497,6 +497,7 @@ mod tests {
             title: Some("T".to_string()),
             expect_commit: true,
             phases: Vec::new(),
+            research: Vec::new(),
             patch: None,
             bug_id: None,
             parent_bead: None,

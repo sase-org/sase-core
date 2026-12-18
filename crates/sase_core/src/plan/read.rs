@@ -31,7 +31,7 @@ const LOCAL_KIND: &str = "local";
 
 /// Repo `sdd/` plan corpus: `(directory name, fallback kind label)`.
 ///
-/// Canonical `plans/` sorts before research. A valid `tier: tale|epic`
+/// Canonical `plans/` sorts before research. A valid `tier: tale|epic|legend`
 /// overrides the tale fallback for plan files; research remains
 /// directory-classified.
 const REPO_PLAN_KINDS: &[(&str, &str)] =
@@ -307,7 +307,9 @@ fn plan_kind_from_tier(
         .get("tier")
         .map(|value| value.trim().to_lowercase())
     {
-        Some(tier) if tier == "tale" || tier == "epic" => tier,
+        Some(tier) if tier == "tale" || tier == "epic" || tier == "legend" => {
+            tier
+        }
         _ => fallback.to_string(),
     }
 }
@@ -724,6 +726,10 @@ mod tests {
             "---\ntier: ' EPIC '\n---\n# Epic\n",
         );
         write(
+            &sdd.join("plans").join("202606").join("legend.md"),
+            "---\ntier: ' LEGEND '\n---\n# Legend\n",
+        );
+        write(
             &sdd.join("plans").join("202606").join("bare.md"),
             "# Bare\n",
         );
@@ -739,6 +745,7 @@ mod tests {
         let plans = read_plans(Some(&sdd), None, None, None).unwrap();
 
         assert_eq!(plan_with(&plans, "plans/202606/epic.md").kind, "epic");
+        assert_eq!(plan_with(&plans, "plans/202606/legend.md").kind, "legend");
         assert_eq!(plan_with(&plans, "plans/202606/bare.md").kind, "tale");
         assert_eq!(plan_with(&plans, "plans/202606/unknown.md").kind, "tale");
         assert_eq!(plan_with(&plans, "plans/202606/malformed.md").kind, "tale");
@@ -753,6 +760,10 @@ mod tests {
             "---\ntier: epic\n---\n# Epic\n",
         );
         write(
+            &sdd.join("plans").join("202606").join("declared_legend.md"),
+            "---\ntier: legend\n---\n# Legend\n",
+        );
+        write(
             &sdd.join("plans").join("202606").join("declared_tale.md"),
             "---\ntier: tale\n---\n# Tale\n",
         );
@@ -760,12 +771,25 @@ mod tests {
             &sdd.join("research").join("202606").join("tier_ignored.md"),
             "---\ntier: epic\n---\n# Research\n",
         );
+        write(
+            &sdd.join("research")
+                .join("202606")
+                .join("legend_ignored.md"),
+            "---\ntier: legend\n---\n# Research Legend\n",
+        );
 
         let epic = vec!["epic".to_string()];
         let epic_plans =
             read_plans(Some(&sdd), None, Some(&epic), None).unwrap();
         assert_eq!(epic_plans.len(), 1);
         assert_eq!(epic_plans[0].relpath, "plans/202606/declared_epic.md");
+
+        let legend = vec!["legend".to_string()];
+        let legend_plans =
+            read_plans(Some(&sdd), None, Some(&legend), None).unwrap();
+        assert_eq!(legend_plans.len(), 1);
+        assert_eq!(legend_plans[0].relpath, "plans/202606/declared_legend.md");
+        assert_eq!(legend_plans[0].kind, "legend");
 
         let tale = vec!["tale".to_string()];
         let tale_plans =
@@ -776,8 +800,8 @@ mod tests {
         let research = vec!["research".to_string()];
         let research_plans =
             read_plans(Some(&sdd), None, Some(&research), None).unwrap();
-        assert_eq!(research_plans.len(), 1);
-        assert_eq!(research_plans[0].kind, "research");
+        assert_eq!(research_plans.len(), 2);
+        assert!(research_plans.iter().all(|plan| plan.kind == "research"));
     }
 
     #[test]

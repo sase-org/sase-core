@@ -74,7 +74,7 @@ fn plan_validation_bindings_round_trip_json_shapes() {
         let schema = py_plan_frontmatter_schema(py, "epic").unwrap();
         let schema_value = py_to_json_value(schema.bind(py)).unwrap();
         assert_eq!(schema_value[0]["name"], json!("tier"));
-        assert_eq!(schema_value[0]["type"], json!("tale | epic"));
+        assert_eq!(schema_value[0]["type"], json!("tale | epic | legend"));
         assert!(schema_value
             .as_array()
             .unwrap()
@@ -469,5 +469,146 @@ fn plan_search_binding_accepts_explicit_document_corpora() {
 
         assert_eq!(value[0]["plan"]["kind"], json!("designs"));
         assert_eq!(value[0]["plan"]["relpath"], json!("202607/entry.md"));
+    });
+}
+
+#[test]
+fn legend_plan_validation_schema_and_search_bindings_round_trip() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let scalar_legend = "---\ntier: legend\ntitle: Legend parity\ngoal: Coordinate two child epics\nresearch: research:202612/program_research.md\nphases:\n  - id: core\n    title: Core architecture\n    depends_on: []\n    description: Core section ships the first epic.\n    size: xlarge\n  - id: surface\n    title: Surface integration\n    depends_on: [core]\n    description: Surface section ships the second epic.\n    size: xlarge\n  - id: docs\n    title: Docs\n    depends_on: [surface]\n    description: Docs section updates references.\n    size: small\n---\n# Legend\nShip it.\n";
+        let scalar_result =
+            py_plan_validate(py, scalar_legend, "legend", "authoring").unwrap();
+        let scalar_value = py_to_json_value(scalar_result.bind(py)).unwrap();
+        assert_eq!(scalar_value["schema_version"], json!(3));
+        assert_eq!(scalar_value["ok"], json!(true));
+        assert_eq!(scalar_value["plan"]["tier"], json!("legend"));
+        assert_eq!(
+            scalar_value["plan"]["research"],
+            json!(["research:202612/program_research.md"])
+        );
+        assert_eq!(scalar_value["plan"]["phases"][0]["size"], json!("xlarge"));
+        assert_eq!(scalar_value["plan"]["phases"][2]["size"], json!("small"));
+
+        let list_legend = scalar_legend.replace(
+            "research: research:202612/program_research.md\n",
+            "research:\n  - research:202612/program_research.md\n  - docs/research/overview.md\n",
+        );
+        let list_result =
+            py_plan_validate(py, &list_legend, "legend", "authoring").unwrap();
+        let list_value = py_to_json_value(list_result.bind(py)).unwrap();
+        assert_eq!(list_value["ok"], json!(true));
+        assert_eq!(
+            list_value["plan"]["research"],
+            json!([
+                "research:202612/program_research.md",
+                "docs/research/overview.md"
+            ])
+        );
+
+        let too_few_xl = scalar_legend.replace(
+            "    size: xlarge\n  - id: docs",
+            "    size: large\n  - id: docs",
+        );
+        let err_xl =
+            py_plan_validate(py, &too_few_xl, "legend", "authoring").unwrap();
+        let err_xl_value = py_to_json_value(err_xl.bind(py)).unwrap();
+        assert_eq!(err_xl_value["ok"], json!(false));
+        assert_eq!(
+            err_xl_value["diagnostics"][0]["code"],
+            json!("legend-too-few-xlarge-phases")
+        );
+
+        let launch_xl =
+            py_plan_validate(py, &too_few_xl, "legend", "launch").unwrap();
+        let launch_xl_value = py_to_json_value(launch_xl.bind(py)).unwrap();
+        assert_eq!(launch_xl_value["ok"], json!(true));
+        assert_eq!(
+            launch_xl_value["diagnostics"][0]["severity"],
+            json!("warning")
+        );
+
+        let missing_desc = scalar_legend
+            .replace("    description: Docs section updates references.\n", "");
+        let err_desc =
+            py_plan_validate(py, &missing_desc, "legend", "authoring").unwrap();
+        let err_desc_value = py_to_json_value(err_desc.bind(py)).unwrap();
+        assert_eq!(err_desc_value["ok"], json!(false));
+        assert_eq!(
+            err_desc_value["diagnostics"][0]["code"],
+            json!("legend-phase-description-missing")
+        );
+
+        let bad_url = scalar_legend.replace(
+            "research: research:202612/program_research.md\n",
+            "research: https://example.com/report\n",
+        );
+        let err_url =
+            py_plan_validate(py, &bad_url, "legend", "authoring").unwrap();
+        let err_url_value = py_to_json_value(err_url.bind(py)).unwrap();
+        assert_eq!(err_url_value["ok"], json!(false));
+        assert_eq!(
+            err_url_value["diagnostics"][0]["code"],
+            json!("research-url-not-allowed")
+        );
+
+        let epic_inert = "---\ntier: epic\ntitle: Downgraded\ngoal: Keep research as inert warning\nresearch: research:202612/program_research.md\nphases:\n  - id: core\n    title: Core\n    depends_on: []\n    description: Core section.\n    size: small\n---\n# Epic\n";
+        let epic_res =
+            py_plan_validate(py, epic_inert, "epic", "authoring").unwrap();
+        let epic_value = py_to_json_value(epic_res.bind(py)).unwrap();
+        assert_eq!(epic_value["ok"], json!(true));
+        assert_eq!(
+            epic_value["diagnostics"][0]["code"],
+            json!("research-inert-field")
+        );
+        assert!(epic_value["plan"].get("research").is_none());
+
+        let schema = py_plan_frontmatter_schema(py, "legend").unwrap();
+        let schema_value = py_to_json_value(schema.bind(py)).unwrap();
+        let fields = schema_value.as_array().unwrap();
+        assert_eq!(fields[0]["type"], json!("tale | epic | legend"));
+        assert!(fields.iter().any(|field| {
+            field["name"] == json!("research")
+                && field["required"] == json!(true)
+        }));
+        assert!(fields.iter().any(|field| {
+            field["name"] == json!("phases[].description")
+                && field["required"] == json!(true)
+        }));
+
+        let temp = tempfile::tempdir().unwrap();
+        let sdd = temp.path().join("sdd");
+        fs::create_dir_all(sdd.join("plans").join("202612")).unwrap();
+        fs::write(
+            sdd.join("plans").join("202612").join("epic.md"),
+            "---\ntier: epic\n---\n# Epic\n",
+        )
+        .unwrap();
+        fs::write(
+            sdd.join("plans").join("202612").join("legend.md"),
+            scalar_legend,
+        )
+        .unwrap();
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let kwargs = PyDict::new_bound(py);
+        kwargs
+            .set_item("repo_sdd_root", sdd.to_string_lossy().into_owned())
+            .unwrap();
+        kwargs
+            .set_item("kinds", vec!["legend".to_string()])
+            .unwrap();
+        let search_res = module
+            .getattr("plan_search")
+            .unwrap()
+            .call((), Some(&kwargs))
+            .unwrap();
+        let search_value = py_to_json_value(&search_res).unwrap();
+        assert_eq!(search_value.as_array().unwrap().len(), 1);
+        assert_eq!(search_value[0]["plan"]["kind"], json!("legend"));
+        assert_eq!(
+            search_value[0]["plan"]["relpath"],
+            json!("plans/202612/legend.md")
+        );
     });
 }
