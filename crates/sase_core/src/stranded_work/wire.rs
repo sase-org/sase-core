@@ -34,6 +34,9 @@ pub const STRANDED_UNKNOWN_NO_RECORDS: &str = "no_records";
 /// Unknown reasons: the collector could not read this session's records.
 pub const STRANDED_UNKNOWN_RECORDS_UNAVAILABLE: &str = "records_unavailable";
 
+/// Owner reason for beads with an active `,x`/`,X`/`w` relaunch hold.
+pub const STRANDED_OWNER_RELAUNCH: &str = "relaunch";
+
 fn default_schema_version() -> u32 {
     STRANDED_WORK_WIRE_SCHEMA_VERSION
 }
@@ -70,6 +73,10 @@ pub struct StrandedWorkBeadFactsWire {
     /// Explicit recovery evidence survives loss of the agent artifact index.
     #[serde(default)]
     pub completion_failure: Option<BeadCompletionFailureWire>,
+    /// Active `,x`/`,X`/`w` relaunch hold: the bead is being edited and
+    /// relaunched, so it stays `owned` across every classifier.
+    #[serde(default)]
+    pub relaunch_in_flight: bool,
 }
 
 /// Facts about one member of the bead's owning agent session.

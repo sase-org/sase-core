@@ -1474,3 +1474,113 @@ fn wire_defaults_and_unknown_fields() {
     });
     assert!(serde_json::from_value::<StrandedWorkInputWire>(bad).is_err());
 }
+
+#[test]
+fn relaunch_in_flight_owns_dead_running_past_grace() {
+    let mut dead = agent("w.1--1");
+    dead.lifecycle = "running".to_string();
+    dead.started_at = Some(OLD);
+    dead.ended_at = None;
+    let verdict = reduce(
+        StrandedWorkBeadFactsWire {
+            members: vec![dead],
+            relaunch_in_flight: true,
+            ..bead("w.1", "phase")
+        },
+        Vec::new(),
+    );
+    assert_eq!(verdict.state, "owned");
+    assert_eq!(verdict.reason.as_deref(), Some("relaunch"));
+    assert_eq!(verdict.owner.as_deref(), Some("w.1"));
+}
+
+#[test]
+fn relaunch_in_flight_owns_older_terminal_turn() {
+    let mut kept = kept_phase("w.2");
+    kept.relaunch_in_flight = true;
+    let verdict = reduce(kept, Vec::new());
+    assert_eq!(verdict.state, "owned");
+    assert_eq!(verdict.reason.as_deref(), Some("relaunch"));
+    assert_eq!(verdict.owner.as_deref(), Some("w.2"));
+}
+
+#[test]
+fn relaunch_in_flight_owns_empty_members_with_completion_failure() {
+    let failed_at = "2027-01-15T08:00:00Z";
+    let verdict = reduce(
+        StrandedWorkBeadFactsWire {
+            id: "w.3".to_string(),
+            kind: "phase".to_string(),
+            status: "in_progress".to_string(),
+            candidate: true,
+            assignee: Some("w.3".to_string()),
+            members: Vec::new(),
+            completion_failure: Some(recovered_failure(failed_at)),
+            relaunch_in_flight: true,
+            ..StrandedWorkBeadFactsWire::default()
+        },
+        Vec::new(),
+    );
+    assert_eq!(verdict.state, "owned");
+    assert_eq!(verdict.reason.as_deref(), Some("relaunch"));
+}
+
+#[test]
+fn live_replacement_member_beats_relaunch_in_flight() {
+    let mut dead = agent("w.4--old");
+    dead.declared_bead_action = Some("keep".to_string());
+    let live = live_agent("w.4--new", "running");
+    let verdict = reduce(
+        StrandedWorkBeadFactsWire {
+            members: vec![dead, live],
+            relaunch_in_flight: true,
+            ..bead("w.4", "phase")
+        },
+        Vec::new(),
+    );
+    assert_eq!(verdict.state, "owned");
+    assert_eq!(verdict.owner.as_deref(), Some("w.4--new"));
+    assert_eq!(verdict.reason.as_deref(), Some("running"));
+}
+
+#[test]
+fn relaunch_in_flight_parent_epic_is_not_blocked() {
+    let mut child = kept_phase("w.5");
+    child.parent_id = Some("w".to_string());
+    child.relaunch_in_flight = true;
+    let parent = bead("w", "epic");
+    let report = reduce_stranded_work(&input(vec![child, parent]));
+    let child_verdict = report
+        .verdicts
+        .iter()
+        .find(|verdict| verdict.bead_id == "w.5")
+        .unwrap();
+    assert_eq!(child_verdict.state, "owned");
+    let parent_verdict = report
+        .verdicts
+        .iter()
+        .find(|verdict| verdict.bead_id == "w")
+        .unwrap();
+    assert_ne!(parent_verdict.state, "blocked");
+    assert!(report.blocked_ids.is_empty());
+}
+
+#[test]
+fn omitted_relaunch_in_flight_defaults_to_false() {
+    let value = serde_json::json!({
+        "id": "w.6",
+        "kind": "phase",
+        "status": "in_progress",
+        "candidate": true,
+        "assignee": "w.6",
+        "members": [],
+    });
+    let parsed: StrandedWorkBeadFactsWire =
+        serde_json::from_value(value).unwrap();
+    assert!(!parsed.relaunch_in_flight);
+    let kept = kept_phase("w.6");
+    assert!(!kept.relaunch_in_flight);
+    let verdict = reduce(kept, Vec::new());
+    assert_eq!(verdict.state, "stranded");
+    assert_eq!(verdict.reason.as_deref(), Some("kept"));
+}

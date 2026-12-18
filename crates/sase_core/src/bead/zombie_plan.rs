@@ -81,6 +81,9 @@ pub struct ZombiePlanOwnerFactsWire {
     pub unknown_reason: Option<String>,
     #[serde(default)]
     pub members: Vec<StrandedWorkMemberFactsWire>,
+    /// Active `,x`/`,X`/`w` relaunch hold on this plan's `.land` session.
+    #[serde(default)]
+    pub relaunch_in_flight: bool,
 }
 
 /// One batched evaluation request for a complete project graph.
@@ -355,6 +358,8 @@ pub fn evaluate_zombie_plans(
                 .is_some_and(|facts| facts.records_available),
             members,
             completion_failure: None,
+            relaunch_in_flight: owner_facts
+                .is_some_and(|facts| facts.relaunch_in_flight),
         });
     }
     let ownership = reduce_stranded_work(&reducer_input);

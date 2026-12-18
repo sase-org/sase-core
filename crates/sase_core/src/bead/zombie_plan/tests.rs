@@ -270,6 +270,7 @@ fn remote_and_unavailable_ownership_evidence_fail_closed() {
         records_available: false,
         unknown_reason: Some("liveness_unavailable".to_string()),
         members: vec![completed_member("z--land")],
+        ..ZombiePlanOwnerFactsWire::default()
     };
     let unknown = only_row(&request(closed_tree(), vec![unavailable]));
     assert_eq!(unknown.state, "unknown");
@@ -400,6 +401,36 @@ fn unsupported_plan_tiers_are_reported_but_not_recovery_eligible() {
         row.close_token.as_deref(),
         Some("z.nested.phase:latest-close")
     );
+}
+
+#[test]
+fn relaunch_in_flight_plan_is_owned_not_zombie() {
+    let mut owner = facts(vec![completed_member("z--land")]);
+    owner.relaunch_in_flight = true;
+    let row = only_row(&request(closed_tree(), vec![owner]));
+    assert_eq!(row.state, "owned");
+    assert_eq!(row.ownership_reason.as_deref(), Some("relaunch"));
+    assert_eq!(row.reason.as_deref(), Some("relaunch"));
+    assert!(!row.zombie);
+    assert!(!row.recovery_eligible);
+}
+
+#[test]
+fn omitted_relaunch_in_flight_defaults_to_false() {
+    let value = serde_json::json!({
+        "plan_id": "z",
+        "records_available": true,
+        "members": [],
+    });
+    let parsed: ZombiePlanOwnerFactsWire =
+        serde_json::from_value(value).unwrap();
+    assert!(!parsed.relaunch_in_flight);
+    let row = only_row(&request(
+        closed_tree(),
+        vec![facts(vec![completed_member("z--land")])],
+    ));
+    assert_eq!(row.state, "zombie");
+    assert!(row.zombie);
 }
 
 #[test]

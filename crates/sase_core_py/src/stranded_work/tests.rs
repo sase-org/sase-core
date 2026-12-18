@@ -258,6 +258,98 @@ fn epic_rearm_binding_round_trips_the_reducer() {
 }
 
 #[test]
+fn stranded_work_binding_round_trips_relaunch_in_flight() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let reduce = module.getattr("stranded_work_reduce").unwrap();
+        let mut request = leaf_request();
+        request["beads"][0]["relaunch_in_flight"] = json!(true);
+        let request_obj = json_value_to_py(py, &request).unwrap();
+        let result = reduce.call1((request_obj,)).unwrap();
+        let value = py_to_json_value(&result).unwrap();
+        let verdicts = value["verdicts"].as_array().unwrap();
+        let held = verdicts
+            .iter()
+            .find(|verdict| verdict["bead_id"] == json!("w.1"))
+            .unwrap();
+        assert_eq!(held["state"], json!("owned"));
+        assert_eq!(held["reason"], json!("relaunch"));
+
+        let mut omitted = leaf_request();
+        for bead in omitted["beads"].as_array_mut().unwrap() {
+            bead.as_object_mut().unwrap().remove("relaunch_in_flight");
+        }
+        let request_obj = json_value_to_py(py, &omitted).unwrap();
+        let result = reduce.call1((request_obj,)).unwrap();
+        let value = py_to_json_value(&result).unwrap();
+        assert_eq!(value["stranded_ids"], json!(["w.1"]));
+    });
+}
+
+#[test]
+fn zombie_plan_binding_round_trips_relaunch_in_flight() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let evaluate = module.getattr("zombie_plan_evaluate").unwrap();
+        let request = json!({
+            "schema_version": 1,
+            "snapshot": {
+                "schema_version": 1,
+                "complete": true,
+                "unknown_reason": null,
+                "beads": [
+                    {
+                        "id": "z",
+                        "title": "Epic",
+                        "status": "in_progress",
+                        "issue_type": "plan",
+                        "tier": "epic",
+                        "parent_id": null,
+                        "assignee": "z--land",
+                        "closed_at": null,
+                        "close_event_id": null
+                    },
+                    {
+                        "id": "z.1",
+                        "title": "Phase",
+                        "status": "closed",
+                        "issue_type": "phase",
+                        "tier": null,
+                        "parent_id": "z",
+                        "assignee": "",
+                        "closed_at": "2026-01-01T00:00:00Z",
+                        "close_event_id": "close-1"
+                    }
+                ]
+            },
+            "owners": [{
+                "plan_id": "z",
+                "records_available": true,
+                "unknown_reason": null,
+                "relaunch_in_flight": true,
+                "members": [{
+                    "name": "z--land",
+                    "turn_kind": "agent",
+                    "lifecycle": "done",
+                    "started_at": 1767225600.0,
+                    "ended_at": 1767225700.0
+                }]
+            }]
+        });
+        let request_obj = json_value_to_py(py, &request).unwrap();
+        let result = evaluate.call1((request_obj,)).unwrap();
+        let value = py_to_json_value(&result).unwrap();
+        assert_eq!(value["rows"][0]["state"], json!("owned"));
+        assert_eq!(value["rows"][0]["ownership_reason"], json!("relaunch"));
+        assert_eq!(value["rows"][0]["zombie"], json!(false));
+    });
+}
+
+#[test]
 fn epic_rearm_binding_rejects_bad_requests() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {
