@@ -97,8 +97,9 @@ pub use jsonl::{
 };
 pub use mutation::{
     add_bead_link, add_bead_references, add_dependency, add_task_plus_one,
-    append_issue_note, cancel_task_snooze, claim_for_agent_launch,
-    claim_for_agent_wait, close_issues, close_issues_with_note,
+    append_issue_note, bead_create_supports_initial_attachments,
+    cancel_task_snooze, claim_for_agent_launch, claim_for_agent_wait,
+    close_issues, close_issues_with_note,
     close_issues_with_note_and_provenance, closed_bead_launch_note,
     create_issue, edit_issue_note, export_jsonl, init_store,
     mark_ready_to_work, open_issue, open_issue_with_actor,
@@ -114,7 +115,8 @@ pub use mutation::{
     BeadLinkProjectionRequestWire, BeadLinkProjectionStatusWire,
     BeadMutationOutcomeWire, BeadPreclaimAssignmentWire,
     BeadPreclaimRollbackWire, BeadRecordReturnRequestWire,
-    BeadUpdateFieldsWire, CLOSED_BEAD_LAUNCH_NOTE_PREFIX,
+    BeadUpdateFieldsWire, BEAD_CREATE_WIRE_SCHEMA_VERSION,
+    CLOSED_BEAD_LAUNCH_NOTE_PREFIX,
 };
 pub use read::{
     active_blocker_ids, active_blocker_ids_for_store, blocked_issues,

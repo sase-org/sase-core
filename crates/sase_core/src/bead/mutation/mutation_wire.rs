@@ -14,6 +14,23 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+/// Wire schema version for [`BeadCreateRequestWire`].
+///
+/// Version 1 is the first versioned create wire: it adds the optional
+/// initial-note attachment manifest. Unversioned (pre-feature) clients omit
+/// the field entirely and keep the legacy empty-manifest behavior.
+pub const BEAD_CREATE_WIRE_SCHEMA_VERSION: u64 = 1;
+
+/// True when this core understands the initial-note attachment manifest on
+/// [`BeadCreateRequestWire`].
+///
+/// Python must check this before any write: older create bindings silently
+/// ignore an unknown `initial_attachments` field, which would drop
+/// attachments without an error.
+pub fn bead_create_supports_initial_attachments() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BeadCreateRequestWire {
     pub title: String,
@@ -26,6 +43,13 @@ pub struct BeadCreateRequestWire {
     pub description: String,
     #[serde(default)]
     pub notes: String,
+    /// Optional initial-note attachment manifest, carried through the create
+    /// `NoteAppended` event and the returned note in one commit. `None`
+    /// (every released client) keeps the legacy empty-manifest behavior;
+    /// `Some` validates against `notes` before anything is persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_attachments:
+        Option<Vec<crate::note_attachment::BeadNoteAttachmentWire>>,
     #[serde(default)]
     pub design: String,
     #[serde(default)]

@@ -2775,3 +2775,89 @@ fn bead_active_blocker_ids_binding_reports_open_closed_and_missing_targets() {
         assert!(clear.is_empty());
     });
 }
+
+#[test]
+fn bead_create_binding_supports_initial_attachments_capability() {
+    assert!(py_bead_create_supports_initial_attachments());
+    assert_eq!(py_bead_create_wire_schema_version(), 1);
+}
+
+#[test]
+fn bead_create_binding_round_trips_initial_attachments() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempfile::tempdir().unwrap();
+    core_bead_init_store(temp.path(), "beads", "sase", "owner").unwrap();
+    let beads_dir = temp.path().join("beads");
+
+    Python::with_gil(|py| {
+        let path = beads_dir.to_str().unwrap();
+        // Detect the capability before any write: older bindings lack it.
+        assert!(py_bead_create_supports_initial_attachments());
+        let request = json_value_to_py(
+            py,
+            &json!({
+                "title": "Image task",
+                "issue_type": "task",
+                "size": "small",
+                "task_type": "bug",
+                "notes": "Shot @attachment:shot.png",
+                "initial_attachments": [{
+                    "name": "shot.png",
+                    "sha256": "9f2c1e0b77aa4c10d5e6f3a2b1c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1",
+                    "size_bytes": 188416,
+                    "mime_type": "image/png",
+                    "image": {"width": 1280, "height": 720},
+                    "origin": "athena",
+                }],
+                "now": "2026-01-01T00:00:00Z"
+            }),
+        )
+        .unwrap();
+        let request = request.bind(py).downcast::<PyDict>().unwrap();
+        let created = py_bead_create(py, path, request).unwrap();
+        let value = py_to_json_value(created.bind(py)).unwrap();
+        assert_eq!(
+            value["issue"]["notes"][0]["attachments"][0]["name"],
+            json!("shot.png")
+        );
+
+        // Attachments without note text are rejected before any write.
+        let bad = json_value_to_py(
+            py,
+            &json!({
+                "title": "Orphan",
+                "issue_type": "plan",
+                "notes": "   ",
+                "initial_attachments": [{
+                    "name": "shot.png",
+                    "sha256": "9f2c1e0b77aa4c10d5e6f3a2b1c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1",
+                    "size_bytes": 188416,
+                    "mime_type": "image/png",
+                }],
+                "now": "2026-01-01T00:01:00Z"
+            }),
+        )
+        .unwrap();
+        let bad = bad.bind(py).downcast::<PyDict>().unwrap();
+        let error = py_bead_create(py, path, bad).unwrap_err();
+        assert!(error.to_string().contains("require note text"), "{error}");
+
+        // A released client omits the field and keeps the legacy behavior.
+        let legacy = json_value_to_py(
+            py,
+            &json!({
+                "title": "Legacy",
+                "issue_type": "plan",
+                "now": "2026-01-01T00:02:00Z"
+            }),
+        )
+        .unwrap();
+        let legacy = legacy.bind(py).downcast::<PyDict>().unwrap();
+        let created = py_bead_create(py, path, legacy).unwrap();
+        let value = py_to_json_value(created.bind(py)).unwrap();
+        let notes = value["issue"]
+            .get("notes")
+            .and_then(|notes| notes.as_array());
+        assert!(notes.is_none_or(|notes| notes.is_empty()));
+    });
+}

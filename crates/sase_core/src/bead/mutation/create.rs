@@ -18,6 +18,7 @@ use crate::bead::wire::BeadTierWire;
 use crate::bead::wire::IssueTypeWire;
 use crate::bead::wire::IssueWire;
 use crate::bead::wire::StatusWire;
+use crate::note_attachment::validate_note_attachment_manifest;
 use std::fs;
 use std::path::Path;
 
@@ -59,6 +60,22 @@ pub fn create_issue(
     // the historical empty-reason state for older clients.
     let creation_reason =
         normalize_creation_reason(request.creation_reason.as_deref())?;
+    // Gate the initial-note manifest the same way: an attachment without
+    // note text or an invalid/conflicting descriptor never reaches the
+    // store, so a failed create leaves the tree byte-identical. Older
+    // clients omit the field entirely (`None`) and keep the legacy
+    // empty-manifest behavior.
+    let initial_attachments =
+        request.initial_attachments.clone().unwrap_or_default();
+    if !initial_attachments.is_empty() && request.notes.trim().is_empty() {
+        return Err(BeadError::validation(
+            "initial attachments require note text",
+        ));
+    }
+    if !initial_attachments.is_empty() {
+        validate_note_attachment_manifest(&initial_attachments, &request.notes)
+            .map_err(|error| BeadError::validation(error.to_string()))?;
+    }
     run_mutation(beads_dir, "create", |view| {
         run_create(view, &request, creation_reason.clone())
     })
@@ -224,12 +241,13 @@ fn run_create(
     }
     if !initial_note.trim().is_empty() {
         let entry = initial_note.clone();
+        let manifest = request.initial_attachments.clone().unwrap_or_default();
         let Some(event_id) = view.stage_event(
             &issue.id,
             BeadEventOperationWire::NoteAppended,
             BeadEventPayloadWire::NoteAppended {
                 entry: entry.clone(),
-                attachments: Vec::new(),
+                attachments: manifest.clone(),
             },
             &issue.created_at,
             &issue.created_by,
@@ -242,7 +260,7 @@ fn run_create(
             &issue.created_at,
             &issue.created_by,
             &entry,
-            Vec::new(),
+            manifest,
         ) {
             issue.notes.push(note);
         }

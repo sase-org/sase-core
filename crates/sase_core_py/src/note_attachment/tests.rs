@@ -22,6 +22,7 @@ fn note_attachment_bindings_are_registered() {
             "attachment_should_auto_fetch",
             "attachment_sensitive_path_reason",
             "attachment_audience_decision",
+            "task_image_import_audience_decision",
             "prompt_capture_audience_decision",
             "attachment_scan_file",
             "attachment_scanner_rules_version",
@@ -492,6 +493,53 @@ fn prompt_capture_audience_binding_round_trips() {
                 .unwrap();
         let invalid = invalid.bind(py).downcast::<PyDict>().unwrap();
         py_prompt_capture_audience_decision(py, invalid).unwrap_err();
+    });
+}
+
+#[test]
+fn task_image_import_binding_round_trips() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let decide = |facts: serde_json::Value| {
+            let facts = json_value_to_py(py, &facts).unwrap();
+            let facts = facts.bind(py).downcast::<PyDict>().unwrap();
+            let decision =
+                py_task_image_import_audience_decision(py, facts).unwrap();
+            py_to_json_value(decision.bind(py)).unwrap()
+        };
+        let approved = || {
+            json!({
+                "caller": "host",
+                "destination": "public",
+                "owner_authorized": true,
+                "writer": "bbugyi200.athena.bob-dispatch",
+                "path": "/tmp/bob-task/shot.png",
+                "home": "/home/bryan",
+                "sase_home": "/home/bryan/.sase",
+                "extra_sensitive_patterns": [],
+                "size_bytes": 188416,
+                "public_max_bytes": 26214400,
+                "class": "image",
+                "image_probed": true,
+                "descriptor_valid": true,
+                "scan": {"outcome": "skipped", "bytes_scanned": 188416, "rules_version": 2},
+                "unreadable": false,
+            })
+        };
+        assert_eq!(
+            decide(approved()),
+            json!({
+                "outcome": "public",
+                "rule": "approved_public_import",
+                "reason": "verified task image with owner authorization",
+            })
+        );
+        let mut agent = approved();
+        agent["caller"] = json!("agent");
+        assert_eq!(decide(agent)["outcome"], json!("refuse"));
+        let mut private = approved();
+        private["destination"] = json!("private");
+        assert_eq!(decide(private)["outcome"], json!("private"));
     });
 }
 

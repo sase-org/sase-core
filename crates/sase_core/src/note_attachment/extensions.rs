@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Media class for an attachment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AttachmentClassWire {
     Image,
@@ -12,6 +14,7 @@ pub enum AttachmentClassWire {
     Pdf,
     Text,
     Archive,
+    #[default]
     Binary,
 }
 

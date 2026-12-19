@@ -951,3 +951,188 @@ fn create_rejects_commit_opt_out_off_phases_without_writing() {
         assert_dual_mode_parity_for_current_mode();
     });
 }
+
+const CREATE_ATTACHMENT_DIGEST: &str =
+    "9f2c1e0b77aa4c10d5e6f3a2b1c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1";
+
+fn create_attachment_blob(
+    name: &str,
+) -> crate::note_attachment::BeadNoteAttachmentWire {
+    crate::note_attachment::BeadNoteAttachmentWire {
+        name: name.to_string(),
+        sha256: CREATE_ATTACHMENT_DIGEST.to_string(),
+        size_bytes: 188416,
+        mime_type: "image/png".to_string(),
+        image: Some(crate::note_attachment::AttachmentImageDimsWire {
+            width: 1280,
+            height: 720,
+        }),
+        origin: Some("athena".to_string()),
+        visibility: None,
+    }
+}
+
+#[test]
+fn create_carries_initial_attachments_through_note_event_and_replay() {
+    use crate::bead::events::reduce_event_streams;
+    use crate::bead::events::BeadEventOperationWire;
+    use crate::bead::events::BeadEventPayloadWire;
+    run_dual_mode_test(|_mode| {
+        let temp = tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+
+        let created = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "With image".to_string(),
+                issue_type: IssueTypeWire::Task,
+                size: Some(PhaseSizeWire::Small),
+                task_type: Some("bug".to_string()),
+                notes: "Shot @attachment:shot.png".to_string(),
+                initial_attachments: Some(vec![create_attachment_blob(
+                    "shot.png",
+                )]),
+                now: Some("2026-01-01T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .issue
+        .unwrap();
+        assert_eq!(created.notes.len(), 1);
+        assert_eq!(
+            created.notes[0].attachments,
+            vec![create_attachment_blob("shot.png")]
+        );
+
+        let (_manifest, streams) = read_event_store(&beads_dir).unwrap();
+        let payload = streams
+            .iter()
+            .flat_map(|stream| &stream.events)
+            .find(|event| {
+                event.issue_id == created.id
+                    && event.operation == BeadEventOperationWire::NoteAppended
+            })
+            .map(|event| event.payload.clone())
+            .unwrap();
+        assert!(
+            matches!(&payload, BeadEventPayloadWire::NoteAppended { entry, attachments }
+            if entry == "Shot @attachment:shot.png" && attachments.len() == 1)
+        );
+        let reduced = reduce_event_streams(&streams).unwrap();
+        let reduced_issue =
+            reduced.iter().find(|issue| issue.id == created.id).unwrap();
+        assert_eq!(reduced_issue.notes, created.notes);
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn create_rejects_attachments_without_note_text() {
+    run_dual_mode_test(|_mode| {
+        let temp = tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let before = fs::read(beads_dir.join("issues.jsonl")).unwrap();
+
+        let error = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "Orphan manifest".to_string(),
+                issue_type: IssueTypeWire::Plan,
+                notes: "   ".to_string(),
+                initial_attachments: Some(vec![create_attachment_blob(
+                    "shot.png",
+                )]),
+                now: Some("2026-01-01T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind, "validation");
+        assert!(
+            error.message.contains("require note text"),
+            "{}",
+            error.message
+        );
+        assert_eq!(fs::read(beads_dir.join("issues.jsonl")).unwrap(), before);
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn create_rejects_invalid_initial_manifest_without_writing() {
+    run_dual_mode_test(|_mode| {
+        let temp = tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+        let before = fs::read(beads_dir.join("issues.jsonl")).unwrap();
+
+        // Token and manifest disagree: the note names login.png but the
+        // manifest carries shot.png.
+        let error = create_issue(
+            &beads_dir,
+            BeadCreateRequestWire {
+                title: "Conflicting manifest".to_string(),
+                issue_type: IssueTypeWire::Plan,
+                notes: "Shot @attachment:login.png".to_string(),
+                initial_attachments: Some(vec![create_attachment_blob(
+                    "shot.png",
+                )]),
+                now: Some("2026-01-01T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind, "validation");
+        assert!(error.message.contains("one-to-one"), "{}", error.message);
+        assert_eq!(fs::read(beads_dir.join("issues.jsonl")).unwrap(), before);
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn create_without_manifest_keeps_the_empty_legacy_case() {
+    run_dual_mode_test(|_mode| {
+        let temp = tempdir();
+        init_store(temp.path(), "beads", "sase", "owner@example.com").unwrap();
+        let beads_dir = temp.path().join("beads");
+
+        // `None` (every released client) and an explicit empty manifest
+        // both keep the legacy behavior: no note, no attachments.
+        for initial in [None, Some(Vec::new())] {
+            let created = create_issue(
+                &beads_dir,
+                BeadCreateRequestWire {
+                    title: "Legacy".to_string(),
+                    issue_type: IssueTypeWire::Plan,
+                    notes: String::new(),
+                    initial_attachments: initial,
+                    now: Some("2026-01-01T00:00:00Z".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .issue
+            .unwrap();
+            assert!(created.notes.is_empty());
+        }
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
+fn create_wire_supports_initial_attachments() {
+    use super::super::mutation_wire::bead_create_supports_initial_attachments;
+    use super::super::mutation_wire::BEAD_CREATE_WIRE_SCHEMA_VERSION;
+    assert!(bead_create_supports_initial_attachments());
+    assert_eq!(BEAD_CREATE_WIRE_SCHEMA_VERSION, 1);
+    // A wire without the new field keeps the legacy default.
+    let wire: BeadCreateRequestWire =
+        serde_json::from_str(r#"{"title":"Legacy","issue_type":"plan"}"#)
+            .unwrap();
+    assert!(wire.initial_attachments.is_none());
+}

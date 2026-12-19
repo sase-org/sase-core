@@ -845,6 +845,18 @@ fn py_bead_init_store<'py>(
 }
 
 #[pyfunction]
+#[pyo3(name = "bead_create_supports_initial_attachments")]
+fn py_bead_create_supports_initial_attachments() -> bool {
+    sase_core::bead::bead_create_supports_initial_attachments()
+}
+
+#[pyfunction]
+#[pyo3(name = "bead_create_wire_schema_version")]
+fn py_bead_create_wire_schema_version() -> u64 {
+    sase_core::bead::BEAD_CREATE_WIRE_SCHEMA_VERSION
+}
+
+#[pyfunction]
 #[pyo3(name = "bead_create")]
 fn py_bead_create<'py>(
     py: Python<'py>,
@@ -1840,6 +1852,11 @@ pub(crate) fn register_beads(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_bead_show_issue_detail, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_resolve_id, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_init_store, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        py_bead_create_supports_initial_attachments,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(py_bead_create_wire_schema_version, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_create, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_update, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_update_many, m)?)?;

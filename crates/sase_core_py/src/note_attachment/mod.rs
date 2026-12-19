@@ -23,10 +23,11 @@ use sase_core::note_attachment::{
     sanitize_attachment_name as core_sanitize_attachment_name,
     scan_note_attachment_refs as core_scan_note_attachment_refs,
     stored_attachment_tokens as core_stored_attachment_tokens,
+    task_image_import_audience_decision as core_task_image_import_decision,
     unique_attachment_name as core_unique_attachment_name,
     AttachmentAudienceFactsWire, AttachmentNameDigestWire,
     AttachmentStoreTierWire, NoteAttachmentScanWire,
-    PromptCaptureAudienceFactsWire,
+    PromptCaptureAudienceFactsWire, TaskImageImportFactsWire,
 };
 
 use sase_core::agent_publication_protection::{
@@ -407,6 +408,24 @@ fn py_attachment_audience_decision<'py>(
 }
 
 #[pyfunction]
+#[pyo3(name = "task_image_import_audience_decision")]
+fn py_task_image_import_audience_decision<'py>(
+    py: Python<'py>,
+    facts: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let facts: TaskImageImportFactsWire = serde_json::from_value(
+        py_to_json_value(facts.as_any())?,
+    )
+    .map_err(|error| {
+        PyValueError::new_err(format!(
+            "facts is not a valid TaskImageImportFactsWire dict: {error}"
+        ))
+    })?;
+    let decision = core_task_image_import_decision(&facts);
+    serialize_to_py(py, &decision)
+}
+
+#[pyfunction]
 #[pyo3(name = "prompt_capture_audience_decision")]
 fn py_prompt_capture_audience_decision<'py>(
     py: Python<'py>,
@@ -532,6 +551,10 @@ pub(crate) fn register_note_attachment(
     m.add_function(wrap_pyfunction!(py_attachment_should_auto_fetch, m)?)?;
     m.add_function(wrap_pyfunction!(py_attachment_sensitive_path_reason, m)?)?;
     m.add_function(wrap_pyfunction!(py_attachment_audience_decision, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        py_task_image_import_audience_decision,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(py_prompt_capture_audience_decision, m)?)?;
     m.add_function(wrap_pyfunction!(py_attachment_scan_file, m)?)?;
     m.add_function(wrap_pyfunction!(py_attachment_scanner_rules_version, m)?)?;

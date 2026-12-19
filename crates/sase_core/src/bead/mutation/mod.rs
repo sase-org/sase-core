@@ -44,12 +44,13 @@ pub use links::{
     set_bead_link_projections,
 };
 pub use mutation_wire::{
-    BeadCreateRequestWire, BeadLaunchClaimContextWire,
-    BeadLinkProjectionMissingHolderWire, BeadLinkProjectionMissingKindWire,
-    BeadLinkProjectionOutcomeWire, BeadLinkProjectionRequestWire,
-    BeadLinkProjectionStatusWire, BeadMutationOutcomeWire,
-    BeadPreclaimAssignmentWire, BeadPreclaimRollbackWire,
-    BeadRecordReturnRequestWire, BeadUpdateFieldsWire,
+    bead_create_supports_initial_attachments, BeadCreateRequestWire,
+    BeadLaunchClaimContextWire, BeadLinkProjectionMissingHolderWire,
+    BeadLinkProjectionMissingKindWire, BeadLinkProjectionOutcomeWire,
+    BeadLinkProjectionRequestWire, BeadLinkProjectionStatusWire,
+    BeadMutationOutcomeWire, BeadPreclaimAssignmentWire,
+    BeadPreclaimRollbackWire, BeadRecordReturnRequestWire,
+    BeadUpdateFieldsWire, BEAD_CREATE_WIRE_SCHEMA_VERSION,
 };
 pub use notes_update::{
     append_issue_note, edit_issue_note, remove_issue_note, update_issue,
