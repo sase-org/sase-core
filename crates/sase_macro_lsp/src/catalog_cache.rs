@@ -1,23 +1,23 @@
 use std::{
     collections::{BTreeSet, HashMap},
     env,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, RwLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use sase_core::editor::wire::MacroAssistEntry;
 use sase_core::macro_catalog::{
-    load_editor_macro_catalog, MacroCatalogLoadOptions,
+    load_editor_macro_catalog, load_editor_snippet_catalog_tracking_files,
+    MacroCatalogLoadOptions,
 };
 use sase_core::{
-    editor_assist_entries_from_catalog, load_editor_snippet_catalog,
-    AgentCatalogRequest, AgentCatalogResponse, CommandHelperHostBridge,
-    DynHelperHostBridge, EditorMacroCatalogRequestWire,
-    EditorSnippetCatalogRequestWire, EditorSnippetEntryWire,
-    FinalizerCatalogRequest, FinalizerCatalogResponse, HelperHostBridge,
-    HostBridgeError, VcsRepoCatalogRequest, VcsRepoCatalogResponse,
-    EDITOR_SNIPPET_CATALOG_WIRE_SCHEMA_VERSION,
+    editor_assist_entries_from_catalog, AgentCatalogRequest,
+    AgentCatalogResponse, CommandHelperHostBridge, DynHelperHostBridge,
+    EditorMacroCatalogRequestWire, EditorSnippetCatalogRequestWire,
+    EditorSnippetEntryWire, FinalizerCatalogRequest, FinalizerCatalogResponse,
+    HelperHostBridge, HostBridgeError, VcsRepoCatalogRequest,
+    VcsRepoCatalogResponse, EDITOR_SNIPPET_CATALOG_WIRE_SCHEMA_VERSION,
     FINALIZER_CATALOG_SCHEMA_VERSION,
 };
 use tokio::time;
@@ -46,9 +46,38 @@ struct CachedCatalog {
 #[derive(Debug, Clone)]
 struct CachedSnippetCatalog {
     entries: Arc<Vec<EditorSnippetEntryWire>>,
-    #[allow(dead_code)]
-    revision: Option<String>,
+    files: Arc<[SnipstopFileSignature]>,
     refreshed_at: Instant,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SnipstopFileSignature {
+    path: Arc<Path>,
+    exists: bool,
+    len: u64,
+    mtime: Option<SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl SnipstopFileSignature {
+    fn capture(path: Arc<Path>) -> Self {
+        let metadata = std::fs::metadata(&path).ok();
+        Self {
+            path,
+            exists: metadata.is_some(),
+            len: metadata.as_ref().map_or(0, std::fs::Metadata::len),
+            mtime: metadata.as_ref().and_then(|file| file.modified().ok()),
+            #[cfg(unix)]
+            ino: metadata
+                .as_ref()
+                .map_or(0, std::os::unix::fs::MetadataExt::ino),
+        }
+    }
+
+    fn changed(&self) -> bool {
+        *self != Self::capture(self.path.clone())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -196,13 +225,8 @@ impl CatalogCache {
         let Some(cached) = cached else {
             return true;
         };
-        if cached.refreshed_at.elapsed() >= CACHE_TTL {
-            return true;
-        }
-        if snipstop_config_changed_since(cached.refreshed_at) {
-            return true;
-        }
-        false
+        cached.refreshed_at.elapsed() >= CACHE_TTL
+            || cached.files.iter().any(SnipstopFileSignature::changed)
     }
 
     pub fn snippets_stale_or_missing_with_policy(
@@ -701,16 +725,7 @@ impl CatalogCache {
         };
         // Same policy rule as catalogs: under false, never merge unverified
         // helper snippets; the Rust result (or its failure) is authoritative.
-        if !accept_legacy {
-            let (entries, revision) = refresh_snippets_with_rust_catalog(
-                request,
-                root_dir,
-                accept_legacy,
-            )
-            .await?;
-            return Ok(self.store_snippets(key, entries, revision));
-        }
-        if self.prefer_rust_catalog {
+        if !accept_legacy || self.prefer_rust_catalog {
             match refresh_snippets_with_rust_catalog(
                 request.clone(),
                 root_dir,
@@ -718,13 +733,14 @@ impl CatalogCache {
             )
             .await
             {
-                Ok((entries, revision)) => {
+                Ok((entries, files)) => {
                     // Rust catalog is the sole authoritative snapshot.
                     // Replace the prior revision atomically, including
                     // when the refreshed catalog is empty so deleting the
                     // last snippet never leaves stale entries behind.
-                    return Ok(self.store_snippets(key, entries, revision));
+                    return Ok(self.store_snippets(key, entries, files));
                 }
+                Err(error) if !accept_legacy => return Err(error),
                 Err(error) => {
                     warn!(
                         "rust snippet catalog loader failed: {}",
@@ -735,7 +751,7 @@ impl CatalogCache {
         }
         let entries =
             self.refresh_snippets_with_helper(&request, timeout).await?;
-        Ok(self.store_snippets(key, entries, None))
+        Ok(self.store_snippets(key, entries, Vec::new()))
     }
 
     async fn refresh_vcs_repo_catalog(
@@ -871,12 +887,12 @@ impl CatalogCache {
         &self,
         key: String,
         entries: Vec<EditorSnippetEntryWire>,
-        revision: Option<String>,
+        files: Vec<SnipstopFileSignature>,
     ) -> Arc<Vec<EditorSnippetEntryWire>> {
         let entries = Arc::new(entries);
         let cached = CachedSnippetCatalog {
             entries: entries.clone(),
-            revision,
+            files: files.into(),
             refreshed_at: Instant::now(),
         };
         if let Ok(mut catalogs) = self.snippet_catalogs.write() {
@@ -961,55 +977,35 @@ async fn refresh_snippets_with_rust_catalog(
     request: EditorSnippetCatalogRequestWire,
     root_dir: Option<PathBuf>,
     accept_legacy: bool,
-) -> Result<(Vec<EditorSnippetEntryWire>, Option<String>), CatalogFailure> {
+) -> Result<
+    (Vec<EditorSnippetEntryWire>, Vec<SnipstopFileSignature>),
+    CatalogFailure,
+> {
     let task = tokio::task::spawn_blocking(move || {
-        load_editor_snippet_catalog(
+        let mut files = Vec::<SnipstopFileSignature>::new();
+        let catalog = load_editor_snippet_catalog_tracking_files(
             &request,
             &MacroCatalogLoadOptions::new(root_dir)
                 .with_legacy_policy(accept_legacy),
-        )
+            |path| {
+                if !files.iter().any(|file| file.path.as_ref() == path) {
+                    files.push(SnipstopFileSignature::capture(path.into()));
+                }
+            },
+        );
+        catalog.map(|response| (response.entries, files))
     });
-    let response = match task.await {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => {
-            return Err(CatalogFailure {
-                class: "rust_snippet_catalog_error".to_string(),
-                message: format!("rust snippet catalog loader failed: {error}"),
-            });
-        }
-        Err(error) => {
-            return Err(CatalogFailure {
-                class: "rust_snippet_catalog_join".to_string(),
-                message: format!("rust snippet catalog loader failed: {error}"),
-            });
-        }
-    };
-    Ok((response.entries, response.revision))
-}
-
-fn snipstop_config_changed_since(cached_at: Instant) -> bool {
-    let path = match snipstop_core::config::resolve_config_path(None) {
-        Ok(resolved) => resolved.path,
-        Err(_) => return false,
-    };
-    let Ok(metadata) = std::fs::metadata(&path) else {
-        return false;
-    };
-    let Ok(mtime) = metadata.modified() else {
-        return false;
-    };
-    let now = std::time::SystemTime::now();
-    let cache_age = cached_at.elapsed();
-    let Ok(now_instant) = now.duration_since(std::time::UNIX_EPOCH) else {
-        return false;
-    };
-    let Some(cache_store_epoch) = now_instant.checked_sub(cache_age) else {
-        return true;
-    };
-    let Ok(mtime_epoch) = mtime.duration_since(std::time::UNIX_EPOCH) else {
-        return false;
-    };
-    mtime_epoch > cache_store_epoch
+    match task.await {
+        Ok(Ok(snapshot)) => Ok(snapshot),
+        Ok(Err(error)) => Err(CatalogFailure {
+            class: "rust_snippet_catalog_error".to_string(),
+            message: format!("rust snippet catalog loader failed: {error}"),
+        }),
+        Err(error) => Err(CatalogFailure {
+            class: "rust_snippet_catalog_join".to_string(),
+            message: format!("rust snippet catalog loader failed: {error}"),
+        }),
+    }
 }
 
 fn failure_from_bridge_error(
@@ -1336,6 +1332,91 @@ mod tests {
     static SNIPSTOP_ENV_LOCK: tokio::sync::Mutex<()> =
         tokio::sync::Mutex::const_new(());
 
+    struct SnipstopGuard(Option<std::ffi::OsString>);
+
+    impl SnipstopGuard {
+        fn set(path: &Path) -> Self {
+            let prev = env::var_os("SNIPSTOP_CONFIG");
+            unsafe { env::set_var("SNIPSTOP_CONFIG", path) };
+            Self(prev)
+        }
+    }
+
+    impl Drop for SnipstopGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match self.0.take() {
+                    Some(value) => env::set_var("SNIPSTOP_CONFIG", value),
+                    None => env::remove_var("SNIPSTOP_CONFIG"),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rust_snippet_cache_detects_config_deletion_and_overlay_changes() {
+        let _lock = SNIPSTOP_ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join(".sase")).unwrap();
+        let config = root.join("snippets.yml");
+        let overlay = root.join(".snipstop.yml");
+        let _guard = SnipstopGuard::set(&config);
+        fs::write(&config, "version: 1\nsnippets:\n  greet: 'Hi $1'\n")
+            .unwrap();
+        let cache = CatalogCache::command_backed();
+        let key = CatalogCache::policy_key("test", true);
+        let refresh = || {
+            cache.refresh_snippets_for_completion(
+                "test".into(),
+                None,
+                Some(root.to_path_buf()),
+            )
+        };
+
+        let first = refresh().await.unwrap();
+        assert!(first.iter().any(
+            |entry| entry.trigger == "greet" && entry.source == "snipstop"
+        ));
+        assert!(!cache.snippets_stale_or_missing(&key));
+        fs::remove_file(&config).unwrap();
+        assert!(cache.snippets_stale_or_missing(&key));
+        let empty = refresh().await.unwrap();
+        assert!(!empty.iter().any(|entry| entry.source == "snipstop"));
+        assert!(!cache.snippets_stale_or_missing(&key));
+
+        fs::write(&overlay, "version: 1\nsnippets:\n  demo: 'Hi $2'\n")
+            .unwrap();
+        assert!(cache.snippets_stale_or_missing(&key));
+        let project = refresh().await.unwrap();
+        assert!(
+            project
+                .iter()
+                .any(|entry| entry.trigger == "demo"
+                    && entry.source == "snipstop")
+        );
+        assert!(!cache.snippets_stale_or_missing(&key));
+        fs::remove_file(&overlay).unwrap();
+        assert!(cache.snippets_stale_or_missing(&key));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snippet_signature_detects_replacement_with_same_size_and_mtime() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("snippets.yml");
+        let replacement = temp.path().join("replacement");
+        fs::write(&path, "one").unwrap();
+        let signature = SnipstopFileSignature::capture(path.as_path().into());
+        fs::write(&replacement, "two").unwrap();
+        fs::File::open(&replacement)
+            .unwrap()
+            .set_modified(signature.mtime.unwrap())
+            .unwrap();
+        fs::rename(replacement, path).unwrap();
+        assert!(signature.changed());
+    }
+
     #[tokio::test]
     async fn rust_snippet_reload_drops_deleted_triggers_without_ghosts() {
         let _lock = SNIPSTOP_ENV_LOCK.lock().await;
@@ -1346,10 +1427,7 @@ mod tests {
             "version: 1\nsettings:\n  chezmoi: false\nsnippets:\n  __snipstop_probe: \"Probe $0\"\n  greet: \"Hello $0\"\n",
         )
         .unwrap();
-        let prev = std::env::var_os("SNIPSTOP_CONFIG");
-        unsafe {
-            std::env::set_var("SNIPSTOP_CONFIG", &config_path);
-        }
+        let _guard = SnipstopGuard::set(&config_path);
         let cache = CatalogCache::command_backed();
         let first = cache
             .refresh_snippets_for_completion("test".to_string(), None, None)
@@ -1401,14 +1479,6 @@ mod tests {
                 .any(|entry| entry.trigger == "__snipstop_probe"),
             "deleted trigger must stay gone after emptying"
         );
-
-        unsafe {
-            if let Some(value) = prev {
-                std::env::set_var("SNIPSTOP_CONFIG", value);
-            } else {
-                std::env::remove_var("SNIPSTOP_CONFIG");
-            }
-        }
     }
 
     fn vcs_repo_response(name: &str) -> VcsRepoCatalogResponse {

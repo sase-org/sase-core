@@ -7,7 +7,10 @@ mod parsing;
 mod types;
 
 pub use definition::resolve_macro_skill_definition;
-pub use entries::{load_editor_macro_catalog, load_editor_snippet_catalog};
+pub use entries::{
+    load_editor_macro_catalog, load_editor_snippet_catalog,
+    load_editor_snippet_catalog_tracking_files,
+};
 pub use types::{
     MacroCatalogLoadError, MacroCatalogLoadOptions, MacroCatalogResourcePaths,
     MacroSkillDefinitionCandidateWire, MacroSkillDefinitionRequestWire,

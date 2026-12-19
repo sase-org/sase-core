@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use lsp_types::{
     Command, CompletionItem, CompletionItemKind, CompletionItemLabelDetails,
     CompletionItemTag, CompletionResponse, CompletionTextEdit, Documentation,
@@ -971,16 +973,94 @@ fn plain_tabstop_inside_angles(template: &str) -> Option<(usize, usize)> {
 fn braced_tabstop_span(template: &str) -> Option<(usize, usize)> {
     ["${1", "${0"].into_iter().find_map(|needle| {
         template.match_indices(needle).find_map(|(index, _)| {
-            let rest = template.get(index + 3..)?;
-            let mut chars = rest.char_indices();
-            let (offset, _) = chars.find(|(_, ch)| *ch == '}')?;
-            Some((index, index + 3 + offset + 1))
+            let start = index + needle.len();
+            let rest = &template[start..];
+            if !rest.starts_with([':', '}']) {
+                return None;
+            }
+            Some((index, start + unescaped_closing_brace(rest)? + 1))
         })
     })
 }
 
+fn unescaped_closing_brace(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    while let Some((offset, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            '}' => return Some(offset),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Split a canonical exporter token into its index, escaped default and tail.
+fn split_exported_tabstop(text: &str) -> Option<(&str, Option<&str>, &str)> {
+    let token = text.strip_prefix('$')?;
+    let braced = token.strip_prefix('{');
+    let digits = braced.unwrap_or(token);
+    let len = digits.bytes().take_while(u8::is_ascii_digit).count();
+    if len == 0 {
+        return None;
+    }
+    let (index, rest) = digits.split_at(len);
+    if braced.is_none() {
+        return Some((index, None, rest));
+    }
+    let default = rest.strip_prefix(':')?;
+    let end = unescaped_closing_brace(default)?;
+    Some((index, Some(&default[..end]), &default[end + 1..]))
+}
+
 pub fn sase_template_to_lsp_snippet(template: &str) -> String {
-    snipstop_core::export::to_vscode_snippet_body(template)
+    // The pinned exporter canonicalizes indices and escapes literal dollars
+    // and defaults, but still emits linked mirrors for repeated indices.
+    let body = snipstop_core::export::to_vscode_snippet_body(template);
+    let mut rest = body.as_str();
+    let mut seen = HashSet::new();
+    let mut out = String::with_capacity(body.len());
+    let mut pending_bare = None;
+    while !rest.is_empty() {
+        let (fragment, bare) = if let Some((index, default, tail)) =
+            split_exported_tabstop(rest)
+        {
+            let full = &rest[..rest.len() - tail.len()];
+            rest = tail;
+            if seen.insert(index) {
+                (full, default.is_none())
+            } else {
+                (default.unwrap_or_default(), false)
+            }
+        } else {
+            // Keep escape pairs together so an escaped '$' is never a stop.
+            let mut chars = rest.chars();
+            if chars.next() == Some('\\') {
+                chars.next();
+            }
+            let (literal, tail) =
+                rest.split_at(rest.len() - chars.as_str().len());
+            rest = tail;
+            (literal, false)
+        };
+        if fragment.is_empty() {
+            continue;
+        }
+        // An omitted repeat can expose a digit even several tokens later.
+        if let Some(after_dollar) = pending_bare.take() {
+            if fragment.as_bytes()[0].is_ascii_digit() {
+                out.insert(after_dollar, '{');
+                out.push('}');
+            }
+        }
+        if bare {
+            pending_bare = Some(out.len() + 1);
+        }
+        out.push_str(fragment);
+    }
+    out
 }
 
 pub fn hover(payload: HoverPayload) -> lsp_types::Hover {
@@ -2235,6 +2315,47 @@ mod tests {
     }
 
     #[test]
+    fn repeated_stops_match_the_rich_planners_single_visit() {
+        use snipstop_core::session::{
+            plan_rich_snippet_expansion, OffsetEncoding,
+        };
+
+        for (template, expected, text, indices) in [
+            ("$1${1:2} $2!", "${1}2 $2!", "2 !", &[1, 2, 0][..]),
+            ("$1$1${1:2026}", "${1}2026", "2026", &[1, 0]),
+            ("$0${0:5}", "${0}5", "5", &[0]),
+            ("$1${1:}5", "${1}5", "5", &[1, 0]),
+            (
+                "${1:first} / ${1:second} / $1",
+                "${1:first} / second / ",
+                "first / second / ",
+                &[1, 0],
+            ),
+            (r"$1 and ${1:$5\}}", r"$1 and \$5\}", " and $5}", &[1, 0]),
+            (r"\$1 $1$1 $foo", r"\$1 $1 \$foo", "$1  $foo", &[1, 0]),
+            (r"\\$10${10:é\\} $10", r"\\$10é\\ ", r"\é\ ", &[10, 0]),
+        ] {
+            let plan = plan_rich_snippet_expansion(
+                template,
+                "",
+                false,
+                OffsetEncoding::Scalar,
+            );
+            assert_eq!(plan.text, text, "{template}");
+            assert_eq!(
+                plan.stops.iter().map(|stop| stop.index).collect::<Vec<_>>(),
+                indices,
+                "{template}"
+            );
+            assert_eq!(
+                sase_template_to_lsp_snippet(template),
+                expected,
+                "{template}"
+            );
+        }
+    }
+
+    #[test]
     fn placeholder_tabstop_snippet_retriggers_completion() {
         let range = EditorRange {
             start: EditorPosition {
@@ -2283,6 +2404,14 @@ mod tests {
                 .map(|command| command.command.as_str()),
             Some("editor.action.triggerSuggest")
         );
+        let multi_digit = sase_snippet_completion_item(
+            "demo".to_string(),
+            "<${10:foo}>".to_string(),
+            None,
+            None,
+            range,
+        );
+        assert!(multi_digit.command.is_none());
     }
 
     fn finalizer_candidate(

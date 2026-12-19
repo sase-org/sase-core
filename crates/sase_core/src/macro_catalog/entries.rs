@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
+    path::{Path, PathBuf},
 };
 
 use crate::{
@@ -19,7 +20,9 @@ use snipstop_core::catalog::{
     compose_catalog, validate_trigger_for_mode, MatchMode, SnippetDefinition,
     SnippetScope,
 };
-use snipstop_core::config::{LoadOptions, LoadedCatalog};
+use snipstop_core::config::{
+    resolve_config_path, LoadOptions, LoadedCatalog, PROJECT_OVERLAY_FILENAME,
+};
 
 use super::definition::filter_structured_sources;
 use super::loader::CatalogLoader;
@@ -90,6 +93,16 @@ pub fn load_editor_snippet_catalog(
     request: &EditorSnippetCatalogRequestWire,
     options: &MacroCatalogLoadOptions,
 ) -> Result<EditorSnippetCatalogResponseWire, MacroCatalogLoadError> {
+    load_editor_snippet_catalog_tracking_files(request, options, |_| {})
+}
+
+/// Report each Snipstop input before reading it, including missing files,
+/// so a cache can detect changes during a load and later file creation.
+pub fn load_editor_snippet_catalog_tracking_files(
+    request: &EditorSnippetCatalogRequestWire,
+    options: &MacroCatalogLoadOptions,
+    mut track_file: impl FnMut(&Path),
+) -> Result<EditorSnippetCatalogResponseWire, MacroCatalogLoadError> {
     let root_dir = options.root_dir.clone().or_else(|| env::current_dir().ok());
     let mut options = options.clone();
     options.root_dir = root_dir.clone();
@@ -124,10 +137,17 @@ pub fn load_editor_snippet_catalog(
     }
     let macro_overlay_digest = macro_overlay_digest(&macro_entries_by_trigger);
 
-    let project_dir =
-        resolve_snipstop_project_dir(&loader, canonical_project.as_deref());
+    let config_path = resolve_config_path(None)
+        .map_err(|error| MacroCatalogLoadError::Read(error.to_string()))?
+        .path;
+    track_file(&config_path);
+    let project_dir = resolve_snipstop_project_dir(
+        &loader,
+        canonical_project.as_deref(),
+        track_file,
+    );
     let loaded = LoadedCatalog::load(&LoadOptions {
-        config_path: None,
+        config_path: Some(config_path),
         project_dir,
         scope: Some("sase".to_string()),
         profile: None,
@@ -270,23 +290,22 @@ fn combined_revision_digest(revision: &str, macro_digest: &str) -> String {
 fn resolve_snipstop_project_dir(
     loader: &CatalogLoader,
     canonical_project: Option<&str>,
-) -> Option<std::path::PathBuf> {
-    use std::path::PathBuf;
+    mut track_file: impl FnMut(&Path),
+) -> Option<PathBuf> {
+    let mut has_overlay = |root: &Path| {
+        let candidate = root.join(PROJECT_OVERLAY_FILENAME);
+        track_file(&candidate);
+        candidate.is_file()
+    };
 
     if let Some(project) = canonical_project {
-        if let Some(workspace) = loader.known_workspaces.get(project) {
-            let candidate = workspace.join(".snipstop.yml");
-            if candidate.is_file() {
-                return Some(workspace.clone());
-            }
-        }
-        return None;
+        let workspace = loader.known_workspaces.get(project)?;
+        return has_overlay(workspace).then(|| workspace.clone());
     }
 
     if let Some(project) = loader.root_project() {
         if let Some(workspace) = loader.known_workspaces.get(project) {
-            let candidate = workspace.join(".snipstop.yml");
-            if candidate.is_file() {
+            if has_overlay(workspace) {
                 return Some(workspace.clone());
             }
         }
@@ -295,11 +314,8 @@ fn resolve_snipstop_project_dir(
     if let Some(root) = loader.root_dir.as_deref() {
         let is_sase_root = root.join(".sase").is_dir()
             || root.join("sase").join("sase.yml").is_file();
-        if is_sase_root {
-            let candidate: PathBuf = root.join(".snipstop.yml");
-            if candidate.is_file() {
-                return Some(root.to_path_buf());
-            }
+        if is_sase_root && has_overlay(root) {
+            return Some(root.to_path_buf());
         }
     }
     None

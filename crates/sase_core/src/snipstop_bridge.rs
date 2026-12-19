@@ -857,6 +857,30 @@ mod tests {
     }
 
     #[test]
+    fn capture_field_count_includes_composed_stops() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("snippets.yml");
+        fs::write(
+            &path,
+            "version: 1\nsnippets:\n  sub: 'Hi $1'\n  greet: '#[sub] $2$0'\n",
+        )
+        .unwrap();
+        let loaded = load_snipstop_catalog(&SnipstopCatalogRequestWire {
+            config_path: Some(path.display().to_string()),
+            project_dir: None,
+        })
+        .unwrap();
+        assert_eq!(loaded.schema_version, SNIPSTOP_WIRE_SCHEMA_VERSION);
+        let greet = loaded
+            .entries
+            .iter()
+            .find(|entry| entry.trigger == "greet")
+            .unwrap();
+        assert!(greet.capture_eligible);
+        assert_eq!(greet.capture_field_count, 2);
+    }
+
+    #[test]
     fn move_plan_rewrites_scoped_callers_and_delete_guards_inbound_calls() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("snippets.yml");
