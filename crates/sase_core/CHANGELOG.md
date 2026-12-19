@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.12](https://github.com/sase-org/sase-core/compare/v0.46.11...v0.46.12) - 2026-12-19
+
+### Added
+
+- *(notifications)* extract v3 UserQuestion items from gate bundle payload
+
+### Fixed
+
+- *(gateway)* recognize pending v3 gate bundles alongside legacy requests
+
 ## [0.46.11](https://github.com/sase-org/sase-core/compare/v0.46.10...v0.46.11) - 2026-12-19
 
 ### Added
