@@ -200,14 +200,10 @@ pub fn host_completion_verdict_with_probes(
     let Some(done) = latest.done.as_ref() else {
         // No done marker: preserve explicit waits and verified execution,
         // with monitor-aware staged / pre-PID / held / terminal handling.
-        if let Some(monitor_decision) = classify_monitor_without_done(latest) {
-            apply_monitor_no_done_decision(
-                &mut result,
-                monitor_decision,
-                latest,
-                process,
-                identity,
-            );
+        if let Some(monitor_decision) =
+            classify_monitor_without_done(latest, process, identity)
+        {
+            apply_monitor_no_done_decision(&mut result, monitor_decision);
             return result;
         }
         if latest.running.is_some() {
@@ -420,20 +416,47 @@ fn classify_known_gate_turn(
     if !meta_is_gate && !done_is_gate {
         return GateClassification::NoGate;
     }
+    let meta_gate = meta_turn.filter(|turn| turn.kind == "gate");
+    let done_gate = done_turn.filter(|turn| turn.kind == "gate");
+    let meta_state = meta_gate.and_then(|turn| nonzero_opt(turn.state.clone()));
+    let done_state = done_gate.and_then(|turn| nonzero_opt(turn.state.clone()));
+    if let (Some(meta), Some(done)) = (&meta_state, &done_state) {
+        let settlement_write_order = meta == "settling"
+            && matches!(
+                done.as_str(),
+                "answered"
+                    | "completed"
+                    | "failed"
+                    | "timeout"
+                    | "stopped"
+                    | "lost"
+            );
+        if meta != done && !settlement_write_order {
+            return GateClassification::Contradictory;
+        }
+    }
+    let meta_kind = meta_gate
+        .and_then(|turn| turn.gate.as_ref())
+        .and_then(|gate| nonzero_opt(gate.kind.clone()));
+    let done_kind = done_gate
+        .and_then(|turn| turn.gate.as_ref())
+        .and_then(|gate| nonzero_opt(gate.kind.clone()));
+    let flat_kind = read_flat_gate_kind(&record.artifact_dir);
+    let typed_kind = meta_kind.as_ref().or(done_kind.as_ref());
+    if meta_kind
+        .as_ref()
+        .zip(done_kind.as_ref())
+        .is_some_and(|(meta, done)| meta != done)
+        || typed_kind
+            .zip(flat_kind.as_ref())
+            .is_some_and(|(typed, flat)| typed != flat)
+    {
+        return GateClassification::Contradictory;
+    }
     // Prefer current metadata; the done marker is published before the
     // metadata update finishes and follow-up fields may move again.
-    let state = meta_turn
-        .filter(|turn| turn.kind == "gate")
-        .and_then(|turn| turn.state.clone())
-        .map(|state| state.trim().to_string())
-        .filter(|state| !state.is_empty())
-        .or_else(|| {
-            done_turn
-                .filter(|turn| turn.kind == "gate")
-                .and_then(|turn| turn.state.clone())
-                .map(|state| state.trim().to_string())
-                .filter(|state| !state.is_empty())
-        })
+    let state = meta_state
+        .or(done_state)
         .or_else(|| read_flat_gate_state(&record.artifact_dir));
     let Some(state) = state else {
         // Stateless legacy records keep the historical pending paths.
@@ -452,23 +475,7 @@ fn classify_known_gate_turn(
     ) {
         return GateClassification::Contradictory;
     }
-    let kind = meta_turn
-        .filter(|turn| turn.kind == "gate")
-        .and_then(|turn| turn.gate.as_ref())
-        .and_then(|gate| gate.kind.clone())
-        .map(|kind| kind.trim().to_string())
-        .filter(|kind| !kind.is_empty())
-        .or_else(|| {
-            done_turn
-                .filter(|turn| turn.kind == "gate")
-                .and_then(|turn| turn.gate.as_ref())
-                .and_then(|gate| gate.kind.clone())
-                .map(|kind| kind.trim().to_string())
-                .filter(|kind| !kind.is_empty())
-        })
-        .or_else(|| read_flat_gate_kind(&record.artifact_dir));
-    let meta_gate = meta_turn.filter(|turn| turn.kind == "gate");
-    let done_gate = done_turn.filter(|turn| turn.kind == "gate");
+    let kind = meta_kind.or(done_kind).or(flat_kind);
     let stop_status =
         nonzero_opt(meta_gate.and_then(|turn| turn.stop_status.clone()))
             .or_else(|| {
@@ -531,6 +538,14 @@ fn classify_known_gate_turn(
         .as_ref()
         .and_then(|done| done.outcome.as_deref())
         != Some("gated")
+    {
+        return GateClassification::Contradictory;
+    }
+    if matches!(state.as_str(), "answered" | "completed")
+        && matches!(
+            read_gate_selected_ids(&record.artifact_dir),
+            GateSelectionEvidence::Invalid
+        )
     {
         return GateClassification::Contradictory;
     }
@@ -678,7 +693,16 @@ fn classify_answered_gate(
         .as_deref()
         .map(str::trim)
         .filter(|item| !item.is_empty());
-    if matches!(stop, Some("PLAN FAILED" | "EPIC FAILED" | "LEGEND FAILED"))
+    let is_plan_kind = matches!(
+        resolved.kind.as_deref().map(str::trim),
+        Some("plan" | "epic_plan")
+    );
+    let has_plan_failure_label = is_plan_kind
+        && matches!(
+            stop,
+            Some("PLAN FAILED" | "EPIC FAILED" | "LEGEND FAILED")
+        );
+    if has_plan_failure_label
         || has_failed_handoff(
             resolved.followup_outcome.as_deref(),
             resolved.followup_error.as_deref(),
@@ -692,24 +716,57 @@ fn classify_answered_gate(
             needs_kind: false,
         });
     }
+    // Metadata and done snapshots are one member. A present selection must
+    // be a complete, valid set that agrees across both persisted sources.
+    let selected = match read_gate_selected_ids(artifact_dir) {
+        GateSelectionEvidence::Absent => None,
+        GateSelectionEvidence::Valid(ids) => Some(ids),
+        GateSelectionEvidence::Invalid => return None,
+    };
+    let exact_selection = |expected: &[&str]| {
+        selected.as_ref().is_some_and(|ids| {
+            ids.len() == expected.len()
+                && expected.iter().all(|id| ids.contains(*id))
+        })
+    };
     // Plan branches resolve only after terminal settlement and only for
     // plan kinds (epic_plan carries epic and legend).
-    let is_plan_kind = matches!(
-        resolved.kind.as_deref().map(str::trim),
-        Some("plan" | "epic_plan")
-    );
     if is_plan_kind {
-        let selected = read_gate_selected_ids(artifact_dir);
-        let selected_set = selected
-            .iter()
-            .map(String::as_str)
-            .collect::<std::collections::BTreeSet<_>>();
-        if selected_set.len() == 1 && selected_set.contains("reject")
-            || matches!(
-                stop,
-                Some("PLAN REJECTED" | "EPIC REJECTED" | "LEGEND REJECTED")
+        let rejection_label = matches!(
+            stop,
+            Some("PLAN REJECTED" | "EPIC REJECTED" | "LEGEND REJECTED")
+        );
+        let commit_label = stop == Some("PLAN COMMITTED");
+        let approval_stop = matches!(
+            stop,
+            Some(
+                "PLAN APPROVED"
+                    | "TALE APPROVED"
+                    | "EPIC APPROVED"
+                    | "LEGEND APPROVED"
+                    | "FEEDBACK"
             )
+        );
+        let approval_selection = exact_selection(&["approve"])
+            || exact_selection(&["approve", "commit"])
+            || exact_selection(&["feedback"]);
+        if rejection_label
+            && selected.is_some()
+            && !exact_selection(&["reject"])
         {
+            return None;
+        }
+        if approval_stop && selected.is_some() && !approval_selection {
+            return None;
+        }
+        if resolved.kind.as_deref() == Some("plan")
+            && commit_label
+            && selected.is_some()
+            && !exact_selection(&["commit"])
+        {
+            return None;
+        }
+        if exact_selection(&["reject"]) || rejection_label {
             return Some(GateDecision {
                 verdict: HostCompletionVerdictWire::Failed,
                 waiting: false,
@@ -717,9 +774,9 @@ fn classify_answered_gate(
                 needs_kind: false,
             });
         }
-        if selected_set.len() == 1
-            && selected_set.contains("commit")
-            && stop == Some("PLAN COMMITTED")
+        if resolved.kind.as_deref() == Some("plan")
+            && exact_selection(&["commit"])
+            && commit_label
             && resolved.next_action.is_none()
             && resolved.followup_agent.is_none()
         {
@@ -740,18 +797,7 @@ fn classify_answered_gate(
                 needs_kind: false,
             });
         }
-        let approval_stop = matches!(
-            stop,
-            Some(
-                "PLAN APPROVED"
-                    | "TALE APPROVED"
-                    | "EPIC APPROVED"
-                    | "LEGEND APPROVED"
-                    | "FEEDBACK"
-            )
-        );
-        let approval_selected = selected_set.contains("approve")
-            || selected_set.contains("feedback");
+        let approval_selected = approval_selection;
         if approval_stop || approval_selected || resolved.next_action.is_some()
         {
             return Some(GateDecision {
@@ -793,16 +839,70 @@ fn classify_answered_gate(
     })
 }
 
-fn read_gate_selected_ids(artifact_dir: &str) -> Vec<String> {
-    let meta_ids = read_json_string_list(
-        artifact_dir,
-        "agent_meta.json",
-        "gate_selected_option_ids",
-    );
-    if !meta_ids.is_empty() {
-        return meta_ids;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GateSelectionEvidence {
+    Absent,
+    Valid(std::collections::BTreeSet<String>),
+    Invalid,
+}
+
+fn read_gate_selected_ids(artifact_dir: &str) -> GateSelectionEvidence {
+    let mut resolved = None;
+    for file in ["agent_meta.json", "done.json"] {
+        match read_json_string_set(
+            artifact_dir,
+            file,
+            "gate_selected_option_ids",
+        ) {
+            GateSelectionEvidence::Absent => {}
+            GateSelectionEvidence::Invalid => {
+                return GateSelectionEvidence::Invalid;
+            }
+            GateSelectionEvidence::Valid(ids) => {
+                if resolved.as_ref().is_some_and(|prior| prior != &ids) {
+                    return GateSelectionEvidence::Invalid;
+                }
+                resolved = Some(ids);
+            }
+        }
     }
-    read_json_string_list(artifact_dir, "done.json", "gate_selected_option_ids")
+    resolved.map_or(GateSelectionEvidence::Absent, GateSelectionEvidence::Valid)
+}
+
+fn read_json_string_set(
+    artifact_dir: &str,
+    file: &str,
+    field: &str,
+) -> GateSelectionEvidence {
+    let path = Path::new(artifact_dir).join(file);
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return GateSelectionEvidence::Absent;
+        }
+        Err(_) => return GateSelectionEvidence::Invalid,
+    };
+    let value: Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(_) => return GateSelectionEvidence::Invalid,
+    };
+    let Some(raw_ids) = value.get(field) else {
+        return GateSelectionEvidence::Absent;
+    };
+    let Some(items) = raw_ids.as_array() else {
+        return GateSelectionEvidence::Invalid;
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    for item in items {
+        let Some(id) = item.as_str() else {
+            return GateSelectionEvidence::Invalid;
+        };
+        let id = id.trim();
+        if id.is_empty() || !ids.insert(id.to_string()) {
+            return GateSelectionEvidence::Invalid;
+        }
+    }
+    GateSelectionEvidence::Valid(ids)
 }
 
 fn read_flat_gate_state(artifact_dir: &str) -> Option<String> {
@@ -828,41 +928,17 @@ fn read_json_string(
         .map(str::to_string)
 }
 
-fn read_json_string_list(
-    artifact_dir: &str,
-    file: &str,
-    field: &str,
-) -> Vec<String> {
-    let Ok(text) = fs::read_to_string(Path::new(artifact_dir).join(file))
-    else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return Vec::new();
-    };
-    value
-        .get(field)
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|item| !item.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MonitorNoDone {
+    Running,
     Waiting,
     TerminalUnknown,
 }
 
 fn classify_monitor_without_done(
     record: &AgentArtifactRecordWire,
+    process: &dyn HostProcessProbe,
+    identity: &dyn RecordIdentityProbe,
 ) -> Option<MonitorNoDone> {
     let meta_turn = record
         .agent_meta
@@ -890,18 +966,22 @@ fn classify_monitor_without_done(
         "staged" => Some(MonitorNoDone::Waiting),
         "held" => Some(MonitorNoDone::TerminalUnknown),
         "running" => {
-            let supervisor = meta_turn
-                .monitor
+            if record.running.is_some() {
+                Some(MonitorNoDone::Running)
+            } else if record
+                .agent_meta
                 .as_ref()
-                .and_then(|monitor| monitor.supervisor_identity.clone())
-                .map(|item| item.trim().to_string())
-                .filter(|item| !item.is_empty());
-            let pgid =
-                meta_turn.monitor.as_ref().and_then(|monitor| monitor.pgid);
-            if supervisor.is_none() && pgid.is_none() {
+                .and_then(|meta| meta.pid)
+                .or_else(|| {
+                    record.running.as_ref().and_then(|running| running.pid)
+                })
+                .is_none()
+            {
                 Some(MonitorNoDone::Waiting)
+            } else if verified_owner_is_live(record, process, identity) {
+                Some(MonitorNoDone::Running)
             } else {
-                None
+                Some(MonitorNoDone::TerminalUnknown)
             }
         }
         "completed" | "failed" | "timeout" | "stopped" | "lost" => {
@@ -918,17 +998,16 @@ fn read_flat_monitor_state(artifact_dir: &str) -> Option<String> {
 fn apply_monitor_no_done_decision(
     result: &mut HostCompletionWire,
     decision: MonitorNoDone,
-    latest: &AgentArtifactRecordWire,
-    process: &dyn HostProcessProbe,
-    identity: &dyn RecordIdentityProbe,
 ) {
     match decision {
+        MonitorNoDone::Running => {
+            result.verdict = HostCompletionVerdictWire::Running;
+        }
         MonitorNoDone::Waiting => {
             result.waiting = true;
         }
         MonitorNoDone::TerminalUnknown => {}
     }
-    let _ = (latest, process, identity);
     result.pending_gate_id = None;
     result.pending_notification_id = None;
     result.pending_gate_kind = None;

@@ -296,6 +296,126 @@ fn host_completion_verdict_binding_reports_gate_and_monitor_kinds() {
         assert_eq!(result["waiting"], json!(true));
         assert_eq!(result["outcome"], json!("monitored"));
         assert!(result["pending_gate_kind"].is_null());
+
+        // A running monitor with a claimed owner PID must consult that
+        // process, even when optional monitor supervisor fields are absent.
+        let mut dead_owner = base("/tmp/sase-py-monitor-dead-owner");
+        dead_owner["agent_meta"]["pid"] = json!(i32::MAX);
+        dead_owner["agent_meta"]["agent_session_turn"] = serde_json::json!({
+            "kind": "monitor",
+            "id": "mon-2",
+            "state": "running",
+            "monitor": {}
+        });
+        let result = call(dead_owner);
+        assert_eq!(result["verdict"], json!("unknown"));
+        assert_eq!(result["waiting"], json!(false));
+
+        // Before the owner PID is published, startup remains a wait.
+        let mut pre_pid = base("/tmp/sase-py-monitor-pre-pid");
+        pre_pid["agent_meta"]["agent_session_turn"] = serde_json::json!({
+            "kind": "monitor",
+            "id": "mon-3",
+            "state": "running",
+            "monitor": {}
+        });
+        let result = call(pre_pid);
+        assert_eq!(result["verdict"], json!("unknown"));
+        assert_eq!(result["waiting"], json!(true));
+    });
+}
+
+#[test]
+fn host_completion_binding_rejects_malformed_and_conflicting_gate_selections() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let temp = tempfile::tempdir().unwrap();
+        let module =
+            PyModule::new_bound(py, "agent_scan_selection_test").unwrap();
+        register_agent_scan(&module).unwrap();
+        let call = |record: serde_json::Value| {
+            let record = json_value_to_py(py, &record).unwrap();
+            let records = PyList::empty_bound(py);
+            records.append(record.bind(py)).unwrap();
+            let result = module
+                .getattr("host_completion_verdict")
+                .unwrap()
+                .call1((records,))
+                .unwrap();
+            py_to_json_value(&result).unwrap()
+        };
+        let make_record = |artifact_dir: &std::path::Path| {
+            serde_json::json!({
+                "project_name": "fixture",
+                "project_dir": "/fixture",
+                "project_file": "/fixture/project.yml",
+                "workflow_dir_name": "worker",
+                "artifact_dir": artifact_dir.to_string_lossy(),
+                "timestamp": "20261216120000",
+                "agent_meta": {
+                    "name": "worker",
+                    "agent_session_turn": {
+                        "kind": "gate",
+                        "id": "gate-1",
+                        "state": "answered",
+                        "stop_status": "PLAN REJECTED",
+                        "gate": {"kind": "plan"}
+                    }
+                },
+                "done": {
+                    "outcome": "gated",
+                    "status_label": "PLAN REJECTED",
+                    "agent_session_turn": {
+                        "kind": "gate",
+                        "id": "gate-1",
+                        "state": "answered",
+                        "stop_status": "PLAN REJECTED",
+                        "gate": {"kind": "plan"}
+                    }
+                },
+                "running": null,
+                "waiting": null,
+                "pending_question": null,
+                "workflow_state": null,
+                "plan_path": null,
+                "prompt_steps": [],
+                "raw_prompt_snippet": null,
+                "used_macros": [],
+                "has_done_marker": true
+            })
+        };
+
+        for (name, meta_selection, done_selection) in [
+            ("malformed", json!(["reject", null]), None),
+            ("conflict", json!(["reject"]), Some(json!(["approve"]))),
+        ] {
+            let artifact_dir = temp.path().join(name);
+            fs::create_dir_all(&artifact_dir).unwrap();
+            fs::write(
+                artifact_dir.join("agent_meta.json"),
+                serde_json::json!({
+                    "gate_selected_option_ids": meta_selection
+                })
+                .to_string(),
+            )
+            .unwrap();
+            if let Some(selection) = done_selection {
+                fs::write(
+                    artifact_dir.join("done.json"),
+                    serde_json::json!({
+                        "gate_selected_option_ids": selection
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            let result = call(make_record(&artifact_dir));
+            assert_eq!(result["verdict"], json!("unknown"));
+            assert_eq!(result["waiting"], json!(false));
+            assert!(result["pending_gate_id"].is_null());
+            assert!(result["pending_notification_id"].is_null());
+            assert!(result["pending_gate_kind"].is_null());
+        }
     });
 }
 
