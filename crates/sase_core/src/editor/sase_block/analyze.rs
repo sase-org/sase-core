@@ -1,0 +1,795 @@
+//! Resolve scanned SASE-block syntax against caller-supplied catalogs.
+
+use crate::editor::diagnostics::{
+    macro_arg_value_unresolvable, validate_macro_call_args,
+};
+use crate::editor::macro_args::{
+    MacroArgSyntax, ParsedMacroArg, ParsedMacroArgName, ParsedMacroCall,
+};
+use crate::editor::token::DocumentSnapshot;
+use crate::editor::wire::{
+    DiagnosticSeverity, EditorDiagnostic, MacroAssistEntry, MacroInputHint,
+};
+use crate::macro_catalog::TaskDispatchWire;
+use crate::macro_input_types::parse_bool_input;
+use crate::project_tag::{
+    resolve_project_tag, ProjectTagResolutionWire, ProjectTagTargetWire,
+};
+
+use super::scan::scan_sase_block;
+use super::wire::{
+    SaseBlockAnalysisWire, SaseBlockAnalyzeRequestWire, SaseBlockArgWire,
+    SaseBlockCallSyntaxWire, SaseBlockCallWire, SaseBlockCatalogsWire,
+    SaseBlockDirectiveWire, SaseBlockProjectFormWire, SaseBlockProjectRefWire,
+    SaseBlockResolvedDirectiveWire, SaseBlockResolvedMacroWire,
+    SaseBlockResolvedProjectRefWire, SASE_BLOCK_ANALYSIS_WIRE_SCHEMA_VERSION,
+};
+
+const PLANNING_MARKERS: &[&str] = &["plan", "tale", "epic", "if_so_plan"];
+const BOB_WORKFLOW: &str = "bob";
+const WORK_TASK_TAG: &str = "work_task_bead";
+const SWARM_TAG: &str = "swarm";
+const IDENTITY_DIRECTIVES: &[&str] = &["id", "clan"];
+const MODEL_DIRECTIVES: &[&str] = &["model"];
+
+/// Resolve a SASE block against caller-supplied catalog snapshots.
+///
+/// Empty `macros` is a discovery pass: project refs and syntax remain
+/// visible so the caller can choose the effective project's catalog.
+pub fn analyze_sase_block(
+    text: &str,
+    catalogs: &SaseBlockCatalogsWire,
+) -> SaseBlockAnalysisWire {
+    let document = DocumentSnapshot::new(text.to_string());
+    let scanned = scan_sase_block(text);
+    let has_catalog = !catalogs.macros.is_empty();
+    let has_targets = !catalogs.project_targets.is_empty();
+
+    let project_refs = scanned
+        .project_refs
+        .iter()
+        .map(|project| {
+            resolve_project_ref(project, &catalogs.project_targets, has_targets)
+        })
+        .collect::<Vec<_>>();
+    let macros = scanned
+        .calls
+        .iter()
+        .filter(|call| !call.nested)
+        .map(|call| resolve_macro(call, &catalogs.macros, has_catalog))
+        .collect::<Vec<_>>();
+    let directives = scanned
+        .directives
+        .iter()
+        .filter(|directive| !directive.nested)
+        .map(resolve_directive)
+        .collect::<Vec<_>>();
+
+    let sets_model = directives.iter().any(|directive| directive.sets_model)
+        || macros.iter().any(|macro_call| macro_call.sets_model);
+
+    let mut diagnostics = scanned.diagnostics;
+    push_project_diagnostics(&mut diagnostics, &project_refs, has_targets);
+    push_macro_diagnostics(
+        &mut diagnostics,
+        &document,
+        &macros,
+        &catalogs.macros,
+        has_catalog,
+    );
+    push_directive_diagnostics(&mut diagnostics, &directives);
+    push_owner_diagnostics(&mut diagnostics, &macros);
+    push_fan_out_diagnostics(
+        &mut diagnostics,
+        &document,
+        text,
+        &scanned.separators,
+        &scanned.alternations,
+    );
+    diagnostics.sort_by_key(|diagnostic| {
+        (
+            diagnostic.range.start.line,
+            diagnostic.range.start.character,
+            diagnostic.code.clone(),
+        )
+    });
+
+    SaseBlockAnalysisWire {
+        schema_version: SASE_BLOCK_ANALYSIS_WIRE_SCHEMA_VERSION,
+        project_refs,
+        macros,
+        directives,
+        has_command_substitution: scanned.has_command_substitution,
+        diagnostics,
+        sets_model,
+    }
+}
+
+/// Analyze from the PyO3 request dict shape.
+pub fn analyze_sase_block_request(
+    request: &SaseBlockAnalyzeRequestWire,
+) -> SaseBlockAnalysisWire {
+    analyze_sase_block(&request.text, &request.catalogs())
+}
+
+fn resolve_project_ref(
+    project: &SaseBlockProjectRefWire,
+    targets: &[ProjectTagTargetWire],
+    has_targets: bool,
+) -> SaseBlockResolvedProjectRefWire {
+    let mut resolved = SaseBlockResolvedProjectRefWire {
+        form: project.form,
+        name: project.name.clone(),
+        workflow: project.workflow.clone(),
+        target: project.target.clone(),
+        start: project.start,
+        end: project.end,
+        range: project.range,
+        leading: project.leading,
+        nested: project.nested,
+        identity: None,
+        resolved: false,
+        disabled: false,
+        ambiguous: false,
+    };
+    if !has_targets {
+        resolved.identity = Some(raw_identity(project));
+        return resolved;
+    }
+    match lookup_project(project, targets) {
+        ProjectTagResolutionWire::Resolved { target_index } => {
+            if let Some(target) = targets.get(target_index) {
+                resolved.identity = Some(target.key.clone());
+                resolved.resolved = true;
+                resolved.disabled = target.state.as_deref() == Some("disabled");
+            }
+        }
+        ProjectTagResolutionWire::Ambiguous { .. } => {
+            resolved.ambiguous = true;
+            resolved.identity = Some(raw_identity(project));
+        }
+        ProjectTagResolutionWire::Unknown { .. } => {
+            resolved.identity = Some(raw_identity(project));
+        }
+    }
+    resolved
+}
+
+fn lookup_project(
+    project: &SaseBlockProjectRefWire,
+    targets: &[ProjectTagTargetWire],
+) -> ProjectTagResolutionWire {
+    match project.form {
+        SaseBlockProjectFormWire::PlusTag => {
+            resolve_project_tag(&project.target, targets)
+        }
+        SaseBlockProjectFormWire::Workspace => {
+            let Some(workflow) = project.workflow.as_deref() else {
+                return ProjectTagResolutionWire::Unknown {
+                    suggestions: Vec::new(),
+                };
+            };
+            resolve_workspace_form(workflow, &project.target, targets)
+        }
+    }
+}
+
+fn resolve_workspace_form(
+    workflow: &str,
+    target: &str,
+    targets: &[ProjectTagTargetWire],
+) -> ProjectTagResolutionWire {
+    let exact = matching_workspace(workflow, target, targets, false);
+    if exact.len() == 1 {
+        return ProjectTagResolutionWire::Resolved {
+            target_index: exact[0],
+        };
+    }
+    if exact.len() > 1 {
+        return ProjectTagResolutionWire::Ambiguous { candidates: exact };
+    }
+    let folded = matching_workspace(workflow, target, targets, true);
+    if folded.len() == 1 {
+        return ProjectTagResolutionWire::Resolved {
+            target_index: folded[0],
+        };
+    }
+    if folded.len() > 1 {
+        return ProjectTagResolutionWire::Ambiguous { candidates: folded };
+    }
+    ProjectTagResolutionWire::Unknown {
+        suggestions: Vec::new(),
+    }
+}
+
+fn matching_workspace(
+    workflow: &str,
+    target: &str,
+    targets: &[ProjectTagTargetWire],
+    fold_case: bool,
+) -> Vec<usize> {
+    let needle = if fold_case {
+        target.to_lowercase()
+    } else {
+        target.to_string()
+    };
+    let workflow_needle = if fold_case {
+        workflow.to_lowercase()
+    } else {
+        workflow.to_string()
+    };
+    targets
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| {
+            let Some(kind) = candidate.workflow_type.as_deref() else {
+                return false;
+            };
+            let kind_ok = if fold_case {
+                kind.to_lowercase() == workflow_needle
+            } else {
+                kind == workflow
+            };
+            if !kind_ok {
+                return false;
+            }
+            std::iter::once(candidate.key.as_str())
+                .chain(std::iter::once(candidate.name.as_str()))
+                .chain(candidate.aliases.iter().map(String::as_str))
+                .any(|spelling| {
+                    if fold_case {
+                        spelling.to_lowercase() == needle
+                    } else {
+                        spelling == target
+                    }
+                })
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn raw_identity(project: &SaseBlockProjectRefWire) -> String {
+    match project.form {
+        SaseBlockProjectFormWire::PlusTag => {
+            format!("+:{}", project.target.to_lowercase())
+        }
+        SaseBlockProjectFormWire::Workspace => format!(
+            "{}:{}",
+            project.workflow.as_deref().unwrap_or("").to_lowercase(),
+            project.target.to_lowercase()
+        ),
+    }
+}
+
+fn resolve_macro(
+    call: &SaseBlockCallWire,
+    catalog: &[MacroAssistEntry],
+    has_catalog: bool,
+) -> SaseBlockResolvedMacroWire {
+    let entry = catalog.iter().find(|entry| entry.name == call.name);
+    let is_planning_marker = PLANNING_MARKERS.contains(&call.name.as_str());
+    let is_worker = is_worker(entry, &call.name);
+    let task_dispatch = entry.and_then(|entry| entry.task_dispatch.clone());
+    let is_dispatch = task_dispatch.is_some();
+    let tags = entry.map(|entry| entry.tags.clone()).unwrap_or_default();
+    let (plan_requested, linker_requested, sets_model, prompt_omitted) =
+        match entry {
+            Some(entry) => dispatch_facts(call, entry, task_dispatch.as_ref()),
+            None => (None, None, false, true),
+        };
+    SaseBlockResolvedMacroWire {
+        name: call.name.clone(),
+        start: call.start,
+        end: call.end,
+        range: call.range,
+        name_start: call.name_start,
+        name_end: call.name_end,
+        syntax: call.syntax,
+        args: call.args.clone(),
+        framing: call.framing.clone(),
+        nested: call.nested,
+        is_open: call.is_open,
+        tags,
+        task_dispatch,
+        is_worker,
+        is_planning_marker,
+        is_dispatch,
+        plan_requested: if is_planning_marker {
+            Some(true)
+        } else {
+            plan_requested
+        },
+        linker_requested,
+        sets_model,
+        prompt_omitted,
+        resolved_name: entry
+            .filter(|_| has_catalog)
+            .map(|entry| entry.name.clone()),
+    }
+}
+
+fn is_worker(entry: Option<&MacroAssistEntry>, name: &str) -> bool {
+    if name == BOB_WORKFLOW {
+        return true;
+    }
+    entry.is_some_and(|entry| entry.tags.iter().any(|tag| tag == WORK_TASK_TAG))
+}
+
+fn dispatch_facts(
+    call: &SaseBlockCallWire,
+    entry: &MacroAssistEntry,
+    dispatch: Option<&TaskDispatchWire>,
+) -> (Option<bool>, Option<bool>, bool, bool) {
+    let sets_model = call.args.iter().any(|arg| {
+        input_for_arg(call, entry, arg)
+            .is_some_and(|input| input.value_role.as_deref() == Some("model"))
+    });
+    let Some(dispatch) = dispatch else {
+        return (None, None, sets_model, true);
+    };
+    let prompt_omitted =
+        supplied_arg(call, entry, &dispatch.prompt_input).is_none();
+    let plan_requested = infer_bool_arg(call, entry, &dispatch.plan_arg);
+    let linker_flags = dispatch
+        .linker_args
+        .iter()
+        .map(|name| infer_bool_arg(call, entry, name))
+        .collect::<Vec<_>>();
+    let linker_requested = combine_bool_flags(&linker_flags);
+    (plan_requested, linker_requested, sets_model, prompt_omitted)
+}
+
+fn combine_bool_flags(flags: &[Option<bool>]) -> Option<bool> {
+    if flags.contains(&Some(true)) {
+        return Some(true);
+    }
+    if flags.contains(&None) {
+        return None;
+    }
+    Some(false)
+}
+
+fn infer_bool_arg(
+    call: &SaseBlockCallWire,
+    entry: &MacroAssistEntry,
+    name: &str,
+) -> Option<bool> {
+    match supplied_arg(call, entry, name) {
+        Some(arg) => {
+            if macro_arg_value_unresolvable(&arg.value) {
+                None
+            } else {
+                parse_bool_input(strip_quotes(&arg.value))
+            }
+        }
+        None => entry
+            .inputs
+            .iter()
+            .find(|input| input.name == name)
+            .and_then(|input| input.default_display.as_deref())
+            .and_then(|raw| {
+                if raw == "null" {
+                    Some(false)
+                } else {
+                    parse_bool_input(raw)
+                }
+            })
+            .or(Some(false)),
+    }
+}
+
+fn strip_quotes(value: &str) -> &str {
+    let bytes = value.as_bytes();
+    if bytes.len() >= 2
+        && matches!(
+            (bytes[0], bytes[bytes.len() - 1]),
+            (b'"', b'"') | (b'\'', b'\'')
+        )
+    {
+        &value[1..value.len() - 1]
+    } else {
+        value
+    }
+}
+
+fn supplied_arg<'a>(
+    call: &'a SaseBlockCallWire,
+    entry: &MacroAssistEntry,
+    name: &str,
+) -> Option<&'a SaseBlockArgWire> {
+    if let Some(named) = call
+        .args
+        .iter()
+        .find(|arg| arg.name.as_deref() == Some(name))
+    {
+        return Some(named);
+    }
+    let mut positional = 0usize;
+    for arg in &call.args {
+        if arg.name.is_some() {
+            continue;
+        }
+        let input = entry
+            .inputs
+            .iter()
+            .filter(|input| !input.keyword_only)
+            .nth(positional);
+        positional += 1;
+        if input.is_some_and(|input| input.name == name) {
+            return Some(arg);
+        }
+    }
+    None
+}
+
+fn input_for_arg<'a>(
+    call: &SaseBlockCallWire,
+    entry: &'a MacroAssistEntry,
+    arg: &SaseBlockArgWire,
+) -> Option<&'a MacroInputHint> {
+    if let Some(name) = arg.name.as_deref() {
+        return entry.inputs.iter().find(|input| input.name == name);
+    }
+    let positional = call
+        .args
+        .iter()
+        .filter(|other| other.name.is_none() && other.start <= arg.start)
+        .count()
+        .saturating_sub(1);
+    entry
+        .inputs
+        .iter()
+        .filter(|input| !input.keyword_only)
+        .nth(positional)
+}
+
+fn resolve_directive(
+    directive: &SaseBlockDirectiveWire,
+) -> SaseBlockResolvedDirectiveWire {
+    let canonical = directive.canonical_name.as_str();
+    SaseBlockResolvedDirectiveWire {
+        raw_name: directive.raw_name.clone(),
+        canonical_name: directive.canonical_name.clone(),
+        start: directive.start,
+        end: directive.end,
+        range: directive.range,
+        args: directive.args.clone(),
+        nested: directive.nested,
+        is_open: directive.is_open,
+        is_identity: IDENTITY_DIRECTIVES.contains(&canonical),
+        sets_model: MODEL_DIRECTIVES.contains(&canonical),
+    }
+}
+
+fn push_project_diagnostics(
+    diagnostics: &mut Vec<EditorDiagnostic>,
+    projects: &[SaseBlockResolvedProjectRefWire],
+    has_targets: bool,
+) {
+    let top_level = projects
+        .iter()
+        .filter(|project| !project.nested)
+        .collect::<Vec<_>>();
+    let mut identities = Vec::new();
+    for project in &top_level {
+        let identity = project
+            .identity
+            .clone()
+            .unwrap_or_else(|| format!("raw:{}", project.target));
+        if !identities.contains(&identity) {
+            identities.push(identity);
+        }
+    }
+    if identities.len() > 1 {
+        if let Some(project) = top_level.first() {
+            diagnostics.push(EditorDiagnostic::new(
+                project.range,
+                DiagnosticSeverity::Error,
+                "multiple_projects_in_sase_block",
+                "This SASE block names more than one project. Use a single leading `+project` override.",
+            ));
+        }
+    }
+    let leading = top_level
+        .iter()
+        .filter(|project| project.leading)
+        .collect::<Vec<_>>();
+    let mut leading_identities = Vec::new();
+    for project in &leading {
+        let identity = project
+            .identity
+            .clone()
+            .unwrap_or_else(|| format!("raw:{}", project.target));
+        if !leading_identities.contains(&identity) {
+            leading_identities.push(identity);
+        }
+    }
+    if leading_identities.len() > 1 {
+        if let Some(project) = leading.get(1) {
+            diagnostics.push(EditorDiagnostic::new(
+                project.range,
+                DiagnosticSeverity::Error,
+                "multiple_leading_overrides",
+                "A SASE block may have at most one leading project override.",
+            ));
+        }
+    }
+    for project in top_level {
+        if !project.leading {
+            diagnostics.push(EditorDiagnostic::new(
+                project.range,
+                DiagnosticSeverity::Error,
+                "misplaced_project_override",
+                "Project overrides must be the leading `+project` (or workspace) of the block.",
+            ));
+        }
+        if !has_targets {
+            continue;
+        }
+        if project.ambiguous {
+            diagnostics.push(EditorDiagnostic::new(
+                project.range,
+                DiagnosticSeverity::Error,
+                "ambiguous_project_override",
+                format!(
+                    "Project `{}` matches more than one catalog target.",
+                    display_project(project)
+                ),
+            ));
+        } else if project.disabled {
+            diagnostics.push(EditorDiagnostic::new(
+                project.range,
+                DiagnosticSeverity::Error,
+                "disabled_project_override",
+                format!(
+                    "Project `{}` is disabled and cannot override routing.",
+                    display_project(project)
+                ),
+            ));
+        } else if !project.resolved {
+            diagnostics.push(EditorDiagnostic::new(
+                project.range,
+                DiagnosticSeverity::Error,
+                "unresolved_project_override",
+                format!("Unknown project `{}`.", display_project(project)),
+            ));
+        }
+    }
+}
+
+fn display_project(project: &SaseBlockResolvedProjectRefWire) -> String {
+    match project.form {
+        SaseBlockProjectFormWire::PlusTag => format!("+{}", project.target),
+        SaseBlockProjectFormWire::Workspace => format!(
+            "#{}:{}",
+            project.workflow.as_deref().unwrap_or(""),
+            project.target
+        ),
+    }
+}
+
+fn push_macro_diagnostics(
+    diagnostics: &mut Vec<EditorDiagnostic>,
+    document: &DocumentSnapshot,
+    macros: &[SaseBlockResolvedMacroWire],
+    catalog: &[MacroAssistEntry],
+    has_catalog: bool,
+) {
+    if !has_catalog {
+        return;
+    }
+    for macro_call in macros {
+        let known = PLANNING_MARKERS.contains(&macro_call.name.as_str())
+            || macro_call.name == BOB_WORKFLOW
+            || macro_call.resolved_name.is_some();
+        if !known {
+            diagnostics.push(EditorDiagnostic::new(
+                macro_call.range,
+                DiagnosticSeverity::Warning,
+                "unknown_macro",
+                format!("Unknown macro `{}`", macro_call.name),
+            ));
+            continue;
+        }
+        let Some(entry) =
+            catalog.iter().find(|entry| entry.name == macro_call.name)
+        else {
+            continue;
+        };
+        if entry.tags.iter().any(|tag| tag == SWARM_TAG)
+            && entry.task_dispatch.is_none()
+        {
+            diagnostics.push(EditorDiagnostic::new(
+                macro_call.range,
+                DiagnosticSeverity::Error,
+                "missing_task_dispatch",
+                format!(
+                    "Macro `{}` is tagged as a swarm but has no `task_dispatch` declaration. Direct work cannot be selected until the declaration is restored.",
+                    macro_call.name
+                ),
+            ));
+        }
+        if matches!(macro_call.syntax, SaseBlockCallSyntaxWire::Malformed)
+            || macro_call.is_open
+        {
+            continue;
+        }
+        let relaxed = entry_for_validation(entry);
+        let parsed = parsed_call(macro_call);
+        for validation in validate_macro_call_args(&relaxed, &parsed) {
+            let Some(range) = document
+                .byte_range_to_range(validation.span.0, validation.span.1)
+            else {
+                continue;
+            };
+            diagnostics.push(EditorDiagnostic {
+                range,
+                severity: validation.severity,
+                code: validation.code.to_string(),
+                message: validation.message,
+                data: None,
+            });
+        }
+    }
+}
+
+fn entry_for_validation(entry: &MacroAssistEntry) -> MacroAssistEntry {
+    let Some(dispatch) = &entry.task_dispatch else {
+        return entry.clone();
+    };
+    let mut relaxed = entry.clone();
+    for input in &mut relaxed.inputs {
+        if input.name == dispatch.prompt_input {
+            input.required = false;
+        }
+    }
+    relaxed
+}
+
+fn parsed_call(call: &SaseBlockResolvedMacroWire) -> ParsedMacroCall {
+    ParsedMacroCall {
+        name: call.name.clone(),
+        name_span: (call.name_start, call.name_end),
+        args: call
+            .args
+            .iter()
+            .map(|arg| ParsedMacroArg {
+                name: arg.name.as_ref().map(|name| ParsedMacroArgName {
+                    value: name.clone(),
+                    span: (arg.start, arg.end),
+                }),
+                value: arg.value.clone(),
+                value_span: (arg.start, arg.end),
+            })
+            .collect(),
+        syntax: match call.syntax {
+            SaseBlockCallSyntaxWire::None => MacroArgSyntax::None,
+            SaseBlockCallSyntaxWire::Plus => MacroArgSyntax::Plus,
+            SaseBlockCallSyntaxWire::Colon => MacroArgSyntax::Colon,
+            SaseBlockCallSyntaxWire::DoubleColon => {
+                MacroArgSyntax::DoubleColonText
+            }
+            SaseBlockCallSyntaxWire::Parenthesized => {
+                MacroArgSyntax::Parenthesized
+            }
+            SaseBlockCallSyntaxWire::Malformed => MacroArgSyntax::Malformed,
+        },
+        is_open: call.is_open,
+        malformed_span: matches!(
+            call.syntax,
+            SaseBlockCallSyntaxWire::Malformed
+        )
+        .then_some((call.start, call.end)),
+    }
+}
+
+fn push_directive_diagnostics(
+    diagnostics: &mut Vec<EditorDiagnostic>,
+    directives: &[SaseBlockResolvedDirectiveWire],
+) {
+    for directive in directives {
+        if crate::editor::canonical_directive_name(&directive.raw_name)
+            .is_none()
+        {
+            diagnostics.push(EditorDiagnostic::new(
+                directive.range,
+                DiagnosticSeverity::Information,
+                "unknown_directive",
+                format!("Unknown directive `%{}`", directive.raw_name),
+            ));
+        }
+        if directive.is_identity {
+            diagnostics.push(EditorDiagnostic::new(
+                directive.range,
+                DiagnosticSeverity::Error,
+                "user_identity_directive",
+                format!(
+                    "User `%{}` is reserved for compilation. Remove identity directives from the SASE block.",
+                    directive.raw_name
+                ),
+            ));
+        }
+    }
+}
+
+fn push_owner_diagnostics(
+    diagnostics: &mut Vec<EditorDiagnostic>,
+    macros: &[SaseBlockResolvedMacroWire],
+) {
+    let workers = macros
+        .iter()
+        .filter(|macro_call| macro_call.is_worker)
+        .collect::<Vec<_>>();
+    if workers.len() > 1 {
+        if let Some(second) = workers.get(1) {
+            diagnostics.push(EditorDiagnostic::new(
+                second.range,
+                DiagnosticSeverity::Error,
+                "competing_workers",
+                "This SASE block names more than one work entrypoint.",
+            ));
+        }
+    }
+    let dispatches = macros
+        .iter()
+        .filter(|macro_call| macro_call.is_dispatch)
+        .collect::<Vec<_>>();
+    if !dispatches.is_empty() && !workers.is_empty() {
+        if let Some(worker) = workers.first() {
+            diagnostics.push(EditorDiagnostic::new(
+                worker.range,
+                DiagnosticSeverity::Error,
+                "competing_workers",
+                "A declared swarm cannot share a SASE block with an explicit worker.",
+            ));
+        }
+    }
+    let planners = macros
+        .iter()
+        .filter(|macro_call| macro_call.is_planning_marker)
+        .collect::<Vec<_>>();
+    if !dispatches.is_empty() {
+        if let Some(planner) = planners.first() {
+            diagnostics.push(EditorDiagnostic::new(
+                planner.range,
+                DiagnosticSeverity::Error,
+                "planner_with_dispatch_macro",
+                format!(
+                    "A separate `#{}` cannot combine with a dispatch macro. Pass `plan=true` on the declared swarm instead.",
+                    planner.name
+                ),
+            ));
+        }
+    }
+}
+
+fn push_fan_out_diagnostics(
+    diagnostics: &mut Vec<EditorDiagnostic>,
+    document: &DocumentSnapshot,
+    text: &str,
+    separators: &[super::wire::SaseBlockSeparatorWire],
+    alternations: &[crate::editor::alternation::AlternationScanWire],
+) {
+    for separator in separators {
+        diagnostics.push(EditorDiagnostic::new(
+            separator.range,
+            DiagnosticSeverity::Error,
+            "raw_segment_separator",
+            "Raw top-level `---` fan-out is unsafe in a SASE block. Use a declared swarm so each segment has a deterministic owner.",
+        ));
+    }
+    for record in alternations.iter().filter(|record| record.depth == 0) {
+        let end = record.close.map(|close| close + 1).unwrap_or(text.len());
+        let Some(range) =
+            document.byte_range_to_range(record.marker_start, end)
+        else {
+            continue;
+        };
+        diagnostics.push(EditorDiagnostic::new(
+            range,
+            DiagnosticSeverity::Error,
+            "raw_fan_out",
+            "Raw `%{...|...}` alternation is unsafe in a SASE block. Use a declared swarm or its `plan=true` option.",
+        ));
+    }
+}

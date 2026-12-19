@@ -6,7 +6,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::editor::alternation::AlternationScanWire;
-use crate::editor::wire::{EditorDiagnostic, EditorRange};
+use crate::editor::wire::{EditorDiagnostic, EditorRange, MacroAssistEntry};
+use crate::macro_catalog::TaskDispatchWire;
+use crate::project_tag::ProjectTagTargetWire;
 
 /// Schema version for [`SaseBlockScanWire`].
 pub const SASE_BLOCK_SCAN_WIRE_SCHEMA_VERSION: u32 = 1;
@@ -142,4 +144,122 @@ pub struct SaseBlockCommandSubstitutionWire {
     pub end: usize,
     pub range: EditorRange,
     pub command: String,
+}
+
+/// Schema version for [`SaseBlockAnalysisWire`].
+pub const SASE_BLOCK_ANALYSIS_WIRE_SCHEMA_VERSION: u32 = 1;
+
+/// Caller-supplied catalogs for [`super::analyze_sase_block`].
+///
+/// An empty `macros` list is a discovery pass: project refs and syntax
+/// facts are still reported, and unknown-macro diagnostics are skipped
+/// until the caller supplies the effective project's catalog.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaseBlockCatalogsWire {
+    #[serde(default)]
+    pub project_targets: Vec<ProjectTagTargetWire>,
+    #[serde(default)]
+    pub macros: Vec<MacroAssistEntry>,
+}
+
+/// Request dict for the PyO3 `analyze_sase_block` binding.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaseBlockAnalyzeRequestWire {
+    pub text: String,
+    #[serde(default)]
+    pub project_targets: Vec<ProjectTagTargetWire>,
+    #[serde(default)]
+    pub macros: Vec<MacroAssistEntry>,
+}
+
+impl SaseBlockAnalyzeRequestWire {
+    /// Catalog snapshots from this request.
+    pub fn catalogs(&self) -> SaseBlockCatalogsWire {
+        SaseBlockCatalogsWire {
+            project_targets: self.project_targets.clone(),
+            macros: self.macros.clone(),
+        }
+    }
+}
+
+/// Semantic analysis of one SASE block interior.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaseBlockAnalysisWire {
+    pub schema_version: u32,
+    pub project_refs: Vec<SaseBlockResolvedProjectRefWire>,
+    pub macros: Vec<SaseBlockResolvedMacroWire>,
+    pub directives: Vec<SaseBlockResolvedDirectiveWire>,
+    pub has_command_substitution: bool,
+    pub diagnostics: Vec<EditorDiagnostic>,
+    /// True when `%model`/`%m` or a model-role argument is present.
+    #[serde(default)]
+    pub sets_model: bool,
+}
+
+/// One project reference with identity resolution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaseBlockResolvedProjectRefWire {
+    pub form: SaseBlockProjectFormWire,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    pub target: String,
+    pub start: usize,
+    pub end: usize,
+    pub range: EditorRange,
+    pub leading: bool,
+    pub nested: bool,
+    /// Canonical project key when the catalog resolved this ref.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    pub resolved: bool,
+    pub disabled: bool,
+    pub ambiguous: bool,
+}
+
+/// One top-level `#` call with catalog facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaseBlockResolvedMacroWire {
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+    pub range: EditorRange,
+    pub name_start: usize,
+    pub name_end: usize,
+    pub syntax: SaseBlockCallSyntaxWire,
+    pub args: Vec<SaseBlockArgWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framing: Option<SaseBlockFramingWire>,
+    pub nested: bool,
+    pub is_open: bool,
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_dispatch: Option<TaskDispatchWire>,
+    pub is_worker: bool,
+    pub is_planning_marker: bool,
+    pub is_dispatch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_requested: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linker_requested: Option<bool>,
+    pub sets_model: bool,
+    /// True when the declared dispatch prompt input was not supplied.
+    pub prompt_omitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_name: Option<String>,
+}
+
+/// One top-level `%` directive with role facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaseBlockResolvedDirectiveWire {
+    pub raw_name: String,
+    pub canonical_name: String,
+    pub start: usize,
+    pub end: usize,
+    pub range: EditorRange,
+    pub args: Vec<SaseBlockArgWire>,
+    pub nested: bool,
+    pub is_open: bool,
+    pub is_identity: bool,
+    pub sets_model: bool,
 }

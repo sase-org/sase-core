@@ -488,3 +488,265 @@ fn alternation_scan_binding_converts_non_ascii_to_char_offsets() {
         );
     });
 }
+
+fn assist_entry(
+    name: &str,
+    tags: &[&str],
+    task_dispatch: bool,
+    extra_inputs: Vec<serde_json::Value>,
+) -> serde_json::Value {
+    let mut inputs = vec![
+        json!({
+            "name": "prompt",
+            "type": "text",
+            "required": true,
+            "default_display": null,
+            "position": 0,
+            "repeatable": false,
+            "keyword_only": false,
+            "choices": []
+        }),
+        json!({
+            "name": "bead_id",
+            "type": "word",
+            "required": false,
+            "default_display": "null",
+            "position": 1,
+            "repeatable": false,
+            "keyword_only": false,
+            "choices": []
+        }),
+        json!({
+            "name": "plan",
+            "type": "bool",
+            "required": false,
+            "default_display": "false",
+            "position": 2,
+            "repeatable": false,
+            "keyword_only": false,
+            "choices": []
+        }),
+        json!({
+            "name": "linker",
+            "type": "bool",
+            "required": false,
+            "default_display": "false",
+            "position": 3,
+            "repeatable": false,
+            "keyword_only": false,
+            "choices": []
+        }),
+        json!({
+            "name": "image",
+            "type": "bool",
+            "required": false,
+            "default_display": "false",
+            "position": 4,
+            "repeatable": false,
+            "keyword_only": false,
+            "choices": []
+        }),
+        json!({
+            "name": "diagrams",
+            "type": "bool",
+            "required": false,
+            "default_display": "false",
+            "position": 5,
+            "repeatable": false,
+            "keyword_only": false,
+            "choices": []
+        }),
+        json!({
+            "name": "audio",
+            "type": "bool",
+            "required": false,
+            "default_display": "false",
+            "position": 6,
+            "repeatable": false,
+            "keyword_only": false,
+            "choices": []
+        }),
+    ];
+    inputs.extend(extra_inputs);
+    let mut entry = json!({
+        "name": name,
+        "display_label": name,
+        "insertion": format!("#{name}"),
+        "reference_prefix": "#",
+        "kind": null,
+        "source_bucket": "test",
+        "project": null,
+        "tags": tags,
+        "input_signature": null,
+        "inputs": inputs,
+        "content_preview": null,
+        "is_skill": false
+    });
+    if task_dispatch {
+        entry["task_dispatch"] = json!({
+            "prompt_input": "prompt",
+            "bead_input": "bead_id",
+            "delivery_kind": "research",
+            "output_stores": ["research", "agents"],
+            "plan_arg": "plan",
+            "linker_args": ["linker", "image", "diagrams", "audio"]
+        });
+    }
+    entry
+}
+
+fn block_request(
+    text: &str,
+    macros: Vec<serde_json::Value>,
+) -> serde_json::Value {
+    json!({
+        "text": text,
+        "project_targets": [{
+            "key": "gh_org__dev",
+            "name": "dev",
+            "aliases": ["notes"],
+            "workflow_type": "gh",
+            "state": "enabled"
+        }],
+        "macros": macros
+    })
+}
+
+#[test]
+fn analyze_sase_block_binding_round_trips_fixtures() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        register_editor_content(&module).unwrap();
+        assert!(module.hasattr("analyze_sase_block").unwrap());
+        assert_eq!(
+            module
+                .getattr("sase_block_analysis_wire_schema_version")
+                .unwrap()
+                .call0()
+                .unwrap()
+                .extract::<u32>()
+                .unwrap(),
+            SASE_BLOCK_ANALYSIS_WIRE_SCHEMA_VERSION
+        );
+        let analyze = module.getattr("analyze_sase_block").unwrap();
+        let macros = vec![
+            assist_entry("research_swarm", &[], true, Vec::new()),
+            assist_entry("research_squad", &[], true, Vec::new()),
+            json!({
+                "name": "typed",
+                "display_label": "typed",
+                "insertion": "#typed",
+                "reference_prefix": "#",
+                "kind": null,
+                "source_bucket": "test",
+                "project": null,
+                "tags": [],
+                "input_signature": null,
+                "inputs": [{
+                    "name": "mode",
+                    "type": "enum",
+                    "required": true,
+                    "default_display": null,
+                    "position": 0,
+                    "repeatable": false,
+                    "keyword_only": false,
+                    "choices": [
+                        {"value": "fast", "label": "Fast"},
+                        {"value": "deep", "label": "Deep"}
+                    ]
+                }],
+                "content_preview": null,
+                "is_skill": false
+            }),
+        ];
+
+        let bare = json_value_to_py(
+            py,
+            &block_request("#research_swarm", macros.clone()),
+        )
+        .unwrap();
+        let bare = analyze
+            .call1((bare.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        let bare = py_to_json_value(&bare).unwrap();
+        assert_eq!(bare["schema_version"], json!(1));
+        assert_eq!(bare["macros"][0]["name"], json!("research_swarm"));
+        assert_eq!(bare["macros"][0]["is_dispatch"], json!(true));
+        assert_eq!(bare["macros"][0]["prompt_omitted"], json!(true));
+        assert_eq!(bare["macros"][0]["plan_requested"], json!(false));
+        assert_eq!(bare["has_command_substitution"], json!(false));
+
+        let planned = json_value_to_py(
+            py,
+            &block_request("#research_swarm(plan=true)", macros.clone()),
+        )
+        .unwrap();
+        let planned = analyze
+            .call1((planned.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        let planned = py_to_json_value(&planned).unwrap();
+        assert_eq!(planned["macros"][0]["plan_requested"], json!(true));
+
+        let linked = json_value_to_py(
+            py,
+            &block_request("#research_swarm(image=true)", macros.clone()),
+        )
+        .unwrap();
+        let linked = analyze
+            .call1((linked.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        let linked = py_to_json_value(&linked).unwrap();
+        assert_eq!(linked["macros"][0]["linker_requested"], json!(true));
+
+        let second = json_value_to_py(
+            py,
+            &block_request("#research_squad:: 日本語", macros.clone()),
+        )
+        .unwrap();
+        let second = analyze
+            .call1((second.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        let second = py_to_json_value(&second).unwrap();
+        assert_eq!(second["macros"][0]["name"], json!("research_squad"));
+        assert_eq!(second["macros"][0]["framing"]["text"], json!("日本語"));
+
+        let invalid =
+            json_value_to_py(py, &block_request("#typed:nope", macros.clone()))
+                .unwrap();
+        let invalid = analyze
+            .call1((invalid.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        let invalid = py_to_json_value(&invalid).unwrap();
+        let codes = invalid["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|diagnostic| diagnostic["code"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            codes.iter().any(|code| code == "invalid_macro_arg_choice"),
+            "{codes:?}"
+        );
+
+        let malformed = json_value_to_py(
+            py,
+            &block_request("#research_swarm:bar(baz)", macros),
+        )
+        .unwrap();
+        let malformed = analyze
+            .call1((malformed.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        let malformed = py_to_json_value(&malformed).unwrap();
+        let codes = malformed["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|diagnostic| diagnostic["code"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            codes.iter().any(|code| code == "malformed_macro_call"),
+            "{codes:?}"
+        );
+    });
+}

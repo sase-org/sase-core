@@ -1,16 +1,23 @@
-//! Pure source scan of a SASE block interior over `*Wire` values.
+//! Pure source scan and catalog-backed analysis of a SASE block interior.
 
+mod analyze;
 mod scan;
 mod wire;
 
 #[cfg(test)]
+mod analyze_tests;
+#[cfg(test)]
 mod tests;
 
+pub use analyze::{analyze_sase_block, analyze_sase_block_request};
 pub use scan::scan_sase_block;
 pub use wire::{
-    SaseBlockArgWire, SaseBlockCallSyntaxWire, SaseBlockCallWire,
+    SaseBlockAnalysisWire, SaseBlockAnalyzeRequestWire, SaseBlockArgWire,
+    SaseBlockCallSyntaxWire, SaseBlockCallWire, SaseBlockCatalogsWire,
     SaseBlockCommandSubstitutionWire, SaseBlockDirectiveWire,
     SaseBlockFramingWire, SaseBlockProjectFormWire, SaseBlockProjectRefWire,
-    SaseBlockScanWire, SaseBlockSegmentWire, SaseBlockSeparatorWire,
+    SaseBlockResolvedDirectiveWire, SaseBlockResolvedMacroWire,
+    SaseBlockResolvedProjectRefWire, SaseBlockScanWire, SaseBlockSegmentWire,
+    SaseBlockSeparatorWire, SASE_BLOCK_ANALYSIS_WIRE_SCHEMA_VERSION,
     SASE_BLOCK_SCAN_WIRE_SCHEMA_VERSION,
 };

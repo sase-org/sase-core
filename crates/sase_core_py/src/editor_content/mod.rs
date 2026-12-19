@@ -7,6 +7,10 @@ use crate::continuation::optional_wire_to_py;
 use crate::json_bridge::{json_value_to_py, py_to_json_value, serialize_to_py};
 
 use pyo3::wrap_pyfunction;
+use sase_core::editor::sase_block::{
+    analyze_sase_block_request as core_analyze_sase_block,
+    SaseBlockAnalyzeRequestWire, SASE_BLOCK_ANALYSIS_WIRE_SCHEMA_VERSION,
+};
 use sase_core::editor::{
     scan_alternations as core_scan_alternations, AlternationFormWire,
 };
@@ -795,6 +799,31 @@ impl CharOffsetTable {
     }
 }
 
+/// Wire schema version for `analyze_sase_block` payloads.
+#[pyfunction]
+#[pyo3(name = "sase_block_analysis_wire_schema_version")]
+fn py_sase_block_analysis_wire_schema_version() -> u32 {
+    SASE_BLOCK_ANALYSIS_WIRE_SCHEMA_VERSION
+}
+
+/// Resolve a SASE block against caller-supplied catalog snapshots.
+#[pyfunction]
+#[pyo3(name = "analyze_sase_block")]
+fn py_analyze_sase_block<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request_value = py_to_json_value(request.as_any())?;
+    let request: SaseBlockAnalyzeRequestWire =
+        serde_json::from_value(request_value).map_err(|error| {
+            PyValueError::new_err(format!(
+            "request is not a valid SaseBlockAnalyzeRequestWire dict: {error}"
+        ))
+        })?;
+    let analysis = core_analyze_sase_block(&request);
+    serialize_to_py(py, &analysis)
+}
+
 /// Scan `text` for alternations, returning record dicts with Python
 /// code-point offsets.
 ///
@@ -912,6 +941,11 @@ pub(crate) fn register_editor_content(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_fenced_block_details, m)?)?;
     m.add_function(wrap_pyfunction!(py_tail_text_by_lines_and_chars, m)?)?;
     m.add_function(wrap_pyfunction!(py_code_value_wire_schema_version, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        py_sase_block_analysis_wire_schema_version,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(py_analyze_sase_block, m)?)?;
     m.add_function(wrap_pyfunction!(py_alternation_scan, m)?)?;
     Ok(())
 }
