@@ -203,6 +203,147 @@ fn evaluator_retires_non_open_or_proven_grants_and_admits_clean_requests() {
     );
 }
 
+fn reservation(state: ReservationStateWire) -> ReservationWire {
+    ReservationWire {
+        project: "sase".to_owned(),
+        request_id: "request-1".to_owned(),
+        bead_id: "sase-task-1".to_owned(),
+        state,
+        proc_id: Some("proc-1".to_owned()),
+        acked_at: Some(NOW),
+        reserved_at: NOW,
+        admitted_day: "2025-12-24".to_owned(),
+    }
+}
+
+#[test]
+fn evaluator_proves_in_progress_reservations_without_inferring_closure() {
+    use super::super::wire::BeadResolutionWire;
+
+    let mut input = eval_input();
+    input.project_beads[0].issues[0].status = StatusWire::InProgress;
+    for state in [
+        ReservationStateWire::Reserved,
+        ReservationStateWire::Submitted,
+        ReservationStateWire::Launched,
+    ] {
+        input.reservations = vec![reservation(state.clone())];
+        let got = decision(&input, NOW);
+        assert_eq!(got.verdict, AdmissionVerdictWire::Retire, "{state:?}");
+        assert_eq!(
+            got.reason_code,
+            AdmissionReasonCodeWire::LaunchProven,
+            "{state:?}"
+        );
+    }
+
+    input.reservations = vec![reservation(ReservationStateWire::Submitted)];
+    input.launch_proofs.push(LaunchProofWire {
+        project: "sase".to_owned(),
+        bead_id: "sase-task-1".to_owned(),
+        live_agent_named_bead: true,
+        done_marker_exists: false,
+    });
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::LaunchProven
+    );
+
+    input.launch_proofs.clear();
+    input.reservations.clear();
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::BeadNotOpen
+    );
+
+    input.reservations = vec![reservation(ReservationStateWire::Released)];
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::ReservationReleased
+    );
+
+    input.reservations = vec![reservation(ReservationStateWire::Submitted)];
+    input.paused = true;
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::Paused
+    );
+    input.paused = false;
+
+    input.project_beads[0].issues[0].status = StatusWire::Closed;
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::BeadNotOpen
+    );
+    input.launch_proofs.push(LaunchProofWire {
+        project: "sase".to_owned(),
+        bead_id: "sase-task-1".to_owned(),
+        live_agent_named_bead: true,
+        done_marker_exists: false,
+    });
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::LaunchProven
+    );
+    input.reservations.clear();
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::BeadNotOpen
+    );
+    input.launch_proofs.clear();
+
+    input.reservations = vec![reservation(ReservationStateWire::Submitted)];
+    input.project_beads[0].issues[0].status = StatusWire::Ready;
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::BeadNotOpen
+    );
+    input.project_beads[0].issues[0].status = StatusWire::Closed;
+    input.project_beads[0].issues[0].resolution =
+        Some(BeadResolutionWire::Canceled);
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::BeadNotOpen
+    );
+
+    input.project_beads[0].issues[0].resolution = None;
+    input.project_beads[0].issues[0].status = StatusWire::InProgress;
+    let mut foreign_request = reservation(ReservationStateWire::Submitted);
+    foreign_request.request_id = "request-other".to_owned();
+    input.reservations = vec![foreign_request];
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::BeadNotOpen
+    );
+    let mut foreign_project = reservation(ReservationStateWire::Submitted);
+    foreign_project.project = "other".to_owned();
+    input.reservations = vec![foreign_project];
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::BeadNotOpen
+    );
+    let mut foreign_bead = reservation(ReservationStateWire::Submitted);
+    foreign_bead.bead_id = "sase-task-9".to_owned();
+    input.reservations = vec![foreign_bead];
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::BeadNotOpen
+    );
+    input.reservations.clear();
+    input.launch_proofs.push(LaunchProofWire {
+        project: "other".to_owned(),
+        bead_id: "sase-task-1".to_owned(),
+        live_agent_named_bead: true,
+        done_marker_exists: false,
+    });
+    input.reservations = vec![reservation(ReservationStateWire::Submitted)];
+    input.project_beads[0].issues[0].status = StatusWire::Closed;
+    assert_eq!(
+        decision(&input, NOW).reason_code,
+        AdmissionReasonCodeWire::BeadNotOpen
+    );
+}
+
 #[test]
 fn grant_and_reservation_are_idempotent_and_collisions_are_refused() {
     let dir = tempdir().unwrap();

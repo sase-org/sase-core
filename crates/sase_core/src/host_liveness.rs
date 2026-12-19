@@ -242,6 +242,43 @@ pub fn owner_process_pid(record: &AgentArtifactRecordWire) -> Option<i64> {
         })
 }
 
+/// Whether this record's owner is a live matching SASE process.
+///
+/// A PID or workflow status is not enough. The process must still be a
+/// non-zombie SASE/Python agent, and the home running marker or project
+/// workspace claim must currently name that PID. Done markers and
+/// `stopped_at` reject. Workflow-only PIDs are ignored.
+pub fn verified_owner_is_live(
+    record: &AgentArtifactRecordWire,
+    process: &dyn HostProcessProbe,
+    identity: &dyn RecordIdentityProbe,
+) -> bool {
+    if record.has_done_marker || record.done.is_some() {
+        return false;
+    }
+    let Some(meta) = record.agent_meta.as_ref() else {
+        return false;
+    };
+    if meta
+        .stopped_at
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return false;
+    }
+    let pid = match meta
+        .pid
+        .or_else(|| record.running.as_ref().and_then(|marker| marker.pid))
+    {
+        Some(pid) if pid > 1 && pid <= i64::from(i32::MAX) => pid,
+        _ => return false,
+    };
+    if process.observe(pid as i32) != HostProcessObservation::LiveAgent {
+        return false;
+    }
+    identity.match_identity(record, pid) == RecordIdentityMatch::Matches
+}
+
 pub fn observe_owner_process(
     record: &AgentArtifactRecordWire,
     process: &dyn HostProcessProbe,
@@ -708,6 +745,69 @@ mod tests {
             &PanicIdentity,
         );
         assert_eq!(observation, OwnerProcessObservation::Dead);
+    }
+
+    #[test]
+    fn verified_owner_requires_matching_live_identity() {
+        let record = project_record("20260722010101", Some(7));
+        let live = &|_| HostProcessObservation::LiveAgent;
+        assert!(verified_owner_is_live(
+            &record,
+            live,
+            &FixedIdentity(RecordIdentityMatch::Matches)
+        ));
+        assert!(!verified_owner_is_live(
+            &record,
+            live,
+            &FixedIdentity(RecordIdentityMatch::NotApplicable)
+        ));
+        assert!(!verified_owner_is_live(
+            &record,
+            live,
+            &FixedIdentity(RecordIdentityMatch::Mismatch)
+        ));
+        assert!(!verified_owner_is_live(
+            &record,
+            &|_| HostProcessObservation::Zombie,
+            &FixedIdentity(RecordIdentityMatch::Matches)
+        ));
+        assert!(!verified_owner_is_live(
+            &record,
+            &|_| HostProcessObservation::Missing,
+            &FixedIdentity(RecordIdentityMatch::Matches)
+        ));
+        assert!(!verified_owner_is_live(
+            &record,
+            &|_| HostProcessObservation::WrongCommand,
+            &FixedIdentity(RecordIdentityMatch::Matches)
+        ));
+
+        let mut stopped = record.clone();
+        stopped.agent_meta.as_mut().unwrap().stopped_at =
+            Some("2026-12-19T13:26:16Z".into());
+        assert!(!verified_owner_is_live(
+            &stopped,
+            live,
+            &FixedIdentity(RecordIdentityMatch::Matches)
+        ));
+
+        let mut workflow_only = record;
+        workflow_only.agent_meta.as_mut().unwrap().pid = None;
+        workflow_only.running = None;
+        workflow_only.workflow_state = Some(
+            serde_json::from_value(json!({
+                "workflow_name": "ace-run",
+                "status": "running",
+                "pid": 4242,
+                "appears_as_agent": true
+            }))
+            .unwrap(),
+        );
+        assert!(!verified_owner_is_live(
+            &workflow_only,
+            live,
+            &FixedIdentity(RecordIdentityMatch::Matches)
+        ));
     }
 
     #[test]

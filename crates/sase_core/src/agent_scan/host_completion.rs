@@ -11,6 +11,11 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::host_liveness::{
+    verified_owner_is_live, FilesystemRecordIdentityProbe, HostProcessProbe,
+    ProcHostProcessProbe, RecordIdentityProbe,
+};
+
 use super::wire::AgentArtifactRecordWire;
 
 /// A plugin-readable result of inspecting the latest turn in an agent session.
@@ -75,6 +80,20 @@ impl HostCompletionWire {
 /// `unknown`; callers should never infer success from absent host records.
 pub fn host_completion_verdict(
     records: &[AgentArtifactRecordWire],
+) -> HostCompletionWire {
+    host_completion_verdict_with_probes(
+        records,
+        &ProcHostProcessProbe,
+        &FilesystemRecordIdentityProbe::default(),
+    )
+}
+
+/// Same verdict as [`host_completion_verdict`], with injectable process and
+/// identity observations so tests never depend on host PIDs.
+pub fn host_completion_verdict_with_probes(
+    records: &[AgentArtifactRecordWire],
+    process: &dyn HostProcessProbe,
+    identity: &dyn RecordIdentityProbe,
 ) -> HostCompletionWire {
     let Some(latest) = records.iter().max_by(|left, right| {
         left.timestamp
@@ -162,6 +181,8 @@ pub fn host_completion_verdict(
             result.verdict = HostCompletionVerdictWire::Running;
         } else if latest.waiting.is_some() {
             result.waiting = true;
+        } else if verified_owner_is_live(latest, process, identity) {
+            result.verdict = HostCompletionVerdictWire::Running;
         }
         return result;
     };
@@ -1293,3 +1314,7 @@ mod tests {
         let _ = fs::remove_dir_all(path);
     }
 }
+
+#[cfg(test)]
+#[path = "host_completion_liveness_tests.rs"]
+mod liveness_tests;

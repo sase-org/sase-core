@@ -7,8 +7,7 @@ use crate::agent_runtime::{
 };
 use crate::agent_scan::AgentArtifactRecordWire;
 use crate::host_liveness::{
-    FilesystemRecordIdentityProbe, HostProcessObservation, HostProcessProbe,
-    ProcHostProcessProbe, RecordIdentityMatch, RecordIdentityProbe,
+    verified_owner_is_live, FilesystemRecordIdentityProbe, ProcHostProcessProbe,
 };
 
 use super::wire::{
@@ -43,35 +42,7 @@ pub(super) struct HostRunnerLivenessProbe {
 
 impl RunnerLivenessProbe for HostRunnerLivenessProbe {
     fn is_live(&self, record: &AgentArtifactRecordWire) -> bool {
-        if record.has_done_marker || record.done.is_some() {
-            return false;
-        }
-        let meta = match record.agent_meta.as_ref() {
-            Some(meta) => meta,
-            None => return false,
-        };
-        if meta
-            .stopped_at
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty())
-        {
-            return false;
-        }
-
-        let pid = match meta
-            .pid
-            .or_else(|| record.running.as_ref().and_then(|marker| marker.pid))
-        {
-            Some(pid) if pid > 1 && pid <= i64::from(i32::MAX) => pid,
-            _ => return false,
-        };
-        if ProcHostProcessProbe.observe(pid as i32)
-            != HostProcessObservation::LiveAgent
-        {
-            return false;
-        }
-        self.identity.match_identity(record, pid)
-            == RecordIdentityMatch::Matches
+        verified_owner_is_live(record, &ProcHostProcessProbe, &self.identity)
     }
 }
 

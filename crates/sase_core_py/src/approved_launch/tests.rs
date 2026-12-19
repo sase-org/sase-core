@@ -99,3 +99,73 @@ fn approved_launch_bindings_round_trip_and_persist_journal_records() {
         assert_eq!(status["daily_counts"][0]["count"], json!(1));
     });
 }
+
+#[test]
+fn approved_launch_evaluate_admission_proves_in_progress_reservation() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let now = 1_766_000_000_i64;
+        let input = json_value_to_py(
+            py,
+            &json!({
+                "grants": [{
+                    "project": "sase",
+                    "bead_id": "sase-task-1",
+                    "request_id": "request-1",
+                    "generation": 1,
+                    "via": "bob-tag",
+                    "by": "bridge:bob_sase",
+                    "granted_at": now,
+                    "state": "admitted"
+                }],
+                "project_beads": [{
+                    "project": "sase",
+                    "issues": [{
+                        "id": "sase-task-1",
+                        "title": "Task",
+                        "status": "in_progress",
+                        "issue_type": "task"
+                    }]
+                }],
+                "launch_proofs": [],
+                "source_reports": [{
+                    "via": "bob-tag",
+                    "intake": "on",
+                    "unreviewed": 0,
+                    "observed_at": now
+                }],
+                "reservations": [{
+                    "project": "sase",
+                    "request_id": "request-1",
+                    "bead_id": "sase-task-1",
+                    "state": "submitted",
+                    "proc_id": "proc-1",
+                    "acked_at": now,
+                    "reserved_at": now,
+                    "admitted_day": "2025-12-24"
+                }],
+                "paused": false,
+                "daily_admitted": 0,
+                "tick_admitted": 0,
+                "config": {
+                    "daily_cap": 12,
+                    "tick_cap": 5,
+                    "unreviewed_hold": 8,
+                    "report_max_age_seconds": 600
+                }
+            }),
+        )
+        .unwrap();
+        let input = input.bind(py).downcast::<PyDict>().unwrap();
+        let decisions = module
+            .getattr("approved_launch_evaluate_admission")
+            .unwrap()
+            .call1((input, now))
+            .unwrap();
+        let decisions = py_to_json_value(&decisions).unwrap();
+        assert_eq!(decisions[0]["verdict"], json!("retire"));
+        assert_eq!(decisions[0]["reason_code"], json!("launch_proven"));
+    });
+}

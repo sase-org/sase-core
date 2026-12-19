@@ -360,6 +360,9 @@ pub fn evaluate_admission(
         }
 
         // Predicate 2: absent and non-open beads cannot be launched.
+        // Settlement of an existing reservation is different: an in-progress
+        // bead with a matching outstanding reservation is already proven,
+        // including when the live scan lags. Closure alone is not proof.
         let Some(issue) = issue else {
             decisions.push(decision(
                 AdmissionVerdictWire::Hold,
@@ -369,6 +372,40 @@ pub fn evaluate_admission(
             continue;
         };
         if issue.status != StatusWire::Open {
+            let matching = reservation
+                .filter(|reservation| reservation.bead_id == grant.bead_id);
+            if let Some(reservation) = matching {
+                if reservation.state == ReservationStateWire::Released {
+                    decisions.push(decision(
+                        AdmissionVerdictWire::Retire,
+                        AdmissionReasonCodeWire::ReservationReleased,
+                        "reservation released".to_owned(),
+                    ));
+                    continue;
+                }
+                let outstanding = matches!(
+                    reservation.state,
+                    ReservationStateWire::Reserved
+                        | ReservationStateWire::Submitted
+                );
+                let live_worker = input.launch_proofs.iter().any(|proof| {
+                    proof.project == grant.project
+                        && proof.bead_id == grant.bead_id
+                        && proof.live_agent_named_bead
+                });
+                if reservation.state == ReservationStateWire::Launched
+                    || (outstanding
+                        && (issue.status == StatusWire::InProgress
+                            || live_worker))
+                {
+                    decisions.push(decision(
+                        AdmissionVerdictWire::Retire,
+                        AdmissionReasonCodeWire::LaunchProven,
+                        "launch already proven".to_owned(),
+                    ));
+                    continue;
+                }
+            }
             decisions.push(decision(
                 AdmissionVerdictWire::Retire,
                 AdmissionReasonCodeWire::BeadNotOpen,
