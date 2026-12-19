@@ -37,6 +37,8 @@ pub struct HostCompletionWire {
     pub pending_gate_id: Option<String>,
     #[serde(default)]
     pub pending_notification_id: Option<String>,
+    #[serde(default)]
+    pub pending_gate_kind: Option<String>,
 }
 
 /// The completion buckets shared by plugins and host frontends.
@@ -67,6 +69,7 @@ impl HostCompletionWire {
             latest_turn: None,
             pending_gate_id: None,
             pending_notification_id: None,
+            pending_gate_kind: None,
         }
     }
 }
@@ -148,6 +151,7 @@ pub fn host_completion_verdict_with_probes(
             .or_else(|| nonempty(&latest.workflow_dir_name)),
         pending_gate_id: None,
         pending_notification_id: None,
+        pending_gate_kind: None,
     };
 
     if !latest.record_shape.is_full()
@@ -157,12 +161,27 @@ pub fn host_completion_verdict_with_probes(
         return result;
     }
 
+    // Actual gate turns with a known state classify before the legacy
+    // pending check. Residual markers must never override a known settled
+    // member. Contradictory evidence degrades to unknown without identity.
+    match classify_known_gate_turn(latest) {
+        GateClassification::Contradictory => return result,
+        GateClassification::Decided(decision) => {
+            apply_gate_decision(&mut result, latest, decision);
+            return result;
+        }
+        GateClassification::NoGate => {}
+    }
+
     match pending_gate(latest) {
         Ok(true) => {
             result.verdict = HostCompletionVerdictWire::NeedsYou;
             let (gate_id, notification_id) = pending_gate_identity(latest);
+            let has_identity = gate_id.is_some();
             result.pending_gate_id = gate_id;
             result.pending_notification_id = notification_id;
+            result.pending_gate_kind =
+                pending_kind_for_legacy_gate(latest, has_identity);
             return result;
         }
         Err(()) => return result,
@@ -173,10 +192,24 @@ pub fn host_completion_verdict_with_probes(
         let (gate_id, notification_id) = pending_gate_identity(latest);
         result.pending_gate_id = gate_id;
         result.pending_notification_id = notification_id;
+        // Standalone questions carry no gate identity by construction.
+        result.pending_gate_kind = Some("question".to_string());
         return result;
     }
 
     let Some(done) = latest.done.as_ref() else {
+        // No done marker: preserve explicit waits and verified execution,
+        // with monitor-aware staged / pre-PID / held / terminal handling.
+        if let Some(monitor_decision) = classify_monitor_without_done(latest) {
+            apply_monitor_no_done_decision(
+                &mut result,
+                monitor_decision,
+                latest,
+                process,
+                identity,
+            );
+            return result;
+        }
         if latest.running.is_some() {
             result.verdict = HostCompletionVerdictWire::Running;
         } else if latest.waiting.is_some() {
@@ -186,6 +219,16 @@ pub fn host_completion_verdict_with_probes(
         }
         return result;
     };
+    // Monitored terminal records classify on actual state before the
+    // configured stop label. Prepared monitors keep fail-closed behavior.
+    if done.outcome.as_deref() == Some("monitored") && monitor_turn_kind(latest)
+    {
+        if let Some(decision) = classify_monitored_terminal(latest) {
+            apply_monitored_terminal_decision(&mut result, decision);
+            return result;
+        }
+        return result;
+    }
     let Some(outcome) = done.outcome.as_deref() else {
         return result;
     };
@@ -210,6 +253,880 @@ pub fn host_completion_verdict_with_probes(
         FinalizerSettlement::Unknown => {}
     }
     result
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GateClassification {
+    NoGate,
+    Contradictory,
+    Decided(GateDecision),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GateDecision {
+    verdict: HostCompletionVerdictWire,
+    waiting: bool,
+    outcome: Option<String>,
+    needs_kind: bool,
+}
+
+fn apply_gate_decision(
+    result: &mut HostCompletionWire,
+    latest: &AgentArtifactRecordWire,
+    decision: GateDecision,
+) {
+    result.verdict = decision.verdict;
+    result.waiting = decision.waiting;
+    if let Some(outcome) = decision.outcome {
+        result.outcome = Some(outcome);
+    }
+    if decision.verdict == HostCompletionVerdictWire::NeedsYou {
+        let (gate_id, notification_id) = pending_gate_identity(latest);
+        result.pending_gate_id = gate_id;
+        result.pending_notification_id = notification_id;
+        result.pending_gate_kind = pending_kind_for_gate_turn(latest);
+    } else {
+        result.pending_gate_id = None;
+        result.pending_notification_id = None;
+        result.pending_gate_kind = None;
+    }
+}
+
+fn pending_kind_for_gate_turn(
+    record: &AgentArtifactRecordWire,
+) -> Option<String> {
+    let turn = record
+        .agent_meta
+        .as_ref()
+        .and_then(|meta| meta.agent_session_turn.as_ref())?;
+    if turn.kind != "gate" {
+        return None;
+    }
+    if let Some(kind) = turn
+        .gate
+        .as_ref()
+        .and_then(|gate| gate.kind.clone())
+        .map(|kind| kind.trim().to_string())
+        .filter(|kind| !kind.is_empty())
+    {
+        return Some(kind);
+    }
+    // Existing metadata fallback pattern for identity, extended to kind.
+    if let Ok(text) = fs::read_to_string(
+        Path::new(&record.artifact_dir).join("agent_meta.json"),
+    ) {
+        if let Ok(meta) = serde_json::from_str::<Value>(&text) {
+            if let Some(kind) = meta
+                .get("gate_kind")
+                .and_then(Value::as_str)
+                .map(|kind| kind.trim().to_string())
+                .filter(|kind| !kind.is_empty())
+            {
+                return Some(kind);
+            }
+        }
+    }
+    // Done-side fallback for the same member when metadata lags settlement.
+    if let Some(kind) = record
+        .done
+        .as_ref()
+        .and_then(|done| done.agent_session_turn.as_ref())
+        .filter(|turn| turn.kind == "gate")
+        .and_then(|turn| turn.gate.as_ref())
+        .and_then(|gate| gate.kind.clone())
+        .map(|kind| kind.trim().to_string())
+        .filter(|kind| !kind.is_empty())
+    {
+        return Some(kind);
+    }
+    None
+}
+
+fn pending_kind_for_legacy_gate(
+    record: &AgentArtifactRecordWire,
+    has_identity: bool,
+) -> Option<String> {
+    if has_identity {
+        return pending_kind_for_gate_turn(record);
+    }
+    if record.pending_question.is_some() {
+        return Some("question".to_string());
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedGateTurn {
+    state: String,
+    kind: Option<String>,
+    stop_status: Option<String>,
+    next_action: Option<String>,
+    followup_outcome: Option<String>,
+    followup_agent: Option<String>,
+    followup_error: Option<String>,
+    followup_attempt_stage: Option<String>,
+    has_execution_failure: bool,
+}
+
+fn nonzero_opt(value: Option<String>) -> Option<String> {
+    value
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+}
+
+fn turn_str(
+    meta_value: Option<String>,
+    done_value: Option<String>,
+) -> Option<String> {
+    nonzero_opt(meta_value).or_else(|| nonzero_opt(done_value))
+}
+
+fn classify_known_gate_turn(
+    record: &AgentArtifactRecordWire,
+) -> GateClassification {
+    let meta_turn = record
+        .agent_meta
+        .as_ref()
+        .and_then(|meta| meta.agent_session_turn.as_ref());
+    let done_turn = record
+        .done
+        .as_ref()
+        .and_then(|done| done.agent_session_turn.as_ref());
+
+    let meta_is_gate = meta_turn.is_some_and(|turn| turn.kind == "gate");
+    let done_is_gate = done_turn.is_some_and(|turn| turn.kind == "gate");
+    // A monitor member and a gate member in one artifact never merge: the
+    // kinds must match when both sides name a turn.
+    if let (Some(meta), Some(done)) = (meta_turn, done_turn) {
+        if meta.kind != done.kind {
+            return GateClassification::Contradictory;
+        }
+        let meta_id = meta
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let done_id = done
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        if let (Some(left), Some(right)) = (meta_id, done_id) {
+            if left != right {
+                return GateClassification::Contradictory;
+            }
+        }
+    }
+    if !meta_is_gate && !done_is_gate {
+        return GateClassification::NoGate;
+    }
+    // Prefer current metadata; the done marker is published before the
+    // metadata update finishes and follow-up fields may move again.
+    let state = meta_turn
+        .filter(|turn| turn.kind == "gate")
+        .and_then(|turn| turn.state.clone())
+        .map(|state| state.trim().to_string())
+        .filter(|state| !state.is_empty())
+        .or_else(|| {
+            done_turn
+                .filter(|turn| turn.kind == "gate")
+                .and_then(|turn| turn.state.clone())
+                .map(|state| state.trim().to_string())
+                .filter(|state| !state.is_empty())
+        })
+        .or_else(|| read_flat_gate_state(&record.artifact_dir));
+    let Some(state) = state else {
+        // Stateless legacy records keep the historical pending paths.
+        return GateClassification::NoGate;
+    };
+    if !matches!(
+        state.as_str(),
+        "pending"
+            | "settling"
+            | "answered"
+            | "completed"
+            | "failed"
+            | "timeout"
+            | "stopped"
+            | "lost"
+    ) {
+        return GateClassification::Contradictory;
+    }
+    let kind = meta_turn
+        .filter(|turn| turn.kind == "gate")
+        .and_then(|turn| turn.gate.as_ref())
+        .and_then(|gate| gate.kind.clone())
+        .map(|kind| kind.trim().to_string())
+        .filter(|kind| !kind.is_empty())
+        .or_else(|| {
+            done_turn
+                .filter(|turn| turn.kind == "gate")
+                .and_then(|turn| turn.gate.as_ref())
+                .and_then(|gate| gate.kind.clone())
+                .map(|kind| kind.trim().to_string())
+                .filter(|kind| !kind.is_empty())
+        })
+        .or_else(|| read_flat_gate_kind(&record.artifact_dir));
+    let meta_gate = meta_turn.filter(|turn| turn.kind == "gate");
+    let done_gate = done_turn.filter(|turn| turn.kind == "gate");
+    let stop_status =
+        nonzero_opt(meta_gate.and_then(|turn| turn.stop_status.clone()))
+            .or_else(|| {
+                nonzero_opt(done_gate.and_then(|turn| turn.stop_status.clone()))
+            })
+            .or_else(|| {
+                nonzero_opt(
+                    record
+                        .done
+                        .as_ref()
+                        .and_then(|done| done.status_label.clone()),
+                )
+            });
+    let next_action = turn_str(
+        meta_gate.and_then(|turn| turn.next_action.clone()),
+        done_gate.and_then(|turn| turn.next_action.clone()),
+    );
+    let followup_outcome = turn_str(
+        meta_gate.and_then(|turn| turn.followup_outcome.clone()),
+        done_gate.and_then(|turn| turn.followup_outcome.clone()),
+    );
+    let followup_agent = turn_str(
+        meta_gate.and_then(|turn| turn.followup_agent.clone()),
+        done_gate.and_then(|turn| turn.followup_agent.clone()),
+    );
+    let followup_error = turn_str(
+        meta_gate.and_then(|turn| turn.followup_error.clone()),
+        done_gate.and_then(|turn| turn.followup_error.clone()),
+    );
+    let followup_attempt_stage = turn_str(
+        meta_gate.and_then(|turn| turn.followup_attempt_stage.clone()),
+        done_gate.and_then(|turn| turn.followup_attempt_stage.clone()),
+    );
+    let has_execution_failure = meta_gate
+        .and_then(|turn| turn.gate.as_ref())
+        .and_then(|gate| gate.failure.as_ref())
+        .is_some()
+        || done_gate
+            .and_then(|turn| turn.gate.as_ref())
+            .and_then(|gate| gate.failure.as_ref())
+            .is_some();
+    let resolved = ResolvedGateTurn {
+        state: state.clone(),
+        kind,
+        stop_status,
+        next_action,
+        followup_outcome,
+        followup_agent,
+        followup_error,
+        followup_attempt_stage,
+        has_execution_failure,
+    };
+    // A partially written snapshot must never prove final failure or
+    // delivery: terminal rows require their gated done marker.
+    if matches!(
+        state.as_str(),
+        "answered" | "completed" | "failed" | "timeout" | "stopped" | "lost"
+    ) && record
+        .done
+        .as_ref()
+        .and_then(|done| done.outcome.as_deref())
+        != Some("gated")
+    {
+        return GateClassification::Contradictory;
+    }
+    match classify_resolved_gate(&resolved, &record.artifact_dir) {
+        Some(decision) => GateClassification::Decided(decision),
+        None => GateClassification::Contradictory,
+    }
+}
+
+fn classify_resolved_gate(
+    resolved: &ResolvedGateTurn,
+    artifact_dir: &str,
+) -> Option<GateDecision> {
+    match resolved.state.as_str() {
+        "pending" => Some(GateDecision {
+            verdict: HostCompletionVerdictWire::NeedsYou,
+            waiting: false,
+            outcome: None,
+            needs_kind: true,
+        }),
+        "settling" => {
+            if resolved.has_execution_failure {
+                Some(GateDecision {
+                    verdict: HostCompletionVerdictWire::NeedsYou,
+                    waiting: false,
+                    outcome: None,
+                    needs_kind: true,
+                })
+            } else {
+                Some(GateDecision {
+                    verdict: HostCompletionVerdictWire::Running,
+                    waiting: false,
+                    outcome: None,
+                    needs_kind: false,
+                })
+            }
+        }
+        "failed" | "timeout" | "stopped" | "lost" => {
+            if is_confirmed_launch(
+                resolved.followup_outcome.as_deref(),
+                resolved.followup_agent.as_deref(),
+                resolved.followup_error.as_deref(),
+                resolved.followup_attempt_stage.as_deref(),
+            ) {
+                Some(GateDecision {
+                    verdict: HostCompletionVerdictWire::Unknown,
+                    waiting: true,
+                    outcome: None,
+                    needs_kind: false,
+                })
+            } else {
+                Some(GateDecision {
+                    verdict: HostCompletionVerdictWire::Failed,
+                    waiting: false,
+                    outcome: Some(
+                        gate_terminal_outcome(&resolved.state).to_string(),
+                    ),
+                    needs_kind: false,
+                })
+            }
+        }
+        "answered" | "completed" => {
+            classify_answered_gate(resolved, artifact_dir)
+        }
+        _ => None,
+    }
+}
+
+fn gate_terminal_outcome(state: &str) -> &str {
+    match state {
+        "failed" => "failed",
+        "timeout" => "timeout",
+        "stopped" => "cancelled",
+        "lost" => "lost",
+        _ => "failed",
+    }
+}
+
+fn is_confirmed_launch(
+    outcome: Option<&str>,
+    agent: Option<&str>,
+    error: Option<&str>,
+    attempt_stage: Option<&str>,
+) -> bool {
+    let outcome = outcome.map(str::trim).filter(|item| !item.is_empty());
+    if matches!(outcome, Some("launched" | "launched-degraded")) {
+        return true;
+    }
+    // A nonblank follow-up agent with no conflicting disposition also
+    // indicates handoff. Suppressed alone proves neither launch nor
+    // failure, and a configured next action is never a receipt.
+    if matches!(outcome, Some("suppressed")) {
+        return false;
+    }
+    let agent = agent.map(str::trim).filter(|item| !item.is_empty());
+    let error = error.map(str::trim).filter(|item| !item.is_empty());
+    let attempt_stage =
+        attempt_stage.map(str::trim).filter(|item| !item.is_empty());
+    agent.is_some()
+        && outcome.is_none()
+        && error.is_none()
+        && attempt_stage != Some("failed")
+}
+
+fn has_failed_handoff(
+    outcome: Option<&str>,
+    error: Option<&str>,
+    attempt_stage: Option<&str>,
+) -> bool {
+    let outcome = outcome.map(str::trim).filter(|item| !item.is_empty());
+    if matches!(outcome, Some("launched" | "launched-degraded")) {
+        return false;
+    }
+    if matches!(outcome, Some("failed" | "not-launchable")) {
+        return true;
+    }
+    if attempt_stage.map(str::trim) == Some("failed") {
+        return true;
+    }
+    error
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .is_some()
+}
+
+fn classify_answered_gate(
+    resolved: &ResolvedGateTurn,
+    artifact_dir: &str,
+) -> Option<GateDecision> {
+    if is_confirmed_launch(
+        resolved.followup_outcome.as_deref(),
+        resolved.followup_agent.as_deref(),
+        resolved.followup_error.as_deref(),
+        resolved.followup_attempt_stage.as_deref(),
+    ) {
+        return Some(GateDecision {
+            verdict: HostCompletionVerdictWire::Unknown,
+            waiting: true,
+            outcome: None,
+            needs_kind: false,
+        });
+    }
+    let stop = resolved
+        .stop_status
+        .as_deref()
+        .map(str::trim)
+        .filter(|item| !item.is_empty());
+    if matches!(stop, Some("PLAN FAILED" | "EPIC FAILED" | "LEGEND FAILED"))
+        || has_failed_handoff(
+            resolved.followup_outcome.as_deref(),
+            resolved.followup_error.as_deref(),
+            resolved.followup_attempt_stage.as_deref(),
+        )
+    {
+        return Some(GateDecision {
+            verdict: HostCompletionVerdictWire::Failed,
+            waiting: false,
+            outcome: Some("followup_failed".to_string()),
+            needs_kind: false,
+        });
+    }
+    // Plan branches resolve only after terminal settlement and only for
+    // plan kinds (epic_plan carries epic and legend).
+    let is_plan_kind = matches!(
+        resolved.kind.as_deref().map(str::trim),
+        Some("plan" | "epic_plan")
+    );
+    if is_plan_kind {
+        let selected = read_gate_selected_ids(artifact_dir);
+        let selected_set = selected
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        if selected_set.len() == 1 && selected_set.contains("reject")
+            || matches!(
+                stop,
+                Some("PLAN REJECTED" | "EPIC REJECTED" | "LEGEND REJECTED")
+            )
+        {
+            return Some(GateDecision {
+                verdict: HostCompletionVerdictWire::Failed,
+                waiting: false,
+                outcome: Some("plan_rejected".to_string()),
+                needs_kind: false,
+            });
+        }
+        if selected_set.len() == 1
+            && selected_set.contains("commit")
+            && stop == Some("PLAN COMMITTED")
+            && resolved.next_action.is_none()
+            && resolved.followup_agent.is_none()
+        {
+            return Some(GateDecision {
+                verdict: HostCompletionVerdictWire::Unknown,
+                waiting: false,
+                outcome: Some("plan_committed".to_string()),
+                needs_kind: false,
+            });
+        }
+        if resolved.followup_outcome.as_deref().map(str::trim)
+            == Some("suppressed")
+        {
+            return Some(GateDecision {
+                verdict: HostCompletionVerdictWire::Unknown,
+                waiting: false,
+                outcome: Some("gate_answered".to_string()),
+                needs_kind: false,
+            });
+        }
+        let approval_stop = matches!(
+            stop,
+            Some(
+                "PLAN APPROVED"
+                    | "TALE APPROVED"
+                    | "EPIC APPROVED"
+                    | "LEGEND APPROVED"
+                    | "FEEDBACK"
+            )
+        );
+        let approval_selected = selected_set.contains("approve")
+            || selected_set.contains("feedback");
+        if approval_stop || approval_selected || resolved.next_action.is_some()
+        {
+            return Some(GateDecision {
+                verdict: HostCompletionVerdictWire::Unknown,
+                waiting: true,
+                outcome: None,
+                needs_kind: false,
+            });
+        }
+        return Some(GateDecision {
+            verdict: HostCompletionVerdictWire::Unknown,
+            waiting: false,
+            outcome: Some("gate_answered".to_string()),
+            needs_kind: false,
+        });
+    }
+    if resolved.followup_outcome.as_deref().map(str::trim) == Some("suppressed")
+    {
+        return Some(GateDecision {
+            verdict: HostCompletionVerdictWire::Unknown,
+            waiting: false,
+            outcome: Some("gate_answered".to_string()),
+            needs_kind: false,
+        });
+    }
+    if resolved.next_action.is_some() {
+        return Some(GateDecision {
+            verdict: HostCompletionVerdictWire::Unknown,
+            waiting: true,
+            outcome: None,
+            needs_kind: false,
+        });
+    }
+    Some(GateDecision {
+        verdict: HostCompletionVerdictWire::Unknown,
+        waiting: false,
+        outcome: Some("gate_answered".to_string()),
+        needs_kind: false,
+    })
+}
+
+fn read_gate_selected_ids(artifact_dir: &str) -> Vec<String> {
+    let meta_ids = read_json_string_list(
+        artifact_dir,
+        "agent_meta.json",
+        "gate_selected_option_ids",
+    );
+    if !meta_ids.is_empty() {
+        return meta_ids;
+    }
+    read_json_string_list(artifact_dir, "done.json", "gate_selected_option_ids")
+}
+
+fn read_flat_gate_state(artifact_dir: &str) -> Option<String> {
+    read_json_string(artifact_dir, "agent_meta.json", "gate_state")
+}
+
+fn read_flat_gate_kind(artifact_dir: &str) -> Option<String> {
+    read_json_string(artifact_dir, "agent_meta.json", "gate_kind")
+}
+
+fn read_json_string(
+    artifact_dir: &str,
+    file: &str,
+    field: &str,
+) -> Option<String> {
+    let text = fs::read_to_string(Path::new(artifact_dir).join(file)).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+}
+
+fn read_json_string_list(
+    artifact_dir: &str,
+    file: &str,
+    field: &str,
+) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(Path::new(artifact_dir).join(file))
+    else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    value
+        .get(field)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MonitorNoDone {
+    Waiting,
+    TerminalUnknown,
+}
+
+fn classify_monitor_without_done(
+    record: &AgentArtifactRecordWire,
+) -> Option<MonitorNoDone> {
+    let meta_turn = record
+        .agent_meta
+        .as_ref()
+        .and_then(|meta| meta.agent_session_turn.as_ref())?;
+    if meta_turn.kind != "monitor" {
+        return None;
+    }
+    let flat_state = read_flat_monitor_state(&record.artifact_dir);
+    let state = meta_turn
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .or(flat_state)
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())?;
+    let state = state.as_str();
+    // Explicit waits stay waiting; terminal mid-write never claims running.
+    if record.waiting.is_some() {
+        return Some(MonitorNoDone::Waiting);
+    }
+    match state {
+        "staged" => Some(MonitorNoDone::Waiting),
+        "held" => Some(MonitorNoDone::TerminalUnknown),
+        "running" => {
+            let supervisor = meta_turn
+                .monitor
+                .as_ref()
+                .and_then(|monitor| monitor.supervisor_identity.clone())
+                .map(|item| item.trim().to_string())
+                .filter(|item| !item.is_empty());
+            let pgid =
+                meta_turn.monitor.as_ref().and_then(|monitor| monitor.pgid);
+            if supervisor.is_none() && pgid.is_none() {
+                Some(MonitorNoDone::Waiting)
+            } else {
+                None
+            }
+        }
+        "completed" | "failed" | "timeout" | "stopped" | "lost" => {
+            Some(MonitorNoDone::TerminalUnknown)
+        }
+        _ => None,
+    }
+}
+
+fn read_flat_monitor_state(artifact_dir: &str) -> Option<String> {
+    read_json_string(artifact_dir, "agent_meta.json", "monitor_state")
+}
+
+fn apply_monitor_no_done_decision(
+    result: &mut HostCompletionWire,
+    decision: MonitorNoDone,
+    latest: &AgentArtifactRecordWire,
+    process: &dyn HostProcessProbe,
+    identity: &dyn RecordIdentityProbe,
+) {
+    match decision {
+        MonitorNoDone::Waiting => {
+            result.waiting = true;
+        }
+        MonitorNoDone::TerminalUnknown => {}
+    }
+    let _ = (latest, process, identity);
+    result.pending_gate_id = None;
+    result.pending_notification_id = None;
+    result.pending_gate_kind = None;
+}
+
+fn monitor_turn_kind(record: &AgentArtifactRecordWire) -> bool {
+    let meta_is_monitor = record
+        .agent_meta
+        .as_ref()
+        .and_then(|meta| meta.agent_session_turn.as_ref())
+        .is_some_and(|turn| turn.kind == "monitor");
+    let done_is_monitor = record
+        .done
+        .as_ref()
+        .and_then(|done| done.agent_session_turn.as_ref())
+        .is_some_and(|turn| turn.kind == "monitor");
+    if let (Some(meta), Some(done)) = (
+        record
+            .agent_meta
+            .as_ref()
+            .and_then(|meta| meta.agent_session_turn.as_ref()),
+        record
+            .done
+            .as_ref()
+            .and_then(|done| done.agent_session_turn.as_ref()),
+    ) {
+        if meta.kind != done.kind {
+            return false;
+        }
+    }
+    meta_is_monitor || done_is_monitor
+}
+
+#[derive(Debug, Clone)]
+struct MonitoredTerminalDecision {
+    verdict: HostCompletionVerdictWire,
+    waiting: bool,
+    outcome: Option<String>,
+}
+
+fn classify_monitored_terminal(
+    record: &AgentArtifactRecordWire,
+) -> Option<MonitoredTerminalDecision> {
+    let meta_turn = record
+        .agent_meta
+        .as_ref()
+        .and_then(|meta| meta.agent_session_turn.as_ref())
+        .filter(|turn| turn.kind == "monitor");
+    let done_turn = record
+        .done
+        .as_ref()
+        .and_then(|done| done.agent_session_turn.as_ref())
+        .filter(|turn| turn.kind == "monitor");
+    if meta_turn.is_none() && done_turn.is_none() {
+        return None;
+    }
+    // Prepared monitors keep fail-closed behavior and never promote.
+    let completion_ref =
+        nonzero_opt(meta_turn.and_then(|turn| turn.completion_ref.clone()))
+            .or_else(|| {
+                nonzero_opt(
+                    done_turn.and_then(|turn| turn.completion_ref.clone()),
+                )
+            });
+    let host_status = nonzero_opt(
+        meta_turn.and_then(|turn| turn.host_completion_status.clone()),
+    )
+    .or_else(|| {
+        nonzero_opt(
+            done_turn.and_then(|turn| turn.host_completion_status.clone()),
+        )
+    });
+    if completion_ref.is_some() || host_status.is_some() {
+        return None;
+    }
+    let state = nonzero_opt(meta_turn.and_then(|turn| turn.state.clone()))
+        .or_else(|| nonzero_opt(done_turn.and_then(|turn| turn.state.clone())))
+        .or_else(|| read_flat_monitor_state(&record.artifact_dir))?;
+    if !matches!(
+        state.as_str(),
+        "staged"
+            | "running"
+            | "held"
+            | "completed"
+            | "failed"
+            | "timeout"
+            | "stopped"
+            | "lost"
+    ) {
+        return None;
+    }
+    let stop = nonzero_opt(meta_turn.and_then(|turn| turn.stop_status.clone()))
+        .or_else(|| {
+            nonzero_opt(done_turn.and_then(|turn| turn.stop_status.clone()))
+        })
+        .or_else(|| {
+            nonzero_opt(
+                record
+                    .done
+                    .as_ref()
+                    .and_then(|done| done.status_label.clone()),
+            )
+        });
+    let followup_outcome = turn_str(
+        meta_turn.and_then(|turn| turn.followup_outcome.clone()),
+        done_turn.and_then(|turn| turn.followup_outcome.clone()),
+    );
+    let followup_agent = turn_str(
+        meta_turn.and_then(|turn| turn.followup_agent.clone()),
+        done_turn.and_then(|turn| turn.followup_agent.clone()),
+    );
+    let followup_error = turn_str(
+        meta_turn.and_then(|turn| turn.followup_error.clone()),
+        done_turn.and_then(|turn| turn.followup_error.clone()),
+    );
+    let attempt_stage = turn_str(
+        meta_turn.and_then(|turn| turn.followup_attempt_stage.clone()),
+        done_turn.and_then(|turn| turn.followup_attempt_stage.clone()),
+    );
+    let launched = is_confirmed_launch(
+        followup_outcome.as_deref(),
+        followup_agent.as_deref(),
+        followup_error.as_deref(),
+        attempt_stage.as_deref(),
+    );
+    match state.as_str() {
+        "failed" | "timeout" | "stopped" | "lost" => {
+            if launched {
+                Some(MonitoredTerminalDecision {
+                    verdict: HostCompletionVerdictWire::Unknown,
+                    waiting: true,
+                    outcome: None,
+                })
+            } else {
+                Some(MonitoredTerminalDecision {
+                    verdict: HostCompletionVerdictWire::Failed,
+                    waiting: false,
+                    outcome: Some(gate_terminal_outcome(&state).to_string()),
+                })
+            }
+        }
+        "completed" => {
+            if launched {
+                Some(MonitoredTerminalDecision {
+                    verdict: HostCompletionVerdictWire::Unknown,
+                    waiting: true,
+                    outcome: None,
+                })
+            } else if has_failed_handoff(
+                followup_outcome.as_deref(),
+                followup_error.as_deref(),
+                attempt_stage.as_deref(),
+            ) {
+                Some(MonitoredTerminalDecision {
+                    verdict: HostCompletionVerdictWire::Failed,
+                    waiting: false,
+                    outcome: Some("followup_failed".to_string()),
+                })
+            } else if matches!(
+                stop.as_deref().map(str::trim),
+                Some("EPIC CREATED" | "LEGEND CREATED")
+            ) && followup_error.is_none()
+            {
+                Some(MonitoredTerminalDecision {
+                    verdict: HostCompletionVerdictWire::Unknown,
+                    waiting: true,
+                    outcome: None,
+                })
+            } else {
+                Some(MonitoredTerminalDecision {
+                    verdict: HostCompletionVerdictWire::Unknown,
+                    waiting: false,
+                    outcome: None,
+                })
+            }
+        }
+        // Nonterminal monitored states with a done marker stay unknown;
+        // running/staged liveness is handled on the no-done path.
+        _ => Some(MonitoredTerminalDecision {
+            verdict: HostCompletionVerdictWire::Unknown,
+            waiting: false,
+            outcome: None,
+        }),
+    }
+}
+
+fn apply_monitored_terminal_decision(
+    result: &mut HostCompletionWire,
+    decision: MonitoredTerminalDecision,
+) {
+    result.verdict = decision.verdict;
+    result.waiting = decision.waiting;
+    if let Some(outcome) = decision.outcome {
+        result.outcome = Some(outcome);
+    }
+    result.pending_gate_id = None;
+    result.pending_notification_id = None;
+    result.pending_gate_kind = None;
 }
 
 enum FinalizerSettlement {
@@ -1318,3 +2235,7 @@ mod tests {
 #[cfg(test)]
 #[path = "host_completion_liveness_tests.rs"]
 mod liveness_tests;
+
+#[cfg(test)]
+#[path = "host_completion_gate_tests.rs"]
+mod gate_tests;

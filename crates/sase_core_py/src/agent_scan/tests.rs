@@ -163,6 +163,143 @@ fn host_completion_verdict_binding_round_trips_the_public_wire() {
 }
 
 #[test]
+fn host_completion_verdict_binding_reports_gate_and_monitor_kinds() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "agent_scan_gate_test").unwrap();
+        register_agent_scan(&module).unwrap();
+        let call = |record: serde_json::Value| {
+            let record = json_value_to_py(py, &record).unwrap();
+            let records = PyList::empty_bound(py);
+            records.append(record.bind(py)).unwrap();
+            let result = module
+                .getattr("host_completion_verdict")
+                .unwrap()
+                .call1((records,))
+                .unwrap();
+            py_to_json_value(&result).unwrap()
+        };
+        let base = |artifact_dir: &str| {
+            serde_json::json!({
+                "project_name": "fixture",
+                "project_dir": "/fixture",
+                "project_file": "/fixture/project.yml",
+                "workflow_dir_name": "agent",
+                "artifact_dir": artifact_dir,
+                "timestamp": "20261216120000",
+                "agent_meta": {"name": "worker"},
+                "done": null,
+                "running": null,
+                "waiting": null,
+                "pending_question": null,
+                "workflow_state": null,
+                "plan_path": null,
+                "prompt_steps": [],
+                "raw_prompt_snippet": null,
+                "used_macros": [],
+                "has_done_marker": false
+            })
+        };
+        // Pending plan gate reports NeedsYou with kind and identity.
+        let mut pending = base("/tmp/sase-py-pending");
+        pending["agent_meta"]["agent_session_turn"] = serde_json::json!({
+            "kind": "gate",
+            "id": "gate-1",
+            "state": "pending",
+            "gate": {"kind": "plan", "notification_id": "notif-1"}
+        });
+        let result = call(pending);
+        assert_eq!(result["verdict"], json!("needs_you"));
+        assert_eq!(result["pending_gate_id"], json!("gate-1"));
+        assert_eq!(result["pending_notification_id"], json!("notif-1"));
+        assert_eq!(result["pending_gate_kind"], json!("plan"));
+
+        // Answered approval with a confirmed launch waits without pending identity.
+        let mut waiting = base("/tmp/sase-py-waiting");
+        waiting["agent_meta"]["agent_session_turn"] = serde_json::json!({
+            "kind": "gate",
+            "id": "gate-1",
+            "state": "answered",
+            "stop_status": "TALE APPROVED",
+            "followup_outcome": "launched",
+            "followup_agent": "coder--1",
+            "gate": {"kind": "plan", "notification_id": "notif-1"}
+        });
+        waiting["done"] = serde_json::json!({
+            "outcome": "gated",
+            "status_label": "TALE APPROVED",
+            "agent_session_turn": {
+                "kind": "gate",
+                "id": "gate-1",
+                "state": "answered",
+                "stop_status": "TALE APPROVED",
+                "followup_outcome": "launched",
+                "followup_agent": "coder--1",
+                "gate": {"kind": "plan", "notification_id": "notif-1"}
+            }
+        });
+        waiting["has_done_marker"] = serde_json::json!(true);
+        let result = call(waiting);
+        assert_eq!(result["verdict"], json!("unknown"));
+        assert_eq!(result["waiting"], json!(true));
+        assert!(result["pending_gate_id"].is_null());
+        assert!(result["pending_gate_kind"].is_null());
+
+        // Rejected plan normalizes the observed outcome.
+        let mut rejected = base("/tmp/sase-py-rejected");
+        rejected["agent_meta"]["agent_session_turn"] = serde_json::json!({
+            "kind": "gate",
+            "id": "gate-1",
+            "state": "answered",
+            "stop_status": "PLAN REJECTED",
+            "gate": {"kind": "plan", "notification_id": "notif-1"}
+        });
+        rejected["done"] = serde_json::json!({
+            "outcome": "gated",
+            "status_label": "PLAN REJECTED",
+            "agent_session_turn": {
+                "kind": "gate",
+                "id": "gate-1",
+                "state": "answered",
+                "stop_status": "PLAN REJECTED",
+                "gate": {"kind": "plan", "notification_id": "notif-1"}
+            }
+        });
+        rejected["has_done_marker"] = serde_json::json!(true);
+        let result = call(rejected);
+        assert_eq!(result["verdict"], json!("failed"));
+        assert_eq!(result["outcome"], json!("plan_rejected"));
+
+        // Completed monitor with EPIC CREATED waits with the monitored outcome.
+        let mut monitored = base("/tmp/sase-py-monitored");
+        monitored["agent_meta"]["agent_session_turn"] = serde_json::json!({
+            "kind": "monitor",
+            "id": "mon-1",
+            "state": "completed",
+            "stop_status": "EPIC CREATED",
+            "monitor": {"supervisor_identity": "sup:1", "pgid": 1234}
+        });
+        monitored["done"] = serde_json::json!({
+            "outcome": "monitored",
+            "status_label": "EPIC CREATED",
+            "agent_session_turn": {
+                "kind": "monitor",
+                "id": "mon-1",
+                "state": "completed",
+                "stop_status": "EPIC CREATED",
+                "monitor": {"supervisor_identity": "sup:1", "pgid": 1234}
+            }
+        });
+        monitored["has_done_marker"] = serde_json::json!(true);
+        let result = call(monitored);
+        assert_eq!(result["verdict"], json!("unknown"));
+        assert_eq!(result["waiting"], json!(true));
+        assert_eq!(result["outcome"], json!("monitored"));
+        assert!(result["pending_gate_kind"].is_null());
+    });
+}
+
+#[test]
 fn terminalize_binding_round_trips_diagnostic_fields() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {
