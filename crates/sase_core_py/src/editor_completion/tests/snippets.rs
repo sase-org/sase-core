@@ -1633,6 +1633,42 @@ fn apply_snippet_session_event_binding_round_trips_rich_placeholder_lengths() {
         let edited = py_to_json_value(&edited).unwrap();
         assert_eq!(edited["state"]["stops"][0]["length"], json!(5));
 
+        let stopless_event = json_value_to_py(
+            py,
+            &json!({
+                "kind": "expand_rich",
+                "range_start": 12,
+                "range_end": 15,
+                "stops": []
+            }),
+        )
+        .unwrap();
+        let edited_state_for_stopless =
+            json_value_to_py(py, &edited["state"]).unwrap();
+        let stopless = module
+            .getattr("apply_snippet_session_event")
+            .unwrap()
+            .call1((edited_state_for_stopless, stopless_event))
+            .unwrap();
+        let stopless = py_to_json_value(&stopless).unwrap();
+        let stopless_obj = stopless.as_object().unwrap();
+        assert_eq!(stopless_obj.get("cursor_offset"), Some(&json!(null)));
+        assert_eq!(stopless_obj.get("cursor_length"), Some(&json!(null)));
+        assert_eq!(stopless["state"], edited["state"]);
+
+        let advance_after_stopless_event =
+            json_value_to_py(py, &json!({ "kind": "advance" })).unwrap();
+        let stopless_state = json_value_to_py(py, &stopless["state"]).unwrap();
+        let advanced_after_stopless = module
+            .getattr("apply_snippet_session_event")
+            .unwrap()
+            .call1((stopless_state, advance_after_stopless_event))
+            .unwrap();
+        let advanced_after_stopless =
+            py_to_json_value(&advanced_after_stopless).unwrap();
+        assert_eq!(advanced_after_stopless["cursor_offset"], json!(23));
+        assert_eq!(advanced_after_stopless["cursor_length"], json!(0));
+
         let nested_event = json_value_to_py(
             py,
             &json!({
