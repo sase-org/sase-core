@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.11](https://github.com/sase-org/sase-core/compare/v0.46.10...v0.46.11) - 2026-12-19
+
+### Added
+
+- *(core-gateway)* pending gate identity and safe versioned gateway gate answers
+
+### Fixed
+
+- *(snippets)* visit LSP stops once and invalidate deleted catalogs
+- *(snipstop)* correct composed capture metadata
+
 ## [0.46.10](https://github.com/sase-org/sase-core/compare/v0.46.9...v0.46.10) - 2026-12-19
 
 ### Added
