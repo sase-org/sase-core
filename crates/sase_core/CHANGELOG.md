@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.10](https://github.com/sase-org/sase-core/compare/v0.46.9...v0.46.10) - 2026-12-19
+
+### Added
+
+- *(snippets)* cut over Rust loaders and sase-macro-lsp onto snipstop-core
+- *(snippets)* embed pinned snipstop-core engine
+- *(core)* add relaunch_in_flight ownership to stranded-work and zombie-plan evaluators
+- *(core)* add legend plan runtime policy and stats
+- *(plan)* add PlanTier::Legend validation and plan discovery
+- *(provider_usage)* add read-only usage stats reducer, provider run filter, and PyO3 bindings
+- *(provider_usage)* add WAL SQLite allowance history store
+
 ## [0.46.9](https://github.com/sase-org/sase-core/compare/v0.46.8...v0.46.9) - 2026-12-17
 
 ### Added
