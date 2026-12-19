@@ -71,10 +71,20 @@ pub struct AlternationScanWire {
 /// the launch literal treatment. An unclosed opener outside those zones
 /// produces one record with `close` set to `None`.
 pub fn scan_alternations(text: &str) -> Vec<AlternationScanWire> {
-    let ignored = excluded_literal_and_definition_ranges(text);
+    scan_alternations_with_ignored(
+        text,
+        &excluded_literal_and_definition_ranges(text),
+    )
+}
+
+/// Scan alternations, treating `ignored` as inert ranges.
+pub(crate) fn scan_alternations_with_ignored(
+    text: &str,
+    ignored: &[(usize, usize)],
+) -> Vec<AlternationScanWire> {
     let mut records = Vec::new();
     for (start, open_start, delimiter) in alt_directive_starts(text) {
-        if position_in_ranges(start, &ignored) {
+        if position_in_ranges(start, ignored) {
             continue;
         }
         let form = match delimiter {

@@ -561,6 +561,17 @@ impl ArgClauseScanner {
 }
 
 fn token_end(text: &str, start: usize) -> usize {
+    if text.get(start..).is_some_and(|tail| tail.starts_with("{{")) {
+        if let Some(rel) =
+            text.get(start + 2..).and_then(|tail| tail.find("}}"))
+        {
+            return start + 2 + rel + 2;
+        }
+        return text[start..]
+            .find(['\n', '\r'])
+            .map(|offset| start + offset)
+            .unwrap_or(text.len());
+    }
     text[start..]
         .find(char::is_whitespace)
         .map(|offset| start + offset)
@@ -905,5 +916,20 @@ mod tests {
         let single = one("#foo:\nbar");
         assert_eq!(single.syntax, MacroArgSyntax::Colon);
         assert!(single.is_open);
+    }
+
+    #[test]
+    fn colon_jinja_expression_keeps_spaces_in_one_argument() {
+        let source = "#bd/work_task:{{ bead_id }}";
+        let call = one(source);
+        assert_eq!(call.name, "bd/work_task");
+        assert_eq!(call.syntax, MacroArgSyntax::Colon);
+        assert_eq!(call.args.len(), 1);
+        assert_eq!(call.args[0].value, "{{ bead_id }}");
+        assert_eq!(
+            &source[call.args[0].value_span.0..call.args[0].value_span.1],
+            "{{ bead_id }}"
+        );
+        assert_eq!(call.args[0].value_span.1, source.len());
     }
 }

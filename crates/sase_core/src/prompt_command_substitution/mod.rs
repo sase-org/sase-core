@@ -8,6 +8,7 @@
 mod plan;
 mod wire;
 
+pub(crate) use plan::scan_prompt_command_spans;
 pub use plan::{
     plan_prompt_command_substitution,
     plan_prompt_command_substitution_from_json,

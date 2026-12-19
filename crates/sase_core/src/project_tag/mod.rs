@@ -43,5 +43,8 @@ pub(crate) use accept::{
     orphan_strip_region, project_tag_selection_edits, ranges_overlap,
     segment_containing, trigger_strip_region, ProjectTagSelectionEdit,
 };
-pub(crate) use prompt_start::colon_value_end;
+pub(crate) use prompt_start::{
+    colon_value_end, is_segment_separator, prompt_start_context,
+};
 pub use scan::is_tag_name;
+pub(crate) use scan::parse_tag_at;

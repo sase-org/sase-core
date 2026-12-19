@@ -55,7 +55,7 @@ pub fn plan_prompt_command_substitution(
         validated_protected_ranges(&request.text, &request.protected_ranges)?;
     let eligible = is_eligible(request.kind, request.launch_authorship);
     let replacements = if eligible {
-        plan_command_spans(&request.text, &protected)
+        scan_prompt_command_spans(&request.text, &protected)
     } else {
         Vec::new()
     };
@@ -151,7 +151,10 @@ fn merge_ranges(ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     merged
 }
 
-fn plan_command_spans(
+/// Scan unescaped balanced `$(...)` spans, skipping `protected` ranges.
+///
+/// This is a source walk only: it never runs commands or renders Jinja.
+pub(crate) fn scan_prompt_command_spans(
     text: &str,
     protected: &[(usize, usize)],
 ) -> Vec<PromptCommandReplacementWire> {

@@ -19,6 +19,7 @@ pub(crate) mod macro_args;
 pub mod model_alias_shortcut;
 mod model_choice;
 pub mod placeholder;
+pub mod sase_block;
 pub mod token;
 pub mod wire;
 
