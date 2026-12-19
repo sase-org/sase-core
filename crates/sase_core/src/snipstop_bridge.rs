@@ -315,9 +315,9 @@ fn catalog_response(
                 .cloned()
                 .unwrap_or_else(|| definition.template.clone());
             let rich = plan_rich_snippet_expansion(
-                &definition.template,
+                &composed_template,
                 "",
-                true,
+                false,
                 OffsetEncoding::Scalar,
             );
             let capture_field_count =
@@ -382,7 +382,7 @@ fn catalog_response(
         })
         .collect();
     Ok(SnipstopCatalogResponseWire {
-        schema_version: config::CONFIG_SCHEMA_VERSION,
+        schema_version: SNIPSTOP_WIRE_SCHEMA_VERSION,
         config_path: config_path.display().to_string(),
         config_exists,
         project_overlay_path: loaded
