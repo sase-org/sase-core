@@ -953,6 +953,17 @@ fn merge_legacy_telegram_pending_actions(
     Ok(())
 }
 
+// Neutral gate bundles use request.json, regardless of action kind. Only
+// infer completion from a missing legacy request for legacy directories.
+fn response_dir_handled(dir: &Path, legacy_kind: &str) -> bool {
+    dir.join("response.json").exists()
+        || dir.join("cancellation.json").exists()
+        || dir.join(format!("{legacy_kind}_response.json")).exists()
+        || (dir.is_dir()
+            && !dir.join("request.json").exists()
+            && !dir.join(format!("{legacy_kind}_request.json")).exists())
+}
+
 fn externally_handled_state(notification: &NotificationWire) -> bool {
     match MobileActionKindWire::from_notification_action(
         notification.action.as_deref(),
@@ -963,10 +974,8 @@ fn externally_handled_state(notification: &NotificationWire) -> bool {
             else {
                 return false;
             };
-            (response_dir.join("plan_response.json")).exists()
-                || (response_dir.join("plan_approved.marker")).exists()
-                || (response_dir.is_dir()
-                    && !(response_dir.join("plan_request.json")).exists())
+            response_dir_handled(&response_dir, "plan")
+                || response_dir.join("plan_approved.marker").exists()
         }
         MobileActionKindWire::Hitl => {
             let Some(artifacts_dir) =
@@ -983,18 +992,14 @@ fn externally_handled_state(notification: &NotificationWire) -> bool {
             else {
                 return false;
             };
-            (response_dir.join("question_response.json")).exists()
-                || (response_dir.is_dir()
-                    && !(response_dir.join("question_request.json")).exists())
+            response_dir_handled(&response_dir, "question")
         }
         MobileActionKindWire::LaunchApproval => {
             let Some(response_dir) = action_path(notification, "response_dir")
             else {
                 return false;
             };
-            (response_dir.join("launch_response.json")).exists()
-                || (response_dir.is_dir()
-                    && !(response_dir.join("launch_request.json")).exists())
+            response_dir_handled(&response_dir, "launch")
         }
         MobileActionKindWire::TaskTriage
         | MobileActionKindWire::BeadSnooze
@@ -1145,6 +1150,31 @@ mod tests {
             resolve_pending_action_prefix(&store, "abcdef").resolution,
             PendingActionPrefixResolutionWire::AmbiguousPrefix
         );
+    }
+
+    #[test]
+    fn neutral_bundles_stay_available_until_answered_or_cancelled() {
+        for kind in [
+            "PlanApproval",
+            "EpicApproval",
+            "UserQuestion",
+            "LaunchApproval",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let row = notification("row", kind, "response_dir", dir);
+            let state =
+                || pending_action_state_for_notification(&row, None, 10.0);
+            assert_eq!(state(), MobileActionStateWire::AlreadyHandled);
+            fs::write(dir.join("request.json"), "{}").unwrap();
+            assert_eq!(state(), MobileActionStateWire::Available);
+            for terminal in ["response.json", "cancellation.json"] {
+                let path = dir.join(terminal);
+                fs::write(&path, "{}").unwrap();
+                assert_eq!(state(), MobileActionStateWire::AlreadyHandled);
+                fs::remove_file(path).unwrap();
+            }
+        }
     }
 
     #[test]
