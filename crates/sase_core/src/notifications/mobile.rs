@@ -7,7 +7,7 @@ use crate::host_bridge::MobileInputChoiceWire;
 
 use super::wire::NotificationWire;
 
-pub const MOBILE_NOTIFICATION_WIRE_SCHEMA_VERSION: u32 = 5;
+pub const MOBILE_NOTIFICATION_WIRE_SCHEMA_VERSION: u32 = 6;
 
 /// Gate request envelope versions this reader understands. `2` is the legacy
 /// envelope; `3` is what every gate created since 2026-07-18 writes.
@@ -240,6 +240,10 @@ pub enum MobileActionDetailWire {
         response_dir: Option<String>,
         plan_file: Option<String>,
         branches: Vec<GateBranchWire>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_version: Option<String>,
     },
     EpicApproval {
         identity: PendingActionIdentityWire,
@@ -247,6 +251,10 @@ pub enum MobileActionDetailWire {
         response_dir: Option<String>,
         plan_file: Option<String>,
         branches: Vec<GateBranchWire>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_version: Option<String>,
     },
     Hitl {
         identity: PendingActionIdentityWire,
@@ -254,6 +262,10 @@ pub enum MobileActionDetailWire {
         artifacts_dir: Option<String>,
         workflow_name: Option<String>,
         branches: Vec<GateBranchWire>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_version: Option<String>,
     },
     UserQuestion {
         identity: PendingActionIdentityWire,
@@ -261,6 +273,12 @@ pub enum MobileActionDetailWire {
         response_dir: Option<String>,
         question_count: u32,
         choices: Vec<QuestionActionChoiceWire>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_version: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        questions: Vec<MobileQuestionItemWire>,
     },
     LaunchApproval {
         identity: PendingActionIdentityWire,
@@ -270,12 +288,20 @@ pub enum MobileActionDetailWire {
         source_surface: Option<String>,
         slot_count: u32,
         branches: Vec<GateBranchWire>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_version: Option<String>,
     },
     CustomGate {
         identity: PendingActionIdentityWire,
         state: MobileActionStateWire,
         request_id: Option<String>,
         branches: Vec<GateBranchWire>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate_version: Option<String>,
     },
     NonAction {
         state: MobileActionStateWire,
@@ -285,6 +311,26 @@ pub enum MobileActionDetailWire {
         state: MobileActionStateWire,
         action: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MobileQuestionOptionWire {
+    pub id: Option<String>,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MobileQuestionItemWire {
+    pub index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub question: String,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub options: Vec<MobileQuestionOptionWire>,
 }
 
 #[derive(
@@ -359,9 +405,19 @@ struct GateGroupEnvelopeWire {
     icon: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct GateHashesEnvelopeWire {
+    #[serde(default)]
+    pub request: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct GateEnvelopeWire {
     schema_version: u32,
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    hashes: Option<GateHashesEnvelopeWire>,
     #[serde(default)]
     options: Vec<GateOptionWire>,
     #[serde(default)]
@@ -407,6 +463,12 @@ pub struct GateActionRequestWire {
     pub feedback: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option_inputs: Option<BTreeMap<String, JsonValue>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_gate_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,6 +495,12 @@ pub struct QuestionActionRequestWire {
     pub custom_answer: Option<String>,
     #[serde(default)]
     pub global_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_gate_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -586,6 +654,196 @@ pub fn mobile_notification_priority_from_wire(
         || matches!(notification.sender.as_str(), "axe" | "crs")
 }
 
+pub fn gate_version_from_envelope(
+    schema_version: u32,
+    request_hash: &str,
+) -> Option<String> {
+    let hash = request_hash.trim();
+    if hash.is_empty() {
+        return None;
+    }
+    Some(format!("v{schema_version}:{hash}"))
+}
+
+pub fn question_version_from_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("q1:{:x}", hasher.finalize())
+}
+
+fn gate_identity_from_notification(
+    notification: &NotificationWire,
+) -> (Option<String>, Option<String>) {
+    let Some(request_path) = notification.action_data.get("request_path")
+    else {
+        return (None, None);
+    };
+    let Ok(bytes) = std::fs::read(request_path) else {
+        return (None, None);
+    };
+    let Ok(envelope) = serde_json::from_slice::<GateEnvelopeWire>(&bytes)
+    else {
+        return (None, None);
+    };
+    if !READABLE_GATE_ENVELOPE_VERSIONS.contains(&envelope.schema_version) {
+        return (None, None);
+    }
+    let request_hash = envelope
+        .hashes
+        .as_ref()
+        .and_then(|hashes| hashes.request.clone());
+    let Some(request_hash) =
+        request_hash.filter(|hash| !hash.trim().is_empty())
+    else {
+        return (None, None);
+    };
+    let gate_id = envelope
+        .request_id
+        .clone()
+        .filter(|id| !id.trim().is_empty());
+    let gate_version =
+        gate_version_from_envelope(envelope.schema_version, &request_hash);
+    match (gate_id, gate_version) {
+        (Some(id), Some(version)) => (Some(id), Some(version)),
+        _ => (None, None),
+    }
+}
+
+fn user_question_identity_from_notification(
+    notification: &NotificationWire,
+) -> (Option<String>, Option<String>, Vec<MobileQuestionItemWire>) {
+    let (bundle_id, bundle_version) =
+        gate_identity_from_notification(notification);
+    if bundle_id.is_some() && bundle_version.is_some() {
+        let questions =
+            user_question_items_from_response_dir(notification, None);
+        return (bundle_id, bundle_version, questions);
+    }
+    let response_dir = notification.action_data.get("response_dir");
+    let Some(response_dir) = response_dir else {
+        return (None, None, Vec::new());
+    };
+    let request_path =
+        std::path::Path::new(response_dir).join("question_request.json");
+    let Ok(bytes) = std::fs::read(&request_path) else {
+        return (None, None, Vec::new());
+    };
+    let Ok(value) = serde_json::from_slice::<JsonValue>(&bytes) else {
+        return (None, None, Vec::new());
+    };
+    let questions = mobile_question_items_from_value(&value);
+    let version = question_version_from_bytes(&bytes);
+    (Some(notification.id.clone()), Some(version), questions)
+}
+
+fn user_question_items_from_response_dir(
+    notification: &NotificationWire,
+    _unused: Option<()>,
+) -> Vec<MobileQuestionItemWire> {
+    let response_dir = notification.action_data.get("response_dir");
+    let Some(response_dir) = response_dir else {
+        return Vec::new();
+    };
+    let request_path =
+        std::path::Path::new(response_dir).join("question_request.json");
+    let Ok(bytes) = std::fs::read(&request_path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_slice::<JsonValue>(&bytes) else {
+        return Vec::new();
+    };
+    mobile_question_items_from_value(&value)
+}
+
+pub fn mobile_question_items_from_value(
+    value: &JsonValue,
+) -> Vec<MobileQuestionItemWire> {
+    let Some(questions) = value.get("questions").and_then(JsonValue::as_array)
+    else {
+        return Vec::new();
+    };
+    questions
+        .iter()
+        .enumerate()
+        .take(20)
+        .filter_map(|(index, raw)| {
+            let object = raw.as_object()?;
+            let question =
+                object.get("question").and_then(JsonValue::as_str)?.trim();
+            if question.is_empty() {
+                return None;
+            }
+            let header = object
+                .get("header")
+                .and_then(JsonValue::as_str)
+                .map(str::trim)
+                .filter(|header| !header.is_empty())
+                .map(|header| truncate_str(header, 200));
+            let multi_select = object
+                .get("multiSelect")
+                .and_then(JsonValue::as_bool)
+                .or_else(|| {
+                    object.get("multi_select").and_then(JsonValue::as_bool)
+                })
+                .unwrap_or(false);
+            let options = object
+                .get("options")
+                .and_then(JsonValue::as_array)
+                .map(|options| {
+                    options
+                        .iter()
+                        .take(10)
+                        .filter_map(|option| {
+                            let option = option.as_object()?;
+                            let label = option
+                                .get("label")
+                                .and_then(JsonValue::as_str)?
+                                .trim();
+                            if label.is_empty() {
+                                return None;
+                            }
+                            let id = option
+                                .get("id")
+                                .and_then(JsonValue::as_str)
+                                .map(str::trim)
+                                .filter(|id| !id.is_empty())
+                                .map(|id| truncate_str(id, 128));
+                            let description = option
+                                .get("description")
+                                .and_then(JsonValue::as_str)
+                                .map(str::trim)
+                                .filter(|description| !description.is_empty())
+                                .map(|description| {
+                                    truncate_str(description, 500)
+                                });
+                            Some(MobileQuestionOptionWire {
+                                id,
+                                label: truncate_str(label, 200),
+                                description,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            Some(MobileQuestionItemWire {
+                index: index as u32,
+                header,
+                question: truncate_str(question, 2000),
+                multi_select,
+                options,
+            })
+        })
+        .collect()
+}
+
+fn truncate_str(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_string();
+    }
+    value.chars().take(max_chars).collect()
+}
+
 pub fn mobile_action_detail_from_notification(
     notification: &NotificationWire,
     state: MobileActionStateWire,
@@ -595,6 +853,8 @@ pub fn mobile_action_detail_from_notification(
         notification.action.as_deref(),
     ) {
         MobileActionKindWire::PlanApproval => {
+            let (gate_id, gate_version) =
+                gate_identity_from_notification(notification);
             MobileActionDetailWire::PlanApproval {
                 identity,
                 state,
@@ -604,9 +864,13 @@ pub fn mobile_action_detail_from_notification(
                     .cloned(),
                 plan_file: notification.files.first().cloned(),
                 branches: gate_branches_from_notification(notification),
+                gate_id,
+                gate_version,
             }
         }
         MobileActionKindWire::EpicApproval => {
+            let (gate_id, gate_version) =
+                gate_identity_from_notification(notification);
             MobileActionDetailWire::EpicApproval {
                 identity,
                 state,
@@ -616,22 +880,41 @@ pub fn mobile_action_detail_from_notification(
                     .cloned(),
                 plan_file: notification.files.first().cloned(),
                 branches: gate_branches_from_notification(notification),
+                gate_id,
+                gate_version,
             }
         }
-        MobileActionKindWire::Hitl => MobileActionDetailWire::Hitl {
-            identity,
-            state,
-            artifacts_dir: notification
-                .action_data
-                .get("artifacts_dir")
-                .cloned(),
-            workflow_name: notification
-                .action_data
-                .get("workflow_name")
-                .cloned(),
-            branches: gate_branches_from_notification(notification),
-        },
+        MobileActionKindWire::Hitl => {
+            let (gate_id, gate_version) =
+                gate_identity_from_notification(notification);
+            MobileActionDetailWire::Hitl {
+                identity,
+                state,
+                artifacts_dir: notification
+                    .action_data
+                    .get("artifacts_dir")
+                    .cloned(),
+                workflow_name: notification
+                    .action_data
+                    .get("workflow_name")
+                    .cloned(),
+                branches: gate_branches_from_notification(notification),
+                gate_id,
+                gate_version,
+            }
+        }
         MobileActionKindWire::UserQuestion => {
+            let (gate_id, gate_version, questions) =
+                user_question_identity_from_notification(notification);
+            let question_count = if questions.is_empty() {
+                notification
+                    .action_data
+                    .get("question_count")
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .unwrap_or(0)
+            } else {
+                questions.len() as u32
+            };
             MobileActionDetailWire::UserQuestion {
                 identity,
                 state,
@@ -639,18 +922,19 @@ pub fn mobile_action_detail_from_notification(
                     .action_data
                     .get("response_dir")
                     .cloned(),
-                question_count: notification
-                    .action_data
-                    .get("question_count")
-                    .and_then(|value| value.parse::<u32>().ok())
-                    .unwrap_or(0),
+                question_count,
                 choices: vec![
                     QuestionActionChoiceWire::Answer,
                     QuestionActionChoiceWire::Custom,
                 ],
+                gate_id,
+                gate_version,
+                questions,
             }
         }
         MobileActionKindWire::LaunchApproval => {
+            let (gate_id, gate_version) =
+                gate_identity_from_notification(notification);
             MobileActionDetailWire::LaunchApproval {
                 identity,
                 state,
@@ -669,6 +953,8 @@ pub fn mobile_action_detail_from_notification(
                     .and_then(|value| value.parse::<u32>().ok())
                     .unwrap_or(0),
                 branches: gate_branches_from_notification(notification),
+                gate_id,
+                gate_version,
             }
         }
         MobileActionKindWire::TaskTriage
@@ -678,11 +964,15 @@ pub fn mobile_action_detail_from_notification(
         | MobileActionKindWire::PluginsRequired
         | MobileActionKindWire::SudoRequest
         | MobileActionKindWire::CustomGate => {
+            let (gate_id, gate_version) =
+                gate_identity_from_notification(notification);
             MobileActionDetailWire::CustomGate {
                 identity,
                 state,
                 request_id: notification.action_data.get("request_id").cloned(),
                 branches: gate_branches_from_notification(notification),
+                gate_id,
+                gate_version,
             }
         }
         MobileActionKindWire::NonAction => MobileActionDetailWire::NonAction {
@@ -795,11 +1085,105 @@ pub fn plan_question_action_response_from_bytes(
     plan_question_action_response(request, &value)
 }
 
+pub fn validate_action_identity_fields(
+    schema_version: u32,
+    expected_gate_id: Option<&str>,
+    expected_version: Option<&str>,
+    idempotency_key: Option<&str>,
+) -> Result<(), MobileActionPlanErrorWire> {
+    if schema_version < 6 {
+        if expected_gate_id.is_some() {
+            return Err(plan_error(
+                MobileActionPlanErrorCodeWire::InvalidRequest,
+                "expected_gate_id requires schema_version >= 6",
+                Some("expected_gate_id"),
+            ));
+        }
+        if expected_version.is_some() {
+            return Err(plan_error(
+                MobileActionPlanErrorCodeWire::InvalidRequest,
+                "expected_version requires schema_version >= 6",
+                Some("expected_version"),
+            ));
+        }
+        if idempotency_key.is_some() {
+            return Err(plan_error(
+                MobileActionPlanErrorCodeWire::InvalidRequest,
+                "idempotency_key requires schema_version >= 6",
+                Some("idempotency_key"),
+            ));
+        }
+        return Ok(());
+    }
+    if let Some(value) = expected_gate_id {
+        if value.trim().is_empty() || value.len() > 128 {
+            return Err(plan_error(
+                MobileActionPlanErrorCodeWire::InvalidRequest,
+                "expected_gate_id must be 1..=128 chars",
+                Some("expected_gate_id"),
+            ));
+        }
+    }
+    if let Some(value) = expected_version {
+        if value.trim().is_empty() || value.len() > 128 {
+            return Err(plan_error(
+                MobileActionPlanErrorCodeWire::InvalidRequest,
+                "expected_version must be 1..=128 chars",
+                Some("expected_version"),
+            ));
+        }
+    }
+    if let Some(value) = idempotency_key {
+        if value.is_empty() || value.len() > 128 {
+            return Err(plan_error(
+                MobileActionPlanErrorCodeWire::InvalidRequest,
+                "idempotency_key must be 1..=128 chars",
+                Some("idempotency_key"),
+            ));
+        }
+        let valid = value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "._:-".contains(ch));
+        if !valid {
+            return Err(plan_error(
+                MobileActionPlanErrorCodeWire::InvalidRequest,
+                "idempotency_key must match [A-Za-z0-9._:-]+",
+                Some("idempotency_key"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_gate_action_request(
+    request: &GateActionRequestWire,
+) -> Result<(), MobileActionPlanErrorWire> {
+    validate_schema(request.schema_version)?;
+    validate_action_identity_fields(
+        request.schema_version,
+        request.expected_gate_id.as_deref(),
+        request.expected_version.as_deref(),
+        request.idempotency_key.as_deref(),
+    )
+}
+
+pub fn validate_question_action_request(
+    request: &QuestionActionRequestWire,
+) -> Result<(), MobileActionPlanErrorWire> {
+    validate_schema(request.schema_version)?;
+    validate_action_identity_fields(
+        request.schema_version,
+        request.expected_gate_id.as_deref(),
+        request.expected_version.as_deref(),
+        request.idempotency_key.as_deref(),
+    )
+}
+
 pub fn plan_question_action_response(
     request: &QuestionActionRequestWire,
     question_request: &JsonValue,
 ) -> Result<ActionResultWire, MobileActionPlanErrorWire> {
-    validate_schema(request.schema_version)?;
+    validate_question_action_request(request)?;
     let question_index = request.question_index.unwrap_or(0) as usize;
     let question = question_by_index(question_request, question_index)?;
     let question_text = question
@@ -1342,6 +1726,9 @@ mod tests {
                 selected_option_index: None,
                 custom_answer: None,
                 global_note: Some("Answered via mobile".to_string()),
+                expected_gate_id: None,
+                expected_version: None,
+                idempotency_key: None,
             },
             &json!({
                 "questions": [{
@@ -1391,6 +1778,9 @@ mod tests {
                 selected_option_index: Some(1),
                 custom_answer: None,
                 global_note: None,
+                expected_gate_id: None,
+                expected_version: None,
+                idempotency_key: None,
             },
             &request,
         )
@@ -1411,6 +1801,9 @@ mod tests {
                 selected_option_index: None,
                 custom_answer: None,
                 global_note: None,
+                expected_gate_id: None,
+                expected_version: None,
+                idempotency_key: None,
             },
             &request,
         )
@@ -1431,6 +1824,9 @@ mod tests {
                 selected_option_index: None,
                 custom_answer: Some("Use both".to_string()),
                 global_note: Some("Answered via mobile".to_string()),
+                expected_gate_id: None,
+                expected_version: None,
+                idempotency_key: None,
             },
             &request,
         )
@@ -1482,6 +1878,9 @@ mod tests {
                 selected_option_index: Some(99),
                 custom_answer: None,
                 global_note: None,
+                expected_gate_id: None,
+                expected_version: None,
+                idempotency_key: None,
             },
             &json!({"questions": [{"question": "Q?", "options": []}]}),
         )
@@ -1765,6 +2164,9 @@ mod tests {
             selected_option_ids: vec!["approve".to_string()],
             feedback: None,
             option_inputs: None,
+            expected_gate_id: None,
+            expected_version: None,
+            idempotency_key: None,
         };
         let value = serde_json::to_value(&without).unwrap();
         assert!(value.get("option_inputs").is_none());
@@ -1780,5 +2182,151 @@ mod tests {
         let round_tripped: GateActionRequestWire =
             serde_json::from_value(value).unwrap();
         assert_eq!(round_tripped.option_inputs, Some(option_inputs));
+    }
+
+    #[test]
+    fn gate_version_is_stable_and_drifts_on_hash_change() {
+        assert_eq!(
+            gate_version_from_envelope(3, "abc123"),
+            Some("v3:abc123".to_string())
+        );
+        assert_eq!(gate_version_from_envelope(2, "  "), None);
+        let tmp = tempfile::tempdir().unwrap();
+        let request_path = tmp.path().join("request.json");
+        write_gate_request(
+            &request_path,
+            json!({
+                "schema_version": 3,
+                "request_id": "gate-1",
+                "hashes": {"request": "hash-1"},
+                "branches": [],
+                "options": [],
+                "groups": []
+            }),
+        );
+        let notification = NotificationWire {
+            id: "notif-1".to_string(),
+            action: Some("PlanApproval".to_string()),
+            action_data: _action_data(&[(
+                "request_path",
+                request_path.to_str().unwrap(),
+            )]),
+            ..Default::default()
+        };
+        let detail = mobile_action_detail_from_notification(
+            &notification,
+            MobileActionStateWire::Available,
+        );
+        match detail {
+            MobileActionDetailWire::PlanApproval {
+                gate_id,
+                gate_version,
+                ..
+            } => {
+                assert_eq!(gate_id.as_deref(), Some("gate-1"));
+                assert_eq!(gate_version.as_deref(), Some("v3:hash-1"));
+            }
+            _ => panic!("expected plan approval detail"),
+        }
+    }
+
+    #[test]
+    fn user_question_items_are_bounded_and_versioned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let response_dir = tmp.path().join("q");
+        std::fs::create_dir_all(&response_dir).unwrap();
+        let request = json!({
+            "questions": [
+                {
+                    "header": "H",
+                    "question": "Pick one?",
+                    "multiSelect": false,
+                    "options": [
+                        {"id": "a", "label": "A", "description": "first"},
+                        {"id": "b", "label": "B"}
+                    ]
+                },
+                {"question": "   ", "options": []},
+                {"question": "Second?", "options": [{"label": "Only"}]}
+            ]
+        });
+        std::fs::write(
+            response_dir.join("question_request.json"),
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        let notification = NotificationWire {
+            id: "notif-q".to_string(),
+            action: Some("UserQuestion".to_string()),
+            action_data: _action_data(&[(
+                "response_dir",
+                response_dir.to_str().unwrap(),
+            )]),
+            ..Default::default()
+        };
+        let detail = mobile_action_detail_from_notification(
+            &notification,
+            MobileActionStateWire::Available,
+        );
+        match detail {
+            MobileActionDetailWire::UserQuestion {
+                gate_id,
+                gate_version,
+                questions,
+                question_count,
+                ..
+            } => {
+                assert_eq!(gate_id.as_deref(), Some("notif-q"));
+                assert!(gate_version.unwrap().starts_with("q1:"));
+                assert_eq!(questions.len(), 2);
+                assert_eq!(question_count, 2);
+                assert_eq!(questions[0].options.len(), 2);
+            }
+            _ => panic!("expected user question detail"),
+        }
+        let version =
+            question_version_from_bytes(&serde_json::to_vec(&request).unwrap());
+        assert!(version.starts_with("q1:"));
+    }
+
+    #[test]
+    fn action_identity_fields_require_schema_six() {
+        let gate_v5 = GateActionRequestWire {
+            schema_version: 5,
+            prefix: "abc".to_string(),
+            selected_option_ids: vec!["a".to_string()],
+            feedback: None,
+            option_inputs: None,
+            expected_gate_id: Some("gate-1".to_string()),
+            expected_version: None,
+            idempotency_key: None,
+        };
+        assert!(validate_gate_action_request(&gate_v5).is_err());
+        let gate_bad_key = GateActionRequestWire {
+            schema_version: 6,
+            prefix: "abc".to_string(),
+            selected_option_ids: vec!["a".to_string()],
+            feedback: None,
+            option_inputs: None,
+            expected_gate_id: None,
+            expected_version: None,
+            idempotency_key: Some("bad key!".to_string()),
+        };
+        assert!(validate_gate_action_request(&gate_bad_key).is_err());
+        let question_v5 = QuestionActionRequestWire {
+            schema_version: 5,
+            prefix: "q".to_string(),
+            choice: QuestionActionChoiceWire::Answer,
+            question_index: None,
+            selected_option_id: None,
+            selected_option_label: None,
+            selected_option_index: None,
+            custom_answer: None,
+            global_note: None,
+            expected_gate_id: None,
+            expected_version: None,
+            idempotency_key: Some("k1".to_string()),
+        };
+        assert!(validate_question_action_request(&question_v5).is_err());
     }
 }

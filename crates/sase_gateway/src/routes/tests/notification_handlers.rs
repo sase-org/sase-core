@@ -946,3 +946,242 @@ async fn unknown_route_returns_typed_not_found_error() {
         })
     );
 }
+
+#[derive(Debug, Default)]
+struct CountingGateBridge {
+    calls: Mutex<usize>,
+    error: Mutex<Option<HostBridgeErrorKind>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum HostBridgeErrorKind {
+    Stale,
+    AlreadyHandled,
+    Unavailable,
+    NotFound,
+}
+
+impl NotificationHostBridge for CountingGateBridge {
+    fn list_notifications(
+        &self,
+        _include_dismissed: bool,
+    ) -> Result<
+        sase_core::notifications::NotificationStoreSnapshotWire,
+        HostBridgeError,
+    > {
+        Err(HostBridgeError::BridgeUnavailable(
+            "counting_gate_bridge".to_string(),
+        ))
+    }
+
+    fn execute_gate_action(
+        &self,
+        request: &GateActionRequestWire,
+    ) -> Result<ActionResultWire, HostBridgeError> {
+        *self.calls.lock().unwrap() += 1;
+        if let Some(kind) = *self.error.lock().unwrap() {
+            return Err(match kind {
+                HostBridgeErrorKind::Stale => {
+                    HostBridgeError::ActionStale(request.prefix.clone())
+                }
+                HostBridgeErrorKind::AlreadyHandled => {
+                    HostBridgeError::ActionAlreadyHandled(
+                        request.prefix.clone(),
+                    )
+                }
+                HostBridgeErrorKind::Unavailable => {
+                    HostBridgeError::BridgeUnavailable(
+                        "notification_bridge:gate-action".to_string(),
+                    )
+                }
+                HostBridgeErrorKind::NotFound => {
+                    HostBridgeError::ActionMissing(request.prefix.clone())
+                }
+            });
+        }
+        Ok(ActionResultWire {
+            schema_version: MOBILE_NOTIFICATION_WIRE_SCHEMA_VERSION,
+            action_kind: MobileActionKindWire::PlanApproval,
+            prefix: request.prefix.clone(),
+            notification_id: Some("gate-1".to_string()),
+            state: MobileActionStateWire::Available,
+            response_file: "response.json".to_string(),
+            response_json: json!({"ok": true}),
+            message: Some("Gate resolved".to_string()),
+        })
+    }
+
+    fn execute_question_action(
+        &self,
+        _request: &QuestionActionRequestWire,
+    ) -> Result<ActionResultWire, HostBridgeError> {
+        Err(HostBridgeError::UnsupportedAction(
+            "counting_gate_bridge".to_string(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn gate_action_requires_auth_and_validates_identity_fields() {
+    let tmp = temp_home();
+    let state = state_for_tmp(&tmp, Duration::minutes(5));
+    let (status, value) = json_response_with_state(
+        state,
+        action_request(
+            None,
+            "/api/v1/actions/gate/abcdef12",
+            json!({
+                "schema_version": MOBILE_NOTIFICATION_WIRE_SCHEMA_VERSION,
+                "selected_option_ids": ["approve"],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(value["code"], "unauthorized");
+}
+
+#[tokio::test]
+async fn gate_action_rejects_schema_five_identity_fields() {
+    let tmp = temp_home();
+    let bridge = Arc::new(CountingGateBridge::default());
+    let mut state = state_for_tmp(&tmp, Duration::minutes(5));
+    state.notification_bridge = DynNotificationHostBridge::new(bridge);
+    let (_start, _finish, token, _device_id) = pair_device(state.clone()).await;
+    let (status, value) = json_response_with_state(
+        state,
+        action_request(
+            Some(&token),
+            "/api/v1/actions/gate/abcdef12",
+            json!({
+                "schema_version": 5,
+                "selected_option_ids": ["approve"],
+                "expected_gate_id": "gate-1",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(value["code"], "invalid_request");
+}
+
+#[tokio::test]
+async fn gate_action_maps_bridge_safety_errors() {
+    for (kind, status, code) in [
+        (HostBridgeErrorKind::Stale, StatusCode::GONE, "gone_stale"),
+        (
+            HostBridgeErrorKind::AlreadyHandled,
+            StatusCode::CONFLICT,
+            "conflict_already_handled",
+        ),
+        (
+            HostBridgeErrorKind::Unavailable,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "bridge_unavailable",
+        ),
+        (
+            HostBridgeErrorKind::NotFound,
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+    ] {
+        let tmp = temp_home();
+        let bridge = Arc::new(CountingGateBridge {
+            calls: Mutex::new(0),
+            error: Mutex::new(Some(kind)),
+        });
+        let mut state = state_for_tmp(&tmp, Duration::minutes(5));
+        state.notification_bridge =
+            DynNotificationHostBridge::new(bridge.clone());
+        let (_start, _finish, token, _device_id) =
+            pair_device(state.clone()).await;
+        let (actual_status, value) = json_response_with_state(
+            state,
+            action_request(
+                Some(&token),
+                "/api/v1/actions/gate/abcdef12",
+                json!({
+                    "schema_version": MOBILE_NOTIFICATION_WIRE_SCHEMA_VERSION,
+                    "selected_option_ids": ["approve"],
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(actual_status, status);
+        assert_eq!(value["code"], code);
+    }
+}
+
+#[tokio::test]
+async fn gate_action_sequential_double_tap_replays_without_second_bridge_call()
+{
+    let tmp = temp_home();
+    let bridge = Arc::new(CountingGateBridge::default());
+    let mut state = state_for_tmp(&tmp, Duration::minutes(5));
+    state.notification_bridge = DynNotificationHostBridge::new(bridge.clone());
+    let (_start, _finish, token, _device_id) = pair_device(state.clone()).await;
+    let body = json!({
+        "schema_version": MOBILE_NOTIFICATION_WIRE_SCHEMA_VERSION,
+        "selected_option_ids": ["approve"],
+        "expected_gate_id": "gate-1",
+        "expected_version": "v3:hash-1",
+        "idempotency_key": "tap-1",
+    });
+    let (first_status, first) = json_response_with_state(
+        state.clone(),
+        action_request(
+            Some(&token),
+            "/api/v1/actions/gate/abcdef12",
+            body.clone(),
+        ),
+    )
+    .await;
+    assert_eq!(first_status, StatusCode::OK);
+    let (second_status, second) = json_response_with_state(
+        state,
+        action_request(Some(&token), "/api/v1/actions/gate/abcdef12", body),
+    )
+    .await;
+    assert_eq!(second_status, StatusCode::OK);
+    assert_eq!(first, second);
+    assert_eq!(*bridge.calls.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn gate_action_idempotency_key_reuse_with_different_payload_conflicts() {
+    let tmp = temp_home();
+    let bridge = Arc::new(CountingGateBridge::default());
+    let mut state = state_for_tmp(&tmp, Duration::minutes(5));
+    state.notification_bridge = DynNotificationHostBridge::new(bridge.clone());
+    let (_start, _finish, token, _device_id) = pair_device(state.clone()).await;
+    let (first_status, _) = json_response_with_state(
+        state.clone(),
+        action_request(
+            Some(&token),
+            "/api/v1/actions/gate/abcdef12",
+            json!({
+                "schema_version": MOBILE_NOTIFICATION_WIRE_SCHEMA_VERSION,
+                "selected_option_ids": ["approve"],
+                "idempotency_key": "tap-2",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(first_status, StatusCode::OK);
+    let (second_status, value) = json_response_with_state(
+        state,
+        action_request(
+            Some(&token),
+            "/api/v1/actions/gate/abcdef12",
+            json!({
+                "schema_version": MOBILE_NOTIFICATION_WIRE_SCHEMA_VERSION,
+                "selected_option_ids": ["reject"],
+                "idempotency_key": "tap-2",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(second_status, StatusCode::CONFLICT);
+    assert_eq!(value["code"], "invalid_request");
+    assert_eq!(*bridge.calls.lock().unwrap(), 1);
+}

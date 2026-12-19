@@ -28,6 +28,10 @@ pub struct HostCompletionWire {
     pub launched_at: Option<String>,
     pub ended_at: Option<f64>,
     pub latest_turn: Option<String>,
+    #[serde(default)]
+    pub pending_gate_id: Option<String>,
+    #[serde(default)]
+    pub pending_notification_id: Option<String>,
 }
 
 /// The completion buckets shared by plugins and host frontends.
@@ -56,6 +60,8 @@ impl HostCompletionWire {
             launched_at: None,
             ended_at: None,
             latest_turn: None,
+            pending_gate_id: None,
+            pending_notification_id: None,
         }
     }
 }
@@ -121,6 +127,8 @@ pub fn host_completion_verdict(
             .as_ref()
             .and_then(|meta| meta.name.clone())
             .or_else(|| nonempty(&latest.workflow_dir_name)),
+        pending_gate_id: None,
+        pending_notification_id: None,
     };
 
     if !latest.record_shape.is_full()
@@ -133,6 +141,9 @@ pub fn host_completion_verdict(
     match pending_gate(latest) {
         Ok(true) => {
             result.verdict = HostCompletionVerdictWire::NeedsYou;
+            let (gate_id, notification_id) = pending_gate_identity(latest);
+            result.pending_gate_id = gate_id;
+            result.pending_notification_id = notification_id;
             return result;
         }
         Err(()) => return result,
@@ -140,6 +151,9 @@ pub fn host_completion_verdict(
     }
     if latest.pending_question.is_some() {
         result.verdict = HostCompletionVerdictWire::NeedsYou;
+        let (gate_id, notification_id) = pending_gate_identity(latest);
+        result.pending_gate_id = gate_id;
+        result.pending_notification_id = notification_id;
         return result;
     }
 
@@ -329,6 +343,49 @@ fn pending_gate(record: &AgentArtifactRecordWire) -> Result<bool, ()> {
         .get("gate_id")
         .and_then(Value::as_str)
         .is_some_and(|id| !id.trim().is_empty()))
+}
+
+fn pending_gate_identity(
+    record: &AgentArtifactRecordWire,
+) -> (Option<String>, Option<String>) {
+    let turn = record
+        .agent_meta
+        .as_ref()
+        .and_then(|meta| meta.agent_session_turn.as_ref());
+    let Some(turn) = turn else {
+        return (None, None);
+    };
+    if turn.kind != "gate" {
+        return (None, None);
+    }
+    let mut gate_id = turn.id.clone().filter(|id| !id.trim().is_empty());
+    let mut notification_id = turn
+        .gate
+        .as_ref()
+        .and_then(|gate| gate.notification_id.clone())
+        .filter(|id| !id.trim().is_empty());
+    if gate_id.is_none() || notification_id.is_none() {
+        let meta_path = Path::new(&record.artifact_dir).join("agent_meta.json");
+        if let Ok(text) = fs::read_to_string(&meta_path) {
+            if let Ok(meta) = serde_json::from_str::<Value>(&text) {
+                if gate_id.is_none() {
+                    gate_id = meta
+                        .get("gate_id")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.trim().is_empty())
+                        .map(str::to_string);
+                }
+                if notification_id.is_none() {
+                    notification_id = meta
+                        .get("gate_notification_id")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.trim().is_empty())
+                        .map(str::to_string);
+                }
+            }
+        }
+    }
+    (gate_id, notification_id)
 }
 
 fn artifact_paths(record: &AgentArtifactRecordWire) -> Vec<String> {
@@ -1183,6 +1240,56 @@ mod tests {
             .verdict,
             HostCompletionVerdictWire::Unknown
         );
+        let _ = fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn pending_gate_identity_populates_only_for_real_gate_turns() {
+        use crate::agent_scan::wire::{
+            AgentSessionTurnGateWire, AgentSessionTurnWire,
+        };
+        let path = temp_dir("pending-identity");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("agent_meta.json"),
+            r#"{"gate_id":"gate-1","gate_notification_id":"notif-1"}"#,
+        )
+        .unwrap();
+        let mut gated = record(&path, "worker", "20261216120000");
+        gated.done.as_mut().unwrap().outcome = Some("gated".into());
+        gated.agent_meta.as_mut().unwrap().agent_session_turn =
+            Some(AgentSessionTurnWire {
+                kind: "gate".to_string(),
+                id: Some("gate-1".to_string()),
+                gate: Some(AgentSessionTurnGateWire {
+                    notification_id: Some("notif-1".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        let verdict = host_completion_verdict(&[gated]);
+        assert_eq!(verdict.verdict, HostCompletionVerdictWire::NeedsYou);
+        assert_eq!(verdict.pending_gate_id.as_deref(), Some("gate-1"));
+        assert_eq!(verdict.pending_notification_id.as_deref(), Some("notif-1"));
+
+        let mut settled = record(&path, "worker", "20261216120000");
+        settled.done.as_mut().unwrap().outcome = Some("completed".into());
+        write_finalizer_result(&path, "success");
+        let verdict = host_completion_verdict(&[settled]);
+        assert_eq!(verdict.pending_gate_id, None);
+        assert_eq!(verdict.pending_notification_id, None);
+
+        let mut inherited = record(&path, "worker", "20261216120000");
+        inherited.done.as_mut().unwrap().outcome = Some("gated".into());
+        inherited.agent_meta.as_mut().unwrap().agent_session_turn =
+            Some(AgentSessionTurnWire {
+                kind: "monitor".to_string(),
+                ..Default::default()
+            });
+        let verdict = host_completion_verdict(&[inherited]);
+        assert_eq!(verdict.verdict, HostCompletionVerdictWire::NeedsYou);
+        assert_eq!(verdict.pending_gate_id, None);
+        assert_eq!(verdict.pending_notification_id, None);
         let _ = fs::remove_dir_all(path);
     }
 }

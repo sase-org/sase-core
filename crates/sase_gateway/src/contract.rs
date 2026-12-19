@@ -926,7 +926,10 @@ pub fn api_v1_contract_snapshot() -> Value {
                 "prefix": "string",
                 "selected_option_ids": "string[]; non-empty subset of one branch",
                 "feedback": "string|null",
-                "option_inputs": "{option_id: json}|null; per-option submitted values, mutually exclusive with the shared value"
+                "option_inputs": "{option_id: json}|null; per-option submitted values, mutually exclusive with the shared value",
+                "expected_gate_id": "string|null; gate identity, requires schema_version >= 6",
+                "expected_version": "string|null; canonical gate version, requires schema_version >= 6",
+                "idempotency_key": "string|null; [A-Za-z0-9._:-]{1,128}, requires schema_version >= 6"
             },
             "QuestionActionRequestWire": {
                 "defined_by": "sase_core::notifications::mobile",
@@ -938,7 +941,10 @@ pub fn api_v1_contract_snapshot() -> Value {
                 "selected_option_label": "string|null",
                 "selected_option_index": "u32|null",
                 "custom_answer": "string|null",
-                "global_note": "string|null"
+                "global_note": "string|null",
+                "expected_gate_id": "string|null; gate identity, requires schema_version >= 6",
+                "expected_version": "string|null; canonical gate version, requires schema_version >= 6",
+                "idempotency_key": "string|null; [A-Za-z0-9._:-]{1,128}, requires schema_version >= 6"
             },
             "SessionResponseWire": {
                 "schema_version": "u32",

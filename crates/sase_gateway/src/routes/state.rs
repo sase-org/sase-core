@@ -23,6 +23,8 @@ use crate::host_bridge::{
     UnavailableAgentHostBridge, UnavailableHelperHostBridge,
 };
 
+use crate::action_idempotency::ActionIdempotencyStore;
+
 use crate::push::{PushConfig, PushDispatcher};
 
 use crate::storage::{
@@ -69,6 +71,7 @@ pub struct GatewayState {
     pub(crate) fleet_reads: FleetReadService,
     pub(crate) fleet_enrollment_limiter: FleetEnrollmentRateLimiter,
     pub(crate) machine_selector: String,
+    pub(crate) action_idempotency: ActionIdempotencyStore,
 }
 
 impl GatewayState {
@@ -147,6 +150,8 @@ impl GatewayState {
             .unwrap_or(false);
         let state_dir = options.sase_home.join("mobile_gateway");
         let machine_selector = default_machine_selector(&options.host_label);
+        let action_idempotency =
+            ActionIdempotencyStore::new(options.sase_home.clone());
         Self {
             bind: GatewayBindWire {
                 address: options.bind_addr,
@@ -187,6 +192,7 @@ impl GatewayState {
                 ChronoDuration::seconds(FLEET_ENROLLMENT_RATE_WINDOW_SECONDS),
             ),
             machine_selector,
+            action_idempotency,
         }
     }
 

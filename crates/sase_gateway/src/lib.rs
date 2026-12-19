@@ -2,6 +2,7 @@
 
 //! Local host gateway skeleton for SASE mobile clients.
 
+pub mod action_idempotency;
 pub mod cli;
 pub mod contract;
 pub mod daemon;

@@ -772,6 +772,9 @@ pub(crate) fn execute_fleet_attention(
                 selected_option_ids: intent.selected_option_ids.clone(),
                 feedback: intent.feedback.clone(),
                 option_inputs: None,
+                expected_gate_id: None,
+                expected_version: None,
+                idempotency_key: None,
             };
             match state.notification_bridge.execute_gate_action(&request) {
                 Ok(result) => Ok((
@@ -801,6 +804,9 @@ pub(crate) fn execute_fleet_attention(
                 selected_option_index: intent.selected_option_index,
                 custom_answer: intent.custom_answer.clone(),
                 global_note: intent.global_note.clone(),
+                expected_gate_id: None,
+                expected_version: None,
+                idempotency_key: None,
             };
             match state.notification_bridge.execute_question_action(&request) {
                 Ok(result) => Ok((

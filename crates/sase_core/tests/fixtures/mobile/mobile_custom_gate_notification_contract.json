@@ -1,5 +1,5 @@
 {
-  "schema_version": 5,
+  "schema_version": 6,
   "notification": {
     "id": "custom1234567890",
     "timestamp": "2026-07-16T23:00:00Z",

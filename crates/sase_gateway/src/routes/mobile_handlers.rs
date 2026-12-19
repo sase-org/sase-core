@@ -14,10 +14,15 @@ use chrono::Utc;
 use sase_core::notifications::{
     mobile_action_detail_from_notification, mobile_notification_card_from_wire,
     mobile_notification_error_from_wire,
-    mobile_notification_priority_from_wire, ActionResultWire,
-    GateActionRequestWire, MobileNotificationDetailResponseWire,
-    MobileNotificationListResponseWire, QuestionActionChoiceWire,
-    QuestionActionRequestWire, MOBILE_NOTIFICATION_WIRE_SCHEMA_VERSION,
+    mobile_notification_priority_from_wire, validate_gate_action_request,
+    validate_question_action_request, ActionResultWire, GateActionRequestWire,
+    MobileNotificationDetailResponseWire, MobileNotificationListResponseWire,
+    QuestionActionChoiceWire, QuestionActionRequestWire,
+    MOBILE_NOTIFICATION_WIRE_SCHEMA_VERSION,
+};
+
+use crate::action_idempotency::{
+    fingerprint_gate_action, fingerprint_question_action, IdempotencyDecision,
 };
 
 use serde::Deserialize;
@@ -948,6 +953,12 @@ pub(crate) struct GateActionBody {
     feedback: Option<String>,
     #[serde(default)]
     option_inputs: Option<BTreeMap<String, JsonValue>>,
+    #[serde(default)]
+    expected_gate_id: Option<String>,
+    #[serde(default)]
+    expected_version: Option<String>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -966,6 +977,12 @@ pub(crate) struct QuestionActionBody {
     custom_answer: Option<String>,
     #[serde(default)]
     global_note: Option<String>,
+    #[serde(default)]
+    expected_gate_id: Option<String>,
+    #[serde(default)]
+    expected_version: Option<String>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
 }
 
 pub(crate) async fn gate_action(
@@ -983,9 +1000,58 @@ pub(crate) async fn gate_action(
         selected_option_ids: payload.selected_option_ids,
         feedback: payload.feedback,
         option_inputs: payload.option_inputs,
+        expected_gate_id: payload.expected_gate_id,
+        expected_version: payload.expected_version,
+        idempotency_key: payload.idempotency_key.clone(),
     };
+    if let Err(plan_error) = validate_gate_action_request(&request) {
+        return Err(ApiError::invalid_request(
+            plan_error.target.unwrap_or_else(|| "request".to_string()),
+            plan_error.message,
+        ));
+    }
+    let idempotency_key = request.idempotency_key.clone();
+    let fingerprint = idempotency_key
+        .as_ref()
+        .map(|_| fingerprint_gate_action(&request));
+    if let (Some(key), Some(fingerprint)) =
+        (idempotency_key.clone(), fingerprint)
+    {
+        match state
+            .action_idempotency
+            .claim_or_replay(&device.device_id, &prefix, &key, &fingerprint)
+            .map_err(|_| ApiError::internal("action_idempotency"))?
+        {
+            IdempotencyDecision::Replay(result) => return Ok(Json(result)),
+            IdempotencyDecision::InFlight => {
+                return Err(ApiError::fleet_error(
+                    axum::http::StatusCode::CONFLICT,
+                    crate::wire::ApiErrorCodeWire::ConflictAlreadyHandled,
+                    "action already in flight",
+                    prefix.clone(),
+                ));
+            }
+            IdempotencyDecision::Conflict => {
+                return Err(ApiError::fleet_error(
+                    axum::http::StatusCode::CONFLICT,
+                    crate::wire::ApiErrorCodeWire::InvalidRequest,
+                    "idempotency key already used for a different action",
+                    "idempotency_key".to_string(),
+                ));
+            }
+            IdempotencyDecision::Miss => {}
+        }
+    }
     match state.notification_bridge.execute_gate_action(&request) {
         Ok(result) => {
+            if let Some(key) = idempotency_key {
+                let _ = state.action_idempotency.settle(
+                    &device.device_id,
+                    &prefix,
+                    &key,
+                    &result,
+                );
+            }
             state.audit(
                 Some(device.device_id),
                 ENDPOINT,
@@ -1001,6 +1067,13 @@ pub(crate) async fn gate_action(
             Ok(Json(result))
         }
         Err(error) => {
+            if let Some(key) = idempotency_key {
+                let _ = state.action_idempotency.release(
+                    &device.device_id,
+                    &prefix,
+                    &key,
+                );
+            }
             let api_error = ApiError::from_host_bridge(error);
             state.audit(
                 Some(device.device_id),
@@ -1067,9 +1140,58 @@ pub(crate) async fn execute_question_action_route(
         selected_option_index: payload.selected_option_index,
         custom_answer: payload.custom_answer,
         global_note: payload.global_note,
+        expected_gate_id: payload.expected_gate_id,
+        expected_version: payload.expected_version,
+        idempotency_key: payload.idempotency_key.clone(),
     };
+    if let Err(plan_error) = validate_question_action_request(&request) {
+        return Err(ApiError::invalid_request(
+            plan_error.target.unwrap_or_else(|| "request".to_string()),
+            plan_error.message,
+        ));
+    }
+    let idempotency_key = request.idempotency_key.clone();
+    let fingerprint = idempotency_key
+        .as_ref()
+        .map(|_| fingerprint_question_action(&request));
+    if let (Some(key), Some(fingerprint)) =
+        (idempotency_key.clone(), fingerprint)
+    {
+        match state
+            .action_idempotency
+            .claim_or_replay(&device.device_id, &prefix, &key, &fingerprint)
+            .map_err(|_| ApiError::internal("action_idempotency"))?
+        {
+            IdempotencyDecision::Replay(result) => return Ok(Json(result)),
+            IdempotencyDecision::InFlight => {
+                return Err(ApiError::fleet_error(
+                    axum::http::StatusCode::CONFLICT,
+                    crate::wire::ApiErrorCodeWire::ConflictAlreadyHandled,
+                    "action already in flight",
+                    prefix.clone(),
+                ));
+            }
+            IdempotencyDecision::Conflict => {
+                return Err(ApiError::fleet_error(
+                    axum::http::StatusCode::CONFLICT,
+                    crate::wire::ApiErrorCodeWire::InvalidRequest,
+                    "idempotency key already used for a different action",
+                    "idempotency_key".to_string(),
+                ));
+            }
+            IdempotencyDecision::Miss => {}
+        }
+    }
     match state.notification_bridge.execute_question_action(&request) {
         Ok(result) => {
+            if let Some(key) = idempotency_key {
+                let _ = state.action_idempotency.settle(
+                    &device.device_id,
+                    &prefix,
+                    &key,
+                    &result,
+                );
+            }
             state.audit(
                 Some(device.device_id),
                 endpoint,
@@ -1085,6 +1207,13 @@ pub(crate) async fn execute_question_action_route(
             Ok(Json(result))
         }
         Err(error) => {
+            if let Some(key) = idempotency_key {
+                let _ = state.action_idempotency.release(
+                    &device.device_id,
+                    &prefix,
+                    &key,
+                );
+            }
             let api_error = ApiError::from_host_bridge(error);
             state.audit(
                 Some(device.device_id),
