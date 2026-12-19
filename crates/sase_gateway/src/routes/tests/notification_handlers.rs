@@ -273,6 +273,75 @@ async fn notification_detail_returns_notes_action_and_attachments() {
 }
 
 #[tokio::test]
+async fn notification_detail_returns_v3_user_question_items() {
+    let tmp = temp_home();
+    let request_path = tmp.path().join("question_gate_request.json");
+    std::fs::write(
+        &request_path,
+        json!({
+            "schema_version": 3,
+            "request_id": "q-v3-gate",
+            "hashes": {"request": "hash-q-v3"},
+            "payload": {
+                "questions": [{
+                    "header": "Target",
+                    "question": "Pick a target?",
+                    "multiSelect": false,
+                    "options": [
+                        {"id": "a", "label": "Alpha", "description": "First"},
+                        {"label": "Beta"}
+                    ]
+                }]
+            },
+            "branches": [["submit"]],
+            "options": [],
+            "groups": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut row = notification(
+        "v3-question-row",
+        "2026-05-06T15:00:00Z",
+        Some("UserQuestion"),
+    );
+    row.action_data.insert(
+        "request_path".to_string(),
+        request_path.to_string_lossy().to_string(),
+    );
+    let state = state_for_notifications(&tmp, vec![row]);
+    let (_start, _finish, token, _device_id) = pair_device(state.clone()).await;
+
+    let (status, value) = json_response_with_state(
+        state,
+        notifications_request(
+            Some(&token),
+            "/api/v1/notifications/v3-question-row",
+        ),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["action"]["kind"], "user_question");
+    assert_eq!(value["action"]["gate_id"], "q-v3-gate");
+    assert_eq!(value["action"]["gate_version"], "v3:hash-q-v3");
+    assert_eq!(value["action"]["question_count"], 1);
+    assert_eq!(
+        value["action"]["questions"],
+        json!([{
+            "index": 0,
+            "header": "Target",
+            "question": "Pick a target?",
+            "multi_select": false,
+            "options": [
+                {"id": "a", "label": "Alpha", "description": "First"},
+                {"id": null, "label": "Beta"}
+            ]
+        }])
+    );
+}
+
+#[tokio::test]
 async fn notification_detail_mints_short_lived_download_tokens() {
     let tmp = temp_home();
     let attachment = tmp.path().join("plan.md");

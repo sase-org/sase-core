@@ -419,6 +419,8 @@ struct GateEnvelopeWire {
     #[serde(default)]
     hashes: Option<GateHashesEnvelopeWire>,
     #[serde(default)]
+    payload: Option<JsonValue>,
+    #[serde(default)]
     options: Vec<GateOptionWire>,
     #[serde(default)]
     groups: Vec<GateGroupEnvelopeWire>,
@@ -672,23 +674,24 @@ pub fn question_version_from_bytes(bytes: &[u8]) -> String {
     format!("q1:{:x}", hasher.finalize())
 }
 
+fn gate_envelope_from_notification(
+    notification: &NotificationWire,
+) -> Option<GateEnvelopeWire> {
+    let request_path = notification.action_data.get("request_path")?;
+    let bytes = std::fs::read(request_path).ok()?;
+    let envelope = serde_json::from_slice::<GateEnvelopeWire>(&bytes).ok()?;
+    if !READABLE_GATE_ENVELOPE_VERSIONS.contains(&envelope.schema_version) {
+        return None;
+    }
+    Some(envelope)
+}
+
 fn gate_identity_from_notification(
     notification: &NotificationWire,
 ) -> (Option<String>, Option<String>) {
-    let Some(request_path) = notification.action_data.get("request_path")
-    else {
+    let Some(envelope) = gate_envelope_from_notification(notification) else {
         return (None, None);
     };
-    let Ok(bytes) = std::fs::read(request_path) else {
-        return (None, None);
-    };
-    let Ok(envelope) = serde_json::from_slice::<GateEnvelopeWire>(&bytes)
-    else {
-        return (None, None);
-    };
-    if !READABLE_GATE_ENVELOPE_VERSIONS.contains(&envelope.schema_version) {
-        return (None, None);
-    }
     let request_hash = envelope
         .hashes
         .as_ref()
@@ -710,14 +713,28 @@ fn gate_identity_from_notification(
     }
 }
 
+fn user_question_items_from_request_path(
+    notification: &NotificationWire,
+) -> Vec<MobileQuestionItemWire> {
+    let Some(envelope) = gate_envelope_from_notification(notification) else {
+        return Vec::new();
+    };
+    let Some(payload) = envelope.payload.as_ref() else {
+        return Vec::new();
+    };
+    mobile_question_items_from_value(payload)
+}
+
 fn user_question_identity_from_notification(
     notification: &NotificationWire,
 ) -> (Option<String>, Option<String>, Vec<MobileQuestionItemWire>) {
     let (bundle_id, bundle_version) =
         gate_identity_from_notification(notification);
     if bundle_id.is_some() && bundle_version.is_some() {
-        let questions =
-            user_question_items_from_response_dir(notification, None);
+        let mut questions = user_question_items_from_request_path(notification);
+        if questions.is_empty() {
+            questions = user_question_items_from_response_dir(notification);
+        }
         return (bundle_id, bundle_version, questions);
     }
     let response_dir = notification.action_data.get("response_dir");
@@ -739,7 +756,6 @@ fn user_question_identity_from_notification(
 
 fn user_question_items_from_response_dir(
     notification: &NotificationWire,
-    _unused: Option<()>,
 ) -> Vec<MobileQuestionItemWire> {
     let response_dir = notification.action_data.get("response_dir");
     let Some(response_dir) = response_dir else {
@@ -991,20 +1007,9 @@ pub fn mobile_action_detail_from_notification(
 fn gate_branches_from_notification(
     notification: &NotificationWire,
 ) -> Vec<GateBranchWire> {
-    let Some(request_path) = notification.action_data.get("request_path")
-    else {
+    let Some(envelope) = gate_envelope_from_notification(notification) else {
         return Vec::new();
     };
-    let Ok(bytes) = std::fs::read(request_path) else {
-        return Vec::new();
-    };
-    let Ok(envelope) = serde_json::from_slice::<GateEnvelopeWire>(&bytes)
-    else {
-        return Vec::new();
-    };
-    if !READABLE_GATE_ENVELOPE_VERSIONS.contains(&envelope.schema_version) {
-        return Vec::new();
-    }
     let options_by_id: BTreeMap<String, GateOptionWire> = envelope
         .options
         .into_iter()
@@ -2287,6 +2292,160 @@ mod tests {
         let version =
             question_version_from_bytes(&serde_json::to_vec(&request).unwrap());
         assert!(version.starts_with("q1:"));
+    }
+
+    #[test]
+    fn user_question_v3_bundle_extracts_payload_questions_without_legacy_file()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let response_dir = tmp.path().join("empty_response_dir");
+        std::fs::create_dir_all(&response_dir).unwrap();
+        let request_path = tmp.path().join("request.json");
+        write_gate_request(
+            &request_path,
+            json!({
+                "schema_version": 3,
+                "request_id": "q-gate-v3",
+                "hashes": {"request": "req-hash-v3"},
+                "payload": {
+                    "questions": [
+                        {
+                            "header": "Mode",
+                            "question": "Which mode?",
+                            "multiSelect": false,
+                            "options": [
+                                {"id": "fast", "label": "Fast", "description": "Quick pass"},
+                                {"label": "Thorough"}
+                            ]
+                        },
+                        {
+                            "header": "Checks",
+                            "question": "Which checks?",
+                            "multi_select": true,
+                            "options": [
+                                {"id": "lint", "label": "Lint"},
+                                {"id": "unit", "label": "Unit"}
+                            ]
+                        }
+                    ]
+                },
+                "branches": [["submit"]],
+                "options": [],
+                "groups": []
+            }),
+        );
+        let notification = NotificationWire {
+            id: "notif-q-v3".to_string(),
+            action: Some("UserQuestion".to_string()),
+            action_data: _action_data(&[
+                ("request_path", request_path.to_str().unwrap()),
+                ("response_dir", response_dir.to_str().unwrap()),
+            ]),
+            ..Default::default()
+        };
+        let detail = mobile_action_detail_from_notification(
+            &notification,
+            MobileActionStateWire::Available,
+        );
+        match detail {
+            MobileActionDetailWire::UserQuestion {
+                gate_id,
+                gate_version,
+                questions,
+                question_count,
+                ..
+            } => {
+                assert_eq!(gate_id.as_deref(), Some("q-gate-v3"));
+                assert_eq!(gate_version.as_deref(), Some("v3:req-hash-v3"));
+                assert_eq!(question_count, 2);
+                assert_eq!(questions.len(), 2);
+                assert_eq!(questions[0].index, 0);
+                assert_eq!(questions[0].header.as_deref(), Some("Mode"));
+                assert_eq!(questions[0].question, "Which mode?");
+                assert!(!questions[0].multi_select);
+                assert_eq!(questions[0].options.len(), 2);
+                assert_eq!(questions[0].options[0].id.as_deref(), Some("fast"));
+                assert_eq!(questions[0].options[0].label, "Fast");
+                assert_eq!(
+                    questions[0].options[0].description.as_deref(),
+                    Some("Quick pass")
+                );
+                assert_eq!(questions[0].options[1].id, None);
+                assert_eq!(questions[0].options[1].label, "Thorough");
+                assert!(questions[1].multi_select);
+                assert_eq!(questions[1].options[0].id.as_deref(), Some("lint"));
+                assert_eq!(questions[1].options[1].id.as_deref(), Some("unit"));
+            }
+            _ => panic!("expected user question detail"),
+        }
+    }
+
+    #[test]
+    fn user_question_v3_bundle_falls_back_to_response_dir_when_payload_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let response_dir = tmp.path().join("legacy_response_dir");
+        std::fs::create_dir_all(&response_dir).unwrap();
+        std::fs::write(
+            response_dir.join("question_request.json"),
+            serde_json::to_vec(&json!({
+                "questions": [{
+                    "header": "Fallback",
+                    "question": "Use legacy?",
+                    "options": [{"id": "yes", "label": "Yes"}]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        for payload in [None, Some(json!({"questions": []}))] {
+            let request_path = tmp.path().join("request.json");
+            let mut envelope = json!({
+                "schema_version": 3,
+                "request_id": "q-gate-fallback",
+                "hashes": {"request": "req-hash-fallback"},
+                "branches": [],
+                "options": [],
+                "groups": []
+            });
+            if let Some(payload) = payload {
+                envelope["payload"] = payload;
+            }
+            write_gate_request(&request_path, envelope);
+
+            let notification = NotificationWire {
+                id: "notif-q-fallback".to_string(),
+                action: Some("UserQuestion".to_string()),
+                action_data: _action_data(&[
+                    ("request_path", request_path.to_str().unwrap()),
+                    ("response_dir", response_dir.to_str().unwrap()),
+                ]),
+                ..Default::default()
+            };
+            let detail = mobile_action_detail_from_notification(
+                &notification,
+                MobileActionStateWire::Available,
+            );
+            match detail {
+                MobileActionDetailWire::UserQuestion {
+                    gate_id,
+                    gate_version,
+                    questions,
+                    question_count,
+                    ..
+                } => {
+                    assert_eq!(gate_id.as_deref(), Some("q-gate-fallback"));
+                    assert_eq!(
+                        gate_version.as_deref(),
+                        Some("v3:req-hash-fallback")
+                    );
+                    assert_eq!(question_count, 1);
+                    assert_eq!(questions.len(), 1);
+                    assert_eq!(questions[0].question, "Use legacy?");
+                }
+                _ => panic!("expected user question detail"),
+            }
+        }
     }
 
     #[test]
