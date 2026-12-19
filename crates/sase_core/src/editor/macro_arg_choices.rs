@@ -349,6 +349,7 @@ mod tests {
             source_bucket: "test".to_string(),
             project: None,
             tags: Vec::new(),
+            task_dispatch: None,
             input_signature: None,
             inputs: case.inputs.iter().map(hint_from).collect(),
             content_preview: None,
@@ -748,6 +749,7 @@ mod tests {
             source_bucket: "test".to_string(),
             project: None,
             tags: Vec::new(),
+            task_dispatch: None,
             input_signature: None,
             inputs: vec![crate::MobileMacroInputWire {
                 name: "env".to_string(),

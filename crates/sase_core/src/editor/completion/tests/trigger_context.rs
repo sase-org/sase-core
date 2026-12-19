@@ -103,6 +103,7 @@ fn detects_narrow_argument_contexts() {
         source_bucket: "project".to_string(),
         project: None,
         tags: Vec::new(),
+        task_dispatch: None,
         input_signature: None,
         inputs: vec![MacroInputHint {
             name: "arg".to_string(),

@@ -1,11 +1,15 @@
 use serde_yaml::{Mapping, Value};
 use std::collections::{HashMap, HashSet};
 
+use crate::macro_catalog::{
+    is_jinja_identifier, parse_input_hints, parse_task_dispatch,
+    TASK_DISPATCH_FIELDS,
+};
 use crate::macro_input_types::{
-    check_closed_set_default, pyyaml_plain_scalar_is_non_string,
-    resolve_input_type, suggest_closest, unquoted_plain_scalar_choice_error,
-    validate_enum_choices_yaml, ChoiceIssueSeverity, InputChoice,
-    InputTypeRegistry,
+    check_closed_set_default, parse_bool_input,
+    pyyaml_plain_scalar_is_non_string, resolve_input_type, suggest_closest,
+    unquoted_plain_scalar_choice_error, validate_enum_choices_yaml,
+    ChoiceIssueSeverity, InputChoice, InputTypeRegistry,
 };
 use crate::model_validity::ModelValiditySnapshot;
 
@@ -22,8 +26,8 @@ use super::wire::{
 /// This is the field set the prompt frontmatter panel offers (macro `.md`
 /// parity). Descriptions are not duplicated here; they are sourced from
 /// [`TOP_LEVEL_FIELD_DOCS`] via [`top_level_field_doc`] so the panel and the
-/// hover/LSP guidance never drift. `keywords` is a valid macro field but is
-/// intentionally outside the ad-hoc prompt panel's parity set.
+/// hover/LSP guidance never drift. Macro metadata such as `keywords` and
+/// `task_dispatch` stays outside the ad-hoc prompt panel's field set.
 const PANEL_FIELD_SCHEMA: &[(
     &str,
     FrontmatterFieldKind,
@@ -77,6 +81,10 @@ const TOP_LEVEL_FIELD_DOCS: &[(&str, &str)] = &[
     (
         "input",
         "Declares named inputs accepted by this macro. Supports shortform mappings and longform sequences.",
+    ),
+    (
+        "task_dispatch",
+        "Declares a task launch contract. Map `prompt_input` and `bead_input` to the text and optional word inputs, set `delivery_kind` to `research`, list `output_stores`, and name the boolean `plan_arg` and `linker_args` controls.",
     ),
     (
         "tags",
@@ -266,10 +274,21 @@ pub(super) fn hover(
     }
 
     let index = FrontmatterSourceIndex::new(frontmatter.text);
-    let field = index.fields.iter().find(|field| {
+    let on_key = |field: &&KeyValueSource| {
         field.key_range.0 <= cursor && cursor < field.key_range.1
-    })?;
-    let description = top_level_field_doc(&field.key)?;
+    };
+    let nested;
+    let (field, description) =
+        if let Some(field) = index.fields.iter().find(on_key) {
+            (field, top_level_field_doc(&field.key)?)
+        } else {
+            nested = dispatch_fields(&index);
+            let field = nested.iter().find(on_key)?;
+            let (_, doc) = TASK_DISPATCH_FIELDS
+                .iter()
+                .find(|(name, _)| *name == field.key)?;
+            (field, *doc)
+        };
     let start = frontmatter.start + field.key_range.0;
     let end = frontmatter.start + field.key_range.1;
     Some(HoverPayload {
@@ -678,6 +697,7 @@ fn validate_frontmatter_value_with_snapshot(
     validate_local_section_keys(builder, mapping);
     validate_name(builder, mapping);
     validate_input_with_snapshot(builder, mapping, snapshot);
+    validate_dispatch(builder, mapping);
     validate_tags(builder, mapping);
     validate_description(builder, mapping);
     validate_skill(builder, mapping);
@@ -1585,7 +1605,7 @@ fn validate_input_default_with_snapshot(
         InputType::Text => true,
         InputType::Int => raw.parse::<i64>().is_ok(),
         InputType::Float => raw.parse::<f64>().is_ok(),
-        InputType::Bool => is_bool_spelling(&raw),
+        InputType::Bool => parse_bool_input(&raw).is_some(),
         InputType::Enum => true,
         InputType::Code => true,
     };
@@ -1790,6 +1810,66 @@ fn validate_longform_unknown_keys(
             ),
         );
     }
+}
+
+fn dispatch_fields(index: &FrontmatterSourceIndex) -> Vec<KeyValueSource> {
+    let Some(parent) = index.field("task_dispatch") else {
+        return Vec::new();
+    };
+    let text = &index.text[..parent.item_range.1];
+    let start = parent.value_range.0;
+    if text[start..].starts_with('{') {
+        return scan_flow_mapping_entries(text, 0, start);
+    }
+    let lines = frontmatter_lines(text);
+    let Some((line, indent)) = input_field_line(&lines, parent.key_range.0)
+    else {
+        return Vec::new();
+    };
+    scan_nested_block_fields(text, &lines[line + 1..], indent)
+}
+
+fn validate_dispatch(
+    builder: &mut FrontmatterDiagnosticBuilder<'_>,
+    mapping: &Mapping,
+) {
+    let Some(raw) = yaml_mapping_get(mapping, "task_dispatch") else {
+        return;
+    };
+    let inputs = yaml_mapping_get(mapping, "input")
+        .map(|value| parse_input_hints(value, &builder.registry))
+        .unwrap_or_default();
+    let Err(error) = parse_task_dispatch(raw, &inputs) else {
+        return;
+    };
+    let fields = dispatch_fields(&builder.index);
+    let range = if let Some(field) =
+        fields.iter().find(|field| field.key == error.field)
+    {
+        if !TASK_DISPATCH_FIELDS
+            .iter()
+            .any(|(name, _)| *name == field.key)
+        {
+            field.key_range
+        } else if let Some(i) = error.index {
+            sequence_item_ranges(builder, field)
+                .get(i)
+                .copied()
+                .unwrap_or(field.value_range)
+        } else {
+            field.value_range
+        }
+    } else if error.field.is_empty() && !raw.is_null() {
+        builder.field_value_range("task_dispatch")
+    } else {
+        builder.field_key_range("task_dispatch")
+    };
+    builder.push(
+        range,
+        DiagnosticSeverity::Error,
+        "invalid_macro_frontmatter_task_dispatch",
+        error.to_string(),
+    );
 }
 
 fn validate_tags(
@@ -2458,6 +2538,13 @@ fn flow_or_sequence_item_ranges(
     let Some(source) = builder.index.field(field) else {
         return Vec::new();
     };
+    sequence_item_ranges(builder, source)
+}
+
+fn sequence_item_ranges(
+    builder: &FrontmatterDiagnosticBuilder<'_>,
+    source: &KeyValueSource,
+) -> Vec<(usize, usize)> {
     let Some(raw) = input_inline_value(&builder.index.text, source) else {
         return block_sequence_item_ranges(
             &builder.index.text,
@@ -3165,24 +3252,8 @@ fn declared_type_name(input_type: InputType) -> &'static str {
     }
 }
 
-fn is_bool_spelling(raw: &str) -> bool {
-    matches!(
-        raw.to_ascii_lowercase().as_str(),
-        "true" | "1" | "yes" | "on" | "false" | "0" | "no" | "off"
-    )
-}
-
 fn is_referenceable_macro_name(name: &str) -> bool {
     name.split('/').all(is_jinja_identifier)
-}
-
-fn is_jinja_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 fn is_valid_snippet_trigger(trigger: &str) -> bool {

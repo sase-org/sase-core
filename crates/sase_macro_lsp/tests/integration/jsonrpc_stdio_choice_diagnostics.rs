@@ -58,6 +58,7 @@ impl HelperHostBridge for ChoiceDiagBridge {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: Some("(edition: brief|full)".to_string()),
                 inputs: vec![MobileMacroInputWire {
                     name: "edition".to_string(),

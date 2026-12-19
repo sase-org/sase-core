@@ -28,7 +28,9 @@ pub use resolve::{
     resolve_input_type, ResolveInputTypeError, ResolvedInputType,
 };
 pub use suggest::{did_you_mean_suffix, suggest_closest};
-pub use value::{check_closed_set_default, check_input_value};
+pub use value::{
+    check_closed_set_default, check_input_value, parse_bool_input,
+};
 
 #[cfg(test)]
 mod tests;

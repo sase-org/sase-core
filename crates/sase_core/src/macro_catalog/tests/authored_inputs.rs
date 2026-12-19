@@ -277,6 +277,7 @@ fn definition_range_prefers_macros_section() {
             local_macros: Vec::new(),
             source_path: Some("default_config".to_string()),
             tags: Default::default(),
+            task_dispatch: None,
             description: None,
         },
         bucket: "config".to_string(),

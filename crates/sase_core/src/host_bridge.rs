@@ -830,6 +830,8 @@ pub struct MobileMacroCatalogEntryWire {
     pub source_bucket: String,
     pub project: Option<String>,
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_dispatch: Option<crate::macro_catalog::TaskDispatchWire>,
     pub input_signature: Option<String>,
     #[serde(default)]
     pub inputs: Vec<MobileMacroInputWire>,
@@ -1102,6 +1104,7 @@ mod tests {
                     source_bucket: "builtin".to_string(),
                     project: None,
                     tags: vec!["beads".to_string()],
+                    task_dispatch: None,
                     input_signature: Some("bead_id".to_string()),
                     inputs: vec![MobileMacroInputWire {
                         name: "bead_id".to_string(),

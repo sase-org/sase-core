@@ -119,6 +119,7 @@ fn pseudo_sources_do_not_get_definition_paths() {
             local_macros: Vec::new(),
             source_path: Some("plugin:module/plugin.md".to_string()),
             tags: BTreeSet::new(),
+            task_dispatch: None,
             description: None,
         },
         bucket: "plugin".to_string(),

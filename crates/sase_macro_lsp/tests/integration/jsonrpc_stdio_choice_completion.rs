@@ -58,6 +58,7 @@ impl HelperHostBridge for ChoiceBridge {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: Some(
                     "(env: staging|prod, target=?: session|turn)".to_string(),
                 ),

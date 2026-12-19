@@ -785,6 +785,7 @@ pub(crate) fn state_for_helper_bridge(tmp: &TempDir) -> GatewayState {
                     source_bucket: "project".to_string(),
                     project: Some("sase".to_string()),
                     tags: vec!["changespec".to_string()],
+                    task_dispatch: None,
                     input_signature: Some("topic".to_string()),
                     inputs: vec![crate::wire::MobileMacroInputWire {
                         name: "topic".to_string(),

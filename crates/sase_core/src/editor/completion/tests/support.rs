@@ -38,6 +38,7 @@ pub(super) fn entries() -> Vec<MacroAssistEntry> {
             source_bucket: "builtin".to_string(),
             project: None,
             tags: vec![],
+            task_dispatch: None,
             input_signature: Some("(path: path, deep?: bool)".to_string()),
             inputs: vec![
                 MobileMacroInputWire {
@@ -85,6 +86,7 @@ pub(super) fn entries() -> Vec<MacroAssistEntry> {
             source_bucket: "project".to_string(),
             project: None,
             tags: vec![],
+            task_dispatch: None,
             input_signature: None,
             inputs: vec![],
             is_skill: false,
@@ -105,6 +107,7 @@ pub(super) fn entries() -> Vec<MacroAssistEntry> {
             source_bucket: "project".to_string(),
             project: None,
             tags: vec![],
+            task_dispatch: None,
             input_signature: None,
             inputs: vec![],
             is_skill: false,
@@ -125,6 +128,7 @@ pub(super) fn entries() -> Vec<MacroAssistEntry> {
             source_bucket: "builtin".to_string(),
             project: None,
             tags: vec![],
+            task_dispatch: None,
             input_signature: None,
             inputs: vec![],
             is_skill: true,

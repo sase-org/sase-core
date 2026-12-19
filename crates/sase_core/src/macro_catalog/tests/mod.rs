@@ -27,6 +27,7 @@ mod parsing;
 mod projects;
 mod skill_definition;
 mod snippets;
+mod task_dispatch;
 
 fn request() -> EditorMacroCatalogRequestWire {
     EditorMacroCatalogRequestWire {

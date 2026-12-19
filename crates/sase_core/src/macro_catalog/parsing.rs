@@ -6,15 +6,29 @@ use std::{
 
 use serde_yaml::Value;
 
+use crate::editor::MacroInputHint;
 use crate::macro_input_types::{
-    resolve_input_type, validate_enum_choices_yaml, InputTypeRegistry,
+    parse_bool_input, resolve_input_type, validate_enum_choices_yaml,
+    InputTypeRegistry,
 };
 use crate::{
     content_layout::{resolve_layout_candidates, CompatibleLayoutPathWire},
     list_project_records, DocumentSnapshot, EditorRange, MobileInputChoiceWire,
 };
 
+use super::entries::input_hint;
 use super::types::*;
+use super::{parse_task_dispatch, TaskDispatchWire};
+
+pub(crate) fn is_jinja_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 pub(super) fn resolve_compatible_read_path(
     compatible: &CompatibleLayoutPathWire,
     label: &str,
@@ -157,7 +171,11 @@ pub(super) fn load_macro_from_markdown(
         Ok(text) => text,
         Err(_) => return Ok(None),
     };
-    let (front_matter, body) = parse_front_matter(&text);
+    let (header, body) = split_front_matter(&text);
+    let front_matter = match header {
+        Some(yaml) => parse_definition_yaml(path, &yaml)?,
+        None => None,
+    };
     let name = front_matter
         .as_ref()
         .and_then(|data| mapping_get(data, "name"))
@@ -170,10 +188,11 @@ pub(super) fn load_macro_from_markdown(
     let Some(name) = name else {
         return Ok(None);
     };
-    let inputs = front_matter
+    let source_path = path.to_string_lossy().into_owned();
+    let (inputs, task_dispatch) = front_matter
         .as_ref()
-        .and_then(|data| mapping_get(data, "input"))
-        .map(|value| parse_inputs(value, registry))
+        .map(|data| inputs_and_dispatch(data, registry, &source_path))
+        .transpose()?
         .unwrap_or_default();
     let tags = front_matter
         .as_ref()
@@ -193,7 +212,6 @@ pub(super) fn load_macro_from_markdown(
         .as_ref()
         .and_then(|data| mapping_get(data, "snippet"))
         .and_then(parse_snippet);
-    let source_path = path.to_string_lossy().into_owned();
     let local_macros = front_matter
         .as_ref()
         .map(|data| {
@@ -213,6 +231,7 @@ pub(super) fn load_macro_from_markdown(
         local_macros,
         source_path: Some(source_path),
         tags,
+        task_dispatch,
         description,
         is_skill,
         skill_name: None,
@@ -241,7 +260,10 @@ pub(super) fn load_memory_note(
     let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
         return Ok(None);
     };
-    let (front_matter, body) = parse_front_matter(&text);
+    let (header, body) = split_front_matter(&text);
+    let front_matter = header.and_then(|yaml| {
+        serde_yaml::from_str::<serde_yaml::Mapping>(&yaml).ok()
+    });
     let declared_type = front_matter
         .as_ref()
         .and_then(|data| mapping_get(data, "type"))
@@ -262,7 +284,7 @@ pub(super) fn load_memory_note(
     }))
 }
 
-fn parse_front_matter(text: &str) -> (Option<serde_yaml::Mapping>, String) {
+fn split_front_matter(text: &str) -> (Option<String>, String) {
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("---") {
         return (None, text.to_string());
@@ -281,11 +303,25 @@ fn parse_front_matter(text: &str) -> (Option<serde_yaml::Mapping>, String) {
         return (None, text.to_string());
     }
     body_lines.extend(lines);
-    let front_matter = serde_yaml::from_str::<Value>(&yaml_lines.join("\n"))
-        .ok()
-        .and_then(|value| value.as_mapping().cloned())
-        .unwrap_or_default();
-    (Some(front_matter), body_lines.join("\n"))
+    (Some(yaml_lines.join("\n")), body_lines.join("\n"))
+}
+
+fn parse_definition_yaml(
+    path: &Path,
+    yaml: &str,
+) -> Result<Option<serde_yaml::Mapping>, MacroCatalogLoadError> {
+    // The catalog historically tolerates broken YAML. Never turn a broken
+    // dispatch declaration (including duplicate keys) into an ordinary macro.
+    match serde_yaml::from_str::<Value>(yaml) {
+        Ok(value) => Ok(value.as_mapping().cloned()),
+        Err(error) if yaml.contains("task_dispatch") => {
+            Err(MacroCatalogLoadError::Read(format!(
+                "invalid YAML with task_dispatch in {}: {error}",
+                path.display()
+            )))
+        }
+        Err(_) => Ok(None),
+    }
 }
 
 pub(super) fn load_yaml_mapping(
@@ -295,9 +331,7 @@ pub(super) fn load_yaml_mapping(
         Ok(text) => text,
         Err(_) => return Ok(None),
     };
-    Ok(serde_yaml::from_str::<Value>(&text)
-        .ok()
-        .and_then(|value| value.as_mapping().cloned()))
+    parse_definition_yaml(path, &text)
 }
 
 pub(super) fn load_workflow_from_yaml_file(
@@ -427,9 +461,9 @@ fn workflow_from_mapping(
         accept_legacy_xprompt_names,
         registry,
     )?;
-    let mut inputs = mapping_get(data, "input")
-        .map(|value| parse_inputs(value, registry))
-        .unwrap_or_default();
+    // A step output is never an authored dispatch input.
+    let (mut inputs, task_dispatch) =
+        inputs_and_dispatch(data, registry, source_path)?;
     let mut steps = Vec::new();
     if let Some(step_values) =
         mapping_get(data, "steps").and_then(Value::as_sequence)
@@ -455,7 +489,7 @@ fn workflow_from_mapping(
                 description: None,
                 required: true,
                 default_display: None,
-                default_snippet_value: None,
+                default_value: None,
                 is_step_input: true,
                 repeatable: false,
                 keyword_only: false,
@@ -472,6 +506,7 @@ fn workflow_from_mapping(
         local_macros,
         source_path: Some(source_path.to_string()),
         tags,
+        task_dispatch,
         description,
     })
 }
@@ -520,6 +555,7 @@ pub(super) fn macro_from_config_entry(
             local_macros: Vec::new(),
             source_path: Some(source_path.to_string()),
             tags: BTreeSet::new(),
+            task_dispatch: None,
             description: None,
             is_skill: false,
             skill_name: None,
@@ -543,12 +579,13 @@ pub(super) fn macro_from_config_entry(
         accept_legacy_xprompt_names,
         registry,
     )?;
+    let (inputs, task_dispatch) =
+        inputs_and_dispatch(data, registry, &nested_source)?;
     Ok(Some(CatalogMacro {
         name: name.to_string(),
         content,
-        inputs: mapping_get(data, "input")
-            .map(|value| parse_inputs(value, registry))
-            .unwrap_or_default(),
+        inputs,
+        task_dispatch,
         local_macros,
         source_path: Some(source_path.to_string()),
         tags: mapping_get(data, "tags")
@@ -577,8 +614,62 @@ pub(super) fn macro_to_workflow(xprompt: &CatalogMacro) -> CatalogWorkflow {
         local_macros: xprompt.local_macros.clone(),
         source_path: xprompt.source_path.clone(),
         tags: xprompt.tags.clone(),
+        task_dispatch: xprompt.task_dispatch.clone(),
         description: xprompt.description.clone(),
     }
+}
+
+fn inputs_and_dispatch(
+    data: &serde_yaml::Mapping,
+    registry: &InputTypeRegistry,
+    location: &str,
+) -> Result<(Vec<CatalogInput>, Option<TaskDispatchWire>), MacroCatalogLoadError>
+{
+    let mut inputs = mapping_get(data, "input")
+        .map(|value| parse_inputs(value, registry))
+        .unwrap_or_default();
+    let Some(value) = mapping_get(data, "task_dispatch") else {
+        return Ok((inputs, None));
+    };
+    // Check raw boolean defaults before string redaction. Only project
+    // normalized booleans, so a quoted false remains distinct from null.
+    let mut hints = input_hints(&inputs);
+    for (hint, input) in hints.iter_mut().zip(&inputs) {
+        if input.type_name == "bool" {
+            hint.default_display.clone_from(&input.default_value);
+        }
+    }
+    let dispatch = parse_task_dispatch(value, &hints).map_err(|error| {
+        MacroCatalogLoadError::InvalidTaskDispatch {
+            location: location.to_string(),
+            error,
+        }
+    })?;
+    for input in &mut inputs {
+        if input.type_name == "bool" {
+            input.default_display = input
+                .default_value
+                .as_deref()
+                .and_then(parse_bool_input)
+                .map(|value| value.to_string());
+        }
+    }
+    Ok((inputs, Some(dispatch)))
+}
+
+pub(crate) fn parse_input_hints(
+    value: &Value,
+    registry: &InputTypeRegistry,
+) -> Vec<MacroInputHint> {
+    input_hints(&parse_inputs(value, registry))
+}
+
+fn input_hints(inputs: &[CatalogInput]) -> Vec<MacroInputHint> {
+    inputs
+        .iter()
+        .enumerate()
+        .map(|(i, input)| input_hint(i, input))
+        .collect()
 }
 
 fn parse_inputs(
@@ -595,7 +686,7 @@ fn parse_inputs(
                     description,
                     required,
                     default_display,
-                    default_snippet_value,
+                    default_value,
                     named_type,
                     value_role,
                     resolved_choices,
@@ -613,7 +704,7 @@ fn parse_inputs(
                     description,
                     required,
                     default_display,
-                    default_snippet_value,
+                    default_value,
                     is_step_input: false,
                     repeatable: repeatable_input_value(raw),
                     keyword_only,
@@ -657,7 +748,7 @@ fn parse_inputs(
                     description,
                     required: default.is_none(),
                     default_display: default.and_then(default_display),
-                    default_snippet_value: default.map(snippet_default_value),
+                    default_value: default.and_then(scalar_default),
                     is_step_input: false,
                     repeatable: mapping_get(mapping, "repeatable")
                         .and_then(Value::as_bool)
@@ -680,7 +771,7 @@ struct ShortInputValue {
     description: Option<String>,
     required: bool,
     default_display: Option<String>,
-    default_snippet_value: Option<String>,
+    default_value: Option<String>,
     named_type: Option<String>,
     value_role: Option<String>,
     resolved_choices: Vec<MobileInputChoiceWire>,
@@ -707,7 +798,7 @@ fn parse_short_input_value(
             description,
             required: default.is_none(),
             default_display: default.and_then(default_display),
-            default_snippet_value: default.map(snippet_default_value),
+            default_value: default.and_then(scalar_default),
             named_type,
             value_role,
             resolved_choices,
@@ -726,7 +817,7 @@ fn parse_short_input_value(
             description: None,
             required: true,
             default_display: None,
-            default_snippet_value: None,
+            default_value: None,
             named_type,
             value_role,
             resolved_choices,
@@ -814,11 +905,8 @@ fn default_display(value: &Value) -> Option<String> {
     None
 }
 
-fn snippet_default_value(value: &Value) -> String {
-    if value.is_null() {
-        return String::new();
-    }
-    value_as_string(value).unwrap_or_default()
+fn scalar_default(value: &Value) -> Option<String> {
+    (!value.is_null()).then(|| value_as_string(value).unwrap_or_default())
 }
 
 fn parse_snippet(value: &Value) -> Option<CatalogSnippet> {
@@ -830,7 +918,7 @@ fn parse_snippet(value: &Value) -> Option<CatalogSnippet> {
         .map(|trigger| CatalogSnippet::Trigger(trigger.to_string()))
 }
 
-fn parse_tags(value: &Value) -> BTreeSet<String> {
+pub(crate) fn parse_tags(value: &Value) -> BTreeSet<String> {
     if let Some(raw) = value.as_str() {
         return raw
             .split(',')

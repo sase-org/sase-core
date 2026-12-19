@@ -27,6 +27,7 @@ fn gh_entry() -> MacroAssistEntry {
         source_bucket: "builtin".to_string(),
         project: None,
         tags: Vec::new(),
+        task_dispatch: None,
         input_signature: Some("(gh_ref: word)".to_string()),
         inputs: vec![MacroInputHint {
             name: "gh_ref".to_string(),

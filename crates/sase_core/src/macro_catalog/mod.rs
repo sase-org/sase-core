@@ -4,7 +4,15 @@ mod entries;
 mod loader;
 mod loader_sources;
 mod parsing;
+mod task_dispatch;
 mod types;
+
+pub(crate) use parsing::{is_jinja_identifier, parse_input_hints, parse_tags};
+pub(crate) use task_dispatch::parse_task_dispatch;
+pub use task_dispatch::{
+    validate_task_dispatch, TaskDispatchError, TaskDispatchWire,
+    TASK_DISPATCH_FIELDS,
+};
 
 pub use definition::resolve_macro_skill_definition;
 pub use entries::{

@@ -780,3 +780,36 @@ fn directive_contract_and_completion_bindings_return_plain_json_shapes() {
             }));
     });
 }
+
+#[test]
+fn registered_frontmatter_binding_validates_task_dispatch() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        register_editor_completion(&module).unwrap();
+        let validate = module.getattr("validate_frontmatter").unwrap();
+        let yaml = "input:
+  question: text
+  ticket: {type: word, default: null}
+  planning: {type: bool, default: false}
+  publish: {type: bool, default: null}
+task_dispatch:
+  prompt_input: question
+  bead_input: ticket
+  delivery_kind: research
+  output_stores: [research, agents]
+  plan_arg: planning
+  linker_args: [publish]";
+        let diagnostics = validate.call1((yaml,)).unwrap();
+        assert_eq!(diagnostics.len().unwrap(), 0);
+        let bad = yaml.replace("[publish]", "[planning]");
+        let diagnostics =
+            py_to_json_value(&validate.call1((bad,)).unwrap()).unwrap();
+        assert_eq!(
+            diagnostics[0]["code"],
+            "invalid_macro_frontmatter_task_dispatch"
+        );
+        assert_eq!(diagnostics[0]["severity"], "error");
+        assert_eq!(diagnostics[0]["range"]["start"]["character"], 16);
+    });
+}

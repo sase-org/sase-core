@@ -417,6 +417,8 @@ pub struct MacroAssistEntry {
     pub source_bucket: String,
     pub project: Option<String>,
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_dispatch: Option<crate::macro_catalog::TaskDispatchWire>,
     pub input_signature: Option<String>,
     pub inputs: Vec<MacroInputHint>,
     pub content_preview: Option<String>,

@@ -113,6 +113,7 @@ mod tests {
             source_bucket: "test".to_string(),
             project: None,
             tags: Vec::new(),
+            task_dispatch: None,
             input_signature: None,
             inputs: Vec::<MacroInputHint>::new(),
             content_preview: None,

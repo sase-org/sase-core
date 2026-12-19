@@ -45,6 +45,7 @@ fn entry(
         source_bucket: "builtin".to_string(),
         project: None,
         tags: Vec::new(),
+        task_dispatch: None,
         input_signature: None,
         inputs,
         is_skill: true,

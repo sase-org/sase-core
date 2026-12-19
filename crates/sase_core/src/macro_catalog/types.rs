@@ -50,6 +50,12 @@ pub enum MacroCatalogLoadError {
     RetiredAuthoredKey(String),
     #[error("malformed authored `macros` section in {0}; expected a mapping")]
     MalformedAuthoredSection(String),
+    #[error("invalid macro definition in {location}: {error}")]
+    InvalidTaskDispatch {
+        location: String,
+        #[source]
+        error: super::TaskDispatchError,
+    },
 }
 
 fn default_accept_legacy_xprompt_names() -> bool {
@@ -175,7 +181,9 @@ pub(super) struct CatalogInput {
     pub(super) description: Option<String>,
     pub(super) required: bool,
     pub(super) default_display: Option<String>,
-    pub(super) default_snippet_value: Option<String>,
+    /// Non-null scalar used for snippets and typed dispatch controls.
+    /// A null default remains distinguishable from omission via `required`.
+    pub(super) default_value: Option<String>,
     pub(super) is_step_input: bool,
     pub(super) repeatable: bool,
     pub(super) keyword_only: bool,
@@ -209,6 +217,7 @@ pub(super) struct CatalogWorkflow {
     pub(super) local_macros: Vec<CatalogMacro>,
     pub(super) source_path: Option<String>,
     pub(super) tags: BTreeSet<String>,
+    pub(super) task_dispatch: Option<super::TaskDispatchWire>,
     pub(super) description: Option<String>,
 }
 
@@ -220,6 +229,7 @@ pub(super) struct CatalogMacro {
     pub(super) local_macros: Vec<CatalogMacro>,
     pub(super) source_path: Option<String>,
     pub(super) tags: BTreeSet<String>,
+    pub(super) task_dispatch: Option<super::TaskDispatchWire>,
     pub(super) description: Option<String>,
     pub(super) is_skill: bool,
     pub(super) skill_name: Option<String>,

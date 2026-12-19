@@ -650,6 +650,7 @@ impl CatalogLoader {
                     local_macros: Vec::new(),
                     source_path: Some(display.into_owned()),
                     tags: BTreeSet::new(),
+                    task_dispatch: None,
                     description: note.description,
                     is_skill: false,
                     skill_name: None,

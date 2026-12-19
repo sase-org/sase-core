@@ -1277,6 +1277,7 @@ mod tests {
                 source_bucket: "plugin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: None,
                 inputs: Vec::new(),
                 is_skill: false,

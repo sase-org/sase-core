@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::editor::MacroInputHint;
 use crate::{
     content_layout::MEMORY_NAMESPACE_SEGMENT, EditorMacroCatalogRequestWire,
     EditorMacroCatalogResponseWire, EditorSnippetCatalogRequestWire,
@@ -347,6 +348,7 @@ pub(super) fn structured_entry(
         source_bucket: entry.bucket.clone(),
         project: entry.project.clone(),
         tags: entry.workflow.tags.iter().cloned().collect(),
+        task_dispatch: entry.workflow.task_dispatch.clone(),
         input_signature: format_inputs(&entry.workflow.inputs),
         inputs: structured_inputs(&entry.workflow.inputs),
         is_skill: entry.is_skill,
@@ -380,6 +382,25 @@ fn structured_inputs(inputs: &[CatalogInput]) -> Vec<MobileMacroInputWire> {
         .collect()
 }
 
+pub(super) fn input_hint(
+    position: usize,
+    input: &CatalogInput,
+) -> MacroInputHint {
+    MacroInputHint {
+        name: input.name.clone(),
+        r#type: input.type_name.clone(),
+        description: input.description.clone(),
+        required: input.required,
+        default_display: input.default_display.clone(),
+        position: position as u32,
+        repeatable: input.repeatable,
+        keyword_only: input.keyword_only,
+        choices: input.choices.clone(),
+        named_type: input.named_type.clone(),
+        value_role: input.value_role.clone(),
+    }
+}
+
 fn format_inputs(inputs: &[CatalogInput]) -> Option<String> {
     let rows = inputs
         .iter()
@@ -387,19 +408,7 @@ fn format_inputs(inputs: &[CatalogInput]) -> Option<String> {
         .map(|input| {
             let optional = if input.required { "" } else { "?" };
             let repeatable = if input.repeatable { "…" } else { "" };
-            let hint = crate::editor::wire::MacroInputHint {
-                name: input.name.clone(),
-                r#type: input.type_name.clone(),
-                description: input.description.clone(),
-                required: input.required,
-                default_display: input.default_display.clone(),
-                position: 0,
-                repeatable: input.repeatable,
-                keyword_only: input.keyword_only,
-                choices: input.choices.clone(),
-                named_type: input.named_type.clone(),
-                value_role: input.value_role.clone(),
-            };
+            let hint = input_hint(0, input);
             let label =
                 crate::editor::macro_arg_choices::macro_input_type_label(&hint);
             let keyword_only = if input.keyword_only { "=" } else { "" };
@@ -540,7 +549,7 @@ fn macro_to_snippet_template(
             tabstop += 1;
             value
         } else {
-            input.default_snippet_value.clone().unwrap_or_default()
+            input.default_value.clone().unwrap_or_default()
         };
         input_values.insert(input.name.as_str(), value);
     }

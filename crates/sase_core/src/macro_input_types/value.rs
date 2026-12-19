@@ -5,6 +5,15 @@ use super::{InputChoice, ResolvedInputType};
 
 const MAX_LISTED_CHOICES: usize = 8;
 
+/// Boolean spellings accepted by macro inputs and their defaults.
+pub fn parse_bool_input(raw: &str) -> Option<bool> {
+    match raw.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
 /// Check one element against a resolved closed set.
 ///
 /// With no choices this is a no-op. Matching is exact and case-sensitive;

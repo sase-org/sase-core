@@ -3,17 +3,19 @@ use serde_yaml::{Mapping, Value};
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+use crate::macro_catalog::{
+    is_jinja_identifier, parse_input_hints, parse_tags, parse_task_dispatch,
+};
 use crate::macro_input_types::{
-    check_input_value, resolve_input_type, suggest_closest,
-    validate_enum_choices_yaml, InputChoice, InputTypeRegistry,
-    ResolvedInputType,
+    check_input_value, parse_bool_input, suggest_closest, InputChoice,
+    InputTypeRegistry, ResolvedInputType,
 };
 use crate::model_validity::{classify_model_value, ModelValiditySnapshot};
 use crate::{
     content_layout::is_reserved_memory_reference, fenced_block_ranges,
     inline_code_ranges, parse_artifact_ref, prompt_literal_zone_ranges,
     resolve_artifact_ref, scan_artifact_refs, scan_directive_owned_fences,
-    ArtifactRefContextWire, ArtifactRefKindWire, MobileInputChoiceWire,
+    ArtifactRefContextWire, ArtifactRefKindWire,
 };
 
 use super::alternation::{scan_alternations, AlternationFormWire};
@@ -1202,10 +1204,7 @@ fn value_matches_input_type(value: &str, input: &MacroInputHint) -> bool {
         "text" => true,
         "int" | "integer" => value.parse::<i64>().is_ok(),
         "float" => value.parse::<f64>().is_ok(),
-        "bool" | "boolean" => matches!(
-            value.to_ascii_lowercase().as_str(),
-            "true" | "1" | "yes" | "on" | "false" | "0" | "no" | "off"
-        ),
+        "bool" | "boolean" => parse_bool_input(value).is_some(),
         "enum" => {
             input.choices.is_empty()
                 || input.choices.iter().any(|choice| choice.value == value)
@@ -1338,6 +1337,12 @@ fn local_macro_entry_from_config(
             .map(parse_local_inputs)
             .unwrap_or_default()
     };
+    let tags = value.get("tags").map(parse_tags).unwrap_or_default();
+    let task_dispatch = value
+        .get("task_dispatch")
+        .map(|raw| parse_task_dispatch(raw, &inputs))
+        .transpose()
+        .ok()?;
     let insertion = format!("#{name}");
     Some(MacroAssistEntry {
         name: name.to_string(),
@@ -1347,7 +1352,8 @@ fn local_macro_entry_from_config(
         kind: Some("local_macro".to_string()),
         source_bucket: "current_document".to_string(),
         project: None,
-        tags: Vec::new(),
+        tags: tags.into_iter().collect(),
+        task_dispatch,
         input_signature: None,
         inputs,
         content_preview: None,
@@ -1362,164 +1368,7 @@ fn local_macro_entry_from_config(
 }
 
 pub(crate) fn parse_local_inputs(value: &Value) -> Vec<MacroInputHint> {
-    if let Some(mapping) = value.as_mapping() {
-        return mapping
-            .iter()
-            .enumerate()
-            .filter_map(|(position, (name, raw))| {
-                let name = value_as_string(name)?;
-                let parsed = parse_short_input_hint(raw);
-                let declared = input_choices(raw);
-                let choices = if declared.is_empty() {
-                    parsed.resolved_choices
-                } else {
-                    declared
-                };
-                Some(MacroInputHint {
-                    name,
-                    r#type: parsed.type_name,
-                    description: input_description(raw),
-                    required: parsed.required,
-                    default_display: parsed.default_display,
-                    position: position as u32,
-                    repeatable: parsed.repeatable,
-                    keyword_only: parsed.keyword_only,
-                    choices,
-                    named_type: parsed.named_type,
-                    value_role: parsed.value_role,
-                })
-            })
-            .collect();
-    }
-    if let Some(sequence) = value.as_sequence() {
-        return sequence
-            .iter()
-            .enumerate()
-            .filter_map(|(position, item)| {
-                let mapping = item.as_mapping()?;
-                let name =
-                    mapping_get(mapping, "name").and_then(value_as_string)?;
-                let (type_name, named_type, value_role, resolved_choices) =
-                    mapping_get(mapping, "type")
-                        .and_then(value_as_string)
-                        .map(|raw| resolve_local_rich(&raw))
-                        .unwrap_or_else(|| {
-                            ("line".to_string(), None, None, Vec::new())
-                        });
-                let default = mapping_get(mapping, "default");
-                let declared = mapping_get(mapping, "choices")
-                    .map(parse_local_input_choices)
-                    .unwrap_or_default();
-                let choices = if declared.is_empty() {
-                    resolved_choices
-                } else {
-                    declared
-                };
-                Some(MacroInputHint {
-                    name,
-                    r#type: type_name,
-                    description: mapping_get(mapping, "description")
-                        .and_then(value_as_string),
-                    required: default.is_none(),
-                    default_display: default.and_then(default_display),
-                    position: position as u32,
-                    repeatable: mapping_get(mapping, "repeatable")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    keyword_only: mapping_get(mapping, "keyword_only")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    choices,
-                    named_type,
-                    value_role,
-                })
-            })
-            .collect();
-    }
-    Vec::new()
-}
-
-struct ParsedShortInputHint {
-    type_name: String,
-    required: bool,
-    default_display: Option<String>,
-    repeatable: bool,
-    keyword_only: bool,
-    named_type: Option<String>,
-    value_role: Option<String>,
-    resolved_choices: Vec<MobileInputChoiceWire>,
-}
-
-fn parse_short_input_hint(value: &Value) -> ParsedShortInputHint {
-    if let Some(mapping) = value.as_mapping() {
-        let (type_name, named_type, value_role, resolved_choices) =
-            mapping_get(mapping, "type")
-                .and_then(value_as_string)
-                .map(|raw| resolve_local_rich(&raw))
-                .unwrap_or_else(|| {
-                    ("line".to_string(), None, None, Vec::new())
-                });
-        let default = mapping_get(mapping, "default");
-        ParsedShortInputHint {
-            type_name,
-            required: default.is_none(),
-            default_display: default.and_then(default_display),
-            repeatable: mapping_get(mapping, "repeatable")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            keyword_only: mapping_get(mapping, "keyword_only")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            named_type,
-            value_role,
-            resolved_choices,
-        }
-    } else {
-        let (type_name, named_type, value_role, resolved_choices) =
-            resolve_local_rich(
-                &value_as_string(value).unwrap_or_else(|| "line".to_string()),
-            );
-        ParsedShortInputHint {
-            type_name,
-            required: true,
-            default_display: None,
-            repeatable: false,
-            keyword_only: false,
-            named_type,
-            value_role,
-            resolved_choices,
-        }
-    }
-}
-
-fn input_description(value: &Value) -> Option<String> {
-    value
-        .as_mapping()
-        .and_then(|mapping| mapping_get(mapping, "description"))
-        .and_then(value_as_string)
-}
-
-fn input_choices(value: &Value) -> Vec<MobileInputChoiceWire> {
-    value
-        .as_mapping()
-        .and_then(|mapping| mapping_get(mapping, "choices"))
-        .map(parse_local_input_choices)
-        .unwrap_or_default()
-}
-
-fn parse_local_input_choices(value: &Value) -> Vec<MobileInputChoiceWire> {
-    let Some(items) = value.as_sequence() else {
-        return Vec::new();
-    };
-    validate_enum_choices_yaml(items)
-        .choices
-        .into_iter()
-        .map(|choice| MobileInputChoiceWire {
-            value: choice.value,
-            label: choice.label,
-            description: choice.description,
-        })
-        .collect()
+    parse_input_hints(value, &registry_from_env())
 }
 
 fn registry_from_env() -> InputTypeRegistry {
@@ -1535,46 +1384,6 @@ fn registry_from_env() -> InputTypeRegistry {
     let (registry, _diagnostics) =
         crate::macro_input_types::load_plugin_input_type_registry(&files);
     registry
-}
-
-fn resolve_local_rich(
-    raw: &str,
-) -> (
-    String,
-    Option<String>,
-    Option<String>,
-    Vec<MobileInputChoiceWire>,
-) {
-    match resolve_input_type("input", raw, &registry_from_env()) {
-        Ok(resolved) => (
-            resolved.base,
-            resolved.named_type,
-            resolved.value_role,
-            resolved
-                .choices
-                .into_iter()
-                .map(|choice| MobileInputChoiceWire {
-                    value: choice.value,
-                    label: choice.label,
-                    description: choice.description,
-                })
-                .collect(),
-        ),
-        Err(_) => ("line".to_string(), None, None, Vec::new()),
-    }
-}
-
-pub(crate) fn default_display(value: &Value) -> Option<String> {
-    if value.is_null() || value.as_str().is_some() {
-        return None;
-    }
-    if let Some(value) = value.as_bool() {
-        return Some(if value { "true" } else { "false" }.to_string());
-    }
-    if let Some(value) = value.as_i64() {
-        return Some(value.to_string());
-    }
-    value.as_f64().map(|value| value.to_string())
 }
 
 pub(crate) fn frontmatter_mapping(text: &str) -> Option<Mapping> {
@@ -1629,15 +1438,6 @@ pub(crate) fn value_as_string(value: &Value) -> Option<String> {
 fn is_referenceable_macro_name(name: &str) -> bool {
     !is_reserved_memory_reference(name)
         && name.split('/').all(is_jinja_identifier)
-}
-
-fn is_jinja_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 fn push_diagnostic(
@@ -1777,6 +1577,7 @@ mod tests {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: None,
                 inputs: vec![],
                 content_preview: None,
@@ -1797,6 +1598,7 @@ mod tests {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: None,
                 inputs: vec![],
                 content_preview: None,
@@ -1817,6 +1619,7 @@ mod tests {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: None,
                 inputs: vec![],
                 content_preview: None,
@@ -1837,6 +1640,7 @@ mod tests {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: None,
                 inputs: vec![
                     input("path", "path", true, 0),
@@ -1861,6 +1665,7 @@ mod tests {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: None,
                 inputs: vec![input("bug_id", "int", true, 0)],
                 content_preview: None,
@@ -1881,6 +1686,7 @@ mod tests {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: None,
                 inputs: vec![input("arg", "word", true, 0)],
                 content_preview: None,
@@ -1901,6 +1707,7 @@ mod tests {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: None,
                 inputs: vec![repeatable_input("names", "agent", false, 0)],
                 content_preview: None,
@@ -1921,6 +1728,7 @@ mod tests {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: None,
                 inputs: vec![enum_input(
                     "edition",
@@ -1950,6 +1758,7 @@ mod tests {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: None,
                 inputs: vec![enum_input(
                     "edition",
@@ -2427,6 +2236,7 @@ mod tests {
             source_bucket: "builtin".to_string(),
             project: None,
             tags: Vec::new(),
+            task_dispatch: None,
             input_signature: None,
             inputs: vec![hint],
             content_preview: None,

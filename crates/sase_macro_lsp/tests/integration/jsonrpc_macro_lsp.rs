@@ -46,6 +46,7 @@ impl HelperHostBridge for FixtureBridge {
                 source_bucket: "builtin".to_string(),
                 project: None,
                 tags: Vec::new(),
+                task_dispatch: None,
                 input_signature: None,
                 inputs: vec![MobileMacroInputWire {
                     name: "path".to_string(),

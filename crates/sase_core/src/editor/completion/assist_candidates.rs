@@ -37,6 +37,7 @@ pub fn assist_entries_from_catalog(
                 source_bucket: entry.source_bucket.clone(),
                 project: entry.project.clone(),
                 tags: entry.tags.clone(),
+                task_dispatch: entry.task_dispatch.clone(),
                 input_signature: entry.input_signature.clone(),
                 inputs: entry
                     .inputs
