@@ -18,6 +18,8 @@ pub enum JinjaScopeKind {
     Prompt,
     /// A macro definition body.
     Macro,
+    /// A task's SASE block, including an unarmed draft.
+    SaseBlock,
 }
 
 /// Completion slot for the identifier token around the cursor.
@@ -76,6 +78,8 @@ pub enum JinjaAvailabilityRule {
     RunNeedsRepeat,
     /// A run variable defined only under `%wait`.
     RunNeedsWait,
+    /// A run variable defined only when a bead is bound to the run.
+    RunNeedsBead,
     /// Defined in `macro` scope only.
     MacroOnly,
     /// Defined in `macro` scope with truthy frontmatter `skill`.
@@ -238,6 +242,15 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&JinjaScopeKind::Macro).unwrap(),
             "\"macro\""
+        );
+        assert_eq!(
+            serde_json::to_string(&JinjaScopeKind::SaseBlock).unwrap(),
+            "\"sase_block\""
+        );
+        assert_eq!(
+            serde_json::to_string(&JinjaAvailabilityRule::RunNeedsBead)
+                .unwrap(),
+            "\"run_needs_bead\""
         );
         assert_eq!(
             serde_json::to_string(&JinjaCompletionSlotKind::None).unwrap(),

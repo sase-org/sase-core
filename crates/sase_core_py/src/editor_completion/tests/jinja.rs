@@ -70,6 +70,40 @@ fn jinja_completion_round_trip_inside_and_outside_tags() {
 }
 
 #[test]
+fn jinja_sase_block_accepts_drafts_and_exposes_the_bead_rule() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let request = jinja_request_dict(py, "{{ be }}", 5, "sase_block");
+        let completion = py_jinja_completion(py, request).unwrap();
+        let value = py_to_json_value(completion.bind(py)).unwrap();
+        let first = &value["items"][0];
+        assert_eq!(first["name"], "bead_id");
+        assert_eq!(first["availability"]["state"], "available");
+
+        let request =
+            jinja_scope_request_dict(py, "{{ bead_id }}", "sase_block");
+        let variables = py_jinja_scope_variables(py, request).unwrap();
+        let value = py_to_json_value(variables.bind(py)).unwrap();
+        assert!(value["known"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("bead_id")));
+
+        let catalog = py_jinja_catalog(py).unwrap();
+        let value = py_to_json_value(catalog.bind(py)).unwrap();
+        let bead = value["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "bead_id")
+            .unwrap();
+        assert_eq!(bead["availability_rule"], "run_needs_bead");
+        assert_eq!(bead["group"], "sase");
+        assert_eq!(bead["type_label"], "str");
+    });
+}
+
+#[test]
 fn jinja_bindings_are_registered_on_the_module() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {

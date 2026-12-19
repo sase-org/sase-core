@@ -31,8 +31,17 @@ const GROUP_JINJA: u32 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Availability {
     Available,
-    Conditional,
-    Unavailable,
+    Conditional(&'static str),
+    Unavailable(&'static str),
+}
+
+impl Availability {
+    pub(crate) fn hint(self) -> Option<&'static str> {
+        match self {
+            Self::Conditional(hint) => Some(hint),
+            _ => None,
+        }
+    }
 }
 
 /// Ranked completion for one cursor.
@@ -84,7 +93,7 @@ pub fn jinja_completion(
     apply_shadowing(&mut candidates);
     // Drop unavailable before matching; hover still resolves them.
     candidates.retain(|candidate| {
-        candidate.availability != Availability::Unavailable
+        !matches!(candidate.availability, Availability::Unavailable(_))
     });
     let prefix = slot.prefix.clone();
     let mut matched = Vec::new();
@@ -99,6 +108,11 @@ pub fn jinja_completion(
     }
     sort_candidates(&mut matched, &prefix);
     apply_legacy_ordering(&mut matched);
+    if req.scope == JinjaScopeKind::SaseBlock
+        && slot.slot == JinjaSlot::Variable
+    {
+        prioritize_block_bead(&mut matched);
+    }
     let shared_extension = shared_extension(&matched, &prefix);
     let items = matched
         .into_iter()
@@ -127,7 +141,6 @@ struct RawCandidate {
     default_display: Option<String>,
     choices: Vec<String>,
     availability: Availability,
-    availability_hint: Option<String>,
     legacy_for: Option<String>,
     closes: Option<String>,
     shadows: Option<String>,
@@ -142,6 +155,13 @@ struct RawCandidate {
 }
 
 impl RawCandidate {
+    fn is_builtin(&self) -> bool {
+        !matches!(
+            self.source,
+            JinjaCompletionSource::Input | JinjaCompletionSource::Local
+        )
+    }
+
     fn catalog_doc(
         &self,
         source_label: &'static str,
@@ -153,7 +173,7 @@ impl RawCandidate {
             source_label,
             summary: self.summary.as_deref().unwrap_or(""),
             documentation: self.catalog_documentation.as_deref().unwrap_or(""),
-            conditional_hint: self.availability_hint.as_deref(),
+            conditional_hint: self.availability.hint(),
             legacy_for: self.legacy_for.as_deref(),
             shadows: self.shadows.as_deref(),
         })
@@ -165,12 +185,11 @@ impl RawCandidate {
             Availability::Available => {
                 (JinjaAvailabilityState::Available, None)
             }
-            Availability::Conditional => (
-                JinjaAvailabilityState::Conditional,
-                self.availability_hint.clone(),
-            ),
-            Availability::Unavailable => {
-                (JinjaAvailabilityState::Available, None)
+            Availability::Conditional(hint) => {
+                (JinjaAvailabilityState::Conditional, Some(hint.to_string()))
+            }
+            Availability::Unavailable(_) => {
+                unreachable!("unavailable candidates were filtered out")
             }
         };
         JinjaCompletionItemWire {
@@ -321,7 +340,6 @@ fn variable_candidates(
             default_display: input.default_display.clone(),
             choices: input.choices.clone(),
             availability: Availability::Available,
-            availability_hint: None,
             legacy_for: None,
             closes: None,
             shadows: None,
@@ -354,14 +372,6 @@ fn variable_candidates(
         }
         let availability =
             evaluate_rule(variable.availability_rule, scope_kind, scope);
-        let (state, hint) = match &availability {
-            Availability::Available => (Availability::Available, None),
-            Availability::Conditional => (
-                Availability::Conditional,
-                Some(conditional_hint(variable.availability_rule, scope_kind)),
-            ),
-            Availability::Unavailable => (Availability::Unavailable, None),
-        };
         let group_rank = match variable.group {
             JinjaCompletionSource::Sase => GROUP_SASE,
             JinjaCompletionSource::Positional
@@ -381,8 +391,7 @@ fn variable_candidates(
             required: false,
             default_display: None,
             choices: Vec::new(),
-            availability: state,
-            availability_hint: hint,
+            availability,
             legacy_for: variable.legacy_for.clone(),
             closes: None,
             shadows: None,
@@ -416,7 +425,6 @@ fn variable_candidates(
                 default_display: None,
                 choices: Vec::new(),
                 availability: Availability::Available,
-                availability_hint: None,
                 legacy_for: None,
                 closes: None,
                 shadows: None,
@@ -444,7 +452,6 @@ fn variable_candidates(
             default_display: None,
             choices: Vec::new(),
             availability: Availability::Available,
-            availability_hint: None,
             legacy_for: None,
             closes: None,
             shadows: None,
@@ -506,7 +513,6 @@ fn local_candidate(
         default_display: None,
         choices: Vec::new(),
         availability: Availability::Available,
-        availability_hint: None,
         legacy_for: None,
         closes: None,
         shadows: None,
@@ -547,9 +553,10 @@ fn member_candidates(
         else {
             return Vec::new();
         };
-        if evaluate_rule(holder.availability_rule, scope_kind, scope)
-            == Availability::Unavailable
-        {
+        if matches!(
+            evaluate_rule(holder.availability_rule, scope_kind, scope),
+            Availability::Unavailable(_)
+        ) {
             return Vec::new();
         }
         return holder
@@ -568,7 +575,6 @@ fn member_candidates(
                 default_display: None,
                 choices: Vec::new(),
                 availability: Availability::Available,
-                availability_hint: None,
                 legacy_for: None,
                 closes: None,
                 shadows: None,
@@ -605,7 +611,6 @@ fn member_candidates(
                 default_display: None,
                 choices: Vec::new(),
                 availability: Availability::Available,
-                availability_hint: None,
                 legacy_for: None,
                 closes: None,
                 shadows: None,
@@ -647,7 +652,6 @@ fn filter_candidates() -> Vec<RawCandidate> {
                 default_display: None,
                 choices: Vec::new(),
                 availability: Availability::Available,
-                availability_hint: None,
                 legacy_for: None,
                 closes: None,
                 shadows: None,
@@ -682,7 +686,6 @@ fn test_candidates() -> Vec<RawCandidate> {
             default_display: None,
             choices: Vec::new(),
             availability: Availability::Available,
-            availability_hint: None,
             legacy_for: None,
             closes: None,
             shadows: None,
@@ -721,7 +724,6 @@ fn statement_candidates(scope: &JinjaDocumentScope) -> Vec<RawCandidate> {
             default_display: None,
             choices: Vec::new(),
             availability: Availability::Available,
-            availability_hint: None,
             legacy_for: None,
             closes: Some(block.keyword.clone()),
             shadows: None,
@@ -756,7 +758,6 @@ fn statement_candidates(scope: &JinjaDocumentScope) -> Vec<RawCandidate> {
                     default_display: None,
                     choices: Vec::new(),
                     availability: Availability::Available,
-                    availability_hint: None,
                     legacy_for: None,
                     closes: None,
                     shadows: None,
@@ -787,7 +788,6 @@ fn statement_candidates(scope: &JinjaDocumentScope) -> Vec<RawCandidate> {
                 default_display: None,
                 choices: Vec::new(),
                 availability: Availability::Available,
-                availability_hint: None,
                 legacy_for: None,
                 closes: None,
                 shadows: None,
@@ -823,7 +823,6 @@ fn statement_candidates(scope: &JinjaDocumentScope) -> Vec<RawCandidate> {
             default_display: None,
             choices: Vec::new(),
             availability: Availability::Available,
-            availability_hint: None,
             legacy_for: None,
             closes: None,
             shadows: None,
@@ -843,13 +842,7 @@ fn statement_candidates(scope: &JinjaDocumentScope) -> Vec<RawCandidate> {
 fn apply_shadowing(candidates: &mut Vec<RawCandidate>) {
     let mut builtin_names = HashSet::new();
     for candidate in candidates.iter() {
-        if matches!(
-            candidate.source,
-            JinjaCompletionSource::Sase
-                | JinjaCompletionSource::Positional
-                | JinjaCompletionSource::Provider
-                | JinjaCompletionSource::Jinja
-        ) {
+        if candidate.is_builtin() {
             builtin_names.insert(candidate.name.clone());
         }
     }
@@ -859,12 +852,7 @@ fn apply_shadowing(candidates: &mut Vec<RawCandidate>) {
         first_index.entry(candidate.name.clone()).or_insert(index);
     }
     for (name, winner) in &first_index {
-        if builtin_names.contains(name)
-            && matches!(
-                candidates[*winner].source,
-                JinjaCompletionSource::Input | JinjaCompletionSource::Local
-            )
-        {
+        if builtin_names.contains(name) && !candidates[*winner].is_builtin() {
             candidates[*winner].shadows = Some(name.clone());
         }
     }
@@ -890,11 +878,26 @@ fn sort_candidates(candidates: &mut [RawCandidate], prefix: &str) {
     });
 }
 
+// Promote only a matching builtin. Locals and inputs that precede the
+// first builtin keep their rank, including a shadowing bead_id.
+fn prioritize_block_bead(candidates: &mut [RawCandidate]) {
+    let Some(bead) = candidates.iter().position(|item| {
+        item.source == JinjaCompletionSource::Sase && item.name == "bead_id"
+    }) else {
+        return;
+    };
+    if let Some(first) =
+        candidates[..bead].iter().position(RawCandidate::is_builtin)
+    {
+        candidates[first..=bead].rotate_right(1);
+    }
+}
+
 fn availability_rank(availability: Availability) -> u32 {
     match availability {
         Availability::Available => 0,
-        Availability::Conditional => 1,
-        Availability::Unavailable => 2,
+        Availability::Conditional(_) => 1,
+        Availability::Unavailable(_) => 2,
     }
 }
 
@@ -974,124 +977,48 @@ fn common_prefix_case_insensitive(left: &str, right: &str) -> String {
     left[..end].to_string()
 }
 
+pub(crate) const MACRO_ONLY_REASON: &str = "Only defined in xprompt scope";
+
 pub(crate) fn evaluate_rule(
     rule: JinjaAvailabilityRule,
     scope_kind: JinjaScopeKind,
     scope: &JinjaDocumentScope,
 ) -> Availability {
-    let has_inputs = !scope.inputs.is_empty();
-    // Run rule: prompt documents that declare inputs render before any
-    // agent run exists, so run-time names are undefined (see sase-1dd).
-    if scope_kind == JinjaScopeKind::Prompt
-        && has_inputs
-        && matches!(
-            rule,
-            JinjaAvailabilityRule::Run
-                | JinjaAvailabilityRule::RunNeedsRepeat
-                | JinjaAvailabilityRule::RunNeedsWait
-        )
-    {
-        return Availability::Unavailable;
-    }
+    use Availability::{Available, Conditional, Unavailable};
+    use JinjaAvailabilityRule as Rule;
+
+    let is_macro = scope_kind == JinjaScopeKind::Macro;
     match rule {
-        JinjaAvailabilityRule::Always => Availability::Available,
-        JinjaAvailabilityRule::Run => Availability::Available,
-        JinjaAvailabilityRule::RunNeedsRepeat => {
-            if scope_kind == JinjaScopeKind::Prompt {
-                if scope.has_repeat {
-                    Availability::Available
-                } else {
-                    Availability::Conditional
-                }
-            } else {
-                Availability::Conditional
-            }
-        }
-        JinjaAvailabilityRule::RunNeedsWait => {
-            if scope_kind == JinjaScopeKind::Prompt {
-                if scope.has_wait {
-                    Availability::Available
-                } else {
-                    Availability::Conditional
-                }
-            } else {
-                Availability::Conditional
-            }
-        }
-        JinjaAvailabilityRule::MacroOnly => {
-            if scope_kind == JinjaScopeKind::Macro {
-                Availability::Available
-            } else {
-                Availability::Unavailable
-            }
-        }
-        JinjaAvailabilityRule::MacroSkillOnly => {
-            if scope_kind == JinjaScopeKind::Macro && scope.skill {
-                Availability::Available
-            } else {
-                Availability::Unavailable
-            }
-        }
+        Rule::Always => Available,
+        Rule::MacroOnly if is_macro => Available,
+        Rule::MacroOnly => Unavailable(MACRO_ONLY_REASON),
+        Rule::MacroSkillOnly if is_macro && scope.skill => Available,
+        Rule::MacroSkillOnly => Unavailable(
+            "Only defined in xprompt scope with truthy frontmatter `skill`",
+        ),
+        // Prompts with inputs render before any run variables exist.
+        _ if scope_kind == JinjaScopeKind::Prompt && !scope.inputs.is_empty() => Unavailable(
+            "Unavailable when the prompt declares inputs — it renders before any agent run exists",
+        ),
+        Rule::Run => Available,
+        // Blocks can be drafted before a bead exists.
+        Rule::RunNeedsBead if scope_kind == JinjaScopeKind::SaseBlock => Available,
+        Rule::RunNeedsBead => Conditional("Only defined when a bead is bound to the run"),
+        Rule::RunNeedsRepeat if is_macro => Conditional(
+            "Only defined when the launching prompt uses `%repeat`",
+        ),
+        Rule::RunNeedsRepeat if scope.has_repeat => Available,
+        Rule::RunNeedsRepeat => Conditional(
+            "Only defined under `%repeat` — add `%repeat:N`",
+        ),
+        Rule::RunNeedsWait if is_macro => Conditional(
+            "Only defined when the launching prompt uses `%wait`",
+        ),
+        Rule::RunNeedsWait if scope.has_wait => Available,
+        Rule::RunNeedsWait => Conditional(
+            "Only defined under `%wait` — add `%wait:<name>`",
+        ),
     }
-}
-
-pub(crate) fn conditional_hint(
-    rule: JinjaAvailabilityRule,
-    scope_kind: JinjaScopeKind,
-) -> String {
-    match rule {
-        JinjaAvailabilityRule::RunNeedsRepeat => {
-            if scope_kind == JinjaScopeKind::Prompt {
-                "Only defined under `%repeat` \u{2014} add `%repeat:N`"
-                    .to_string()
-            } else {
-                "Only defined when the launching prompt uses `%repeat`"
-                    .to_string()
-            }
-        }
-        JinjaAvailabilityRule::RunNeedsWait => {
-            if scope_kind == JinjaScopeKind::Prompt {
-                "Only defined under `%wait` \u{2014} add `%wait:<name>`"
-                    .to_string()
-            } else {
-                "Only defined when the launching prompt uses `%wait`"
-                    .to_string()
-            }
-        }
-        _ => String::new(),
-    }
-}
-
-pub(crate) fn unavailable_reason(
-    rule: JinjaAvailabilityRule,
-    scope_kind: JinjaScopeKind,
-    scope: &JinjaDocumentScope,
-) -> String {
-    if scope_kind == JinjaScopeKind::Prompt
-        && !scope.inputs.is_empty()
-        && matches!(
-            rule,
-            JinjaAvailabilityRule::Run
-                | JinjaAvailabilityRule::RunNeedsRepeat
-                | JinjaAvailabilityRule::RunNeedsWait
-        )
-    {
-        return "Unavailable when the prompt declares inputs \u{2014} it renders before any agent run exists"
-            .to_string();
-    }
-    match rule {
-        JinjaAvailabilityRule::MacroOnly => macro_only_reason(),
-        JinjaAvailabilityRule::MacroSkillOnly => skill_only_reason(),
-        _ => "Unavailable in this scope".to_string(),
-    }
-}
-
-pub(crate) fn macro_only_reason() -> String {
-    "Only defined in xprompt scope".to_string()
-}
-
-pub(crate) fn skill_only_reason() -> String {
-    "Only defined in xprompt scope with truthy frontmatter `skill`".to_string()
 }
 
 #[cfg(test)]
@@ -1133,6 +1060,54 @@ mod tests {
         let range = ordered.iter().position(|name| *name == "range").unwrap();
         assert!(topic < root, "{ordered:?}");
         assert!(root < range, "{ordered:?}");
+    }
+
+    #[test]
+    fn block_prioritizes_matching_bead_id_among_builtins() {
+        // Even "d" matches the bead ID as well as the Jinja global dict.
+        for text in ["{{ ", "#bd/work_task:{{ bea", "{{ d"] {
+            let req = request(text, text.len(), JinjaScopeKind::SaseBlock);
+            let completion = jinja_completion(&req).unwrap();
+            let item = &completion.items[0];
+            assert_eq!(item.name, "bead_id");
+            assert_eq!(item.source, JinjaCompletionSource::Sase);
+            assert_eq!(item.type_label.as_deref(), Some("str"));
+            assert_eq!(item.rank, 0);
+            assert_eq!(
+                item.availability.state,
+                JinjaAvailabilityState::Available
+            );
+            assert_eq!(item.availability.hint, None);
+        }
+        let text = "{% set topic = 1 %}{{ ";
+        let req = request(text, text.len(), JinjaScopeKind::SaseBlock);
+        let completion = jinja_completion(&req).unwrap();
+        assert_eq!(&names(&completion.items)[..2], &["topic", "bead_id"]);
+        let req = request("{{ ro", 5, JinjaScopeKind::SaseBlock);
+        assert!(
+            !names(&jinja_completion(&req).unwrap().items).contains(&"bead_id")
+        );
+    }
+
+    #[test]
+    fn declared_bead_id_shadows_the_builtin() {
+        for scope in [
+            JinjaScopeKind::Macro,
+            JinjaScopeKind::Prompt,
+            JinjaScopeKind::SaseBlock,
+        ] {
+            let mut req = request("{{ bead", 7, scope);
+            req.frontmatter = Some("input:\n  bead_id: word".to_string());
+            let completion = jinja_completion(&req).unwrap();
+            assert_eq!(names(&completion.items), ["bead_id"]);
+            let item = &completion.items[0];
+            assert_eq!(item.source, JinjaCompletionSource::Input);
+            assert_eq!(item.shadows.as_deref(), Some("bead_id"));
+            assert_eq!(
+                item.availability.state,
+                JinjaAvailabilityState::Available
+            );
+        }
     }
 
     #[test]
@@ -1207,18 +1182,37 @@ mod tests {
     }
 
     #[test]
-    fn repeat_makes_n_available() {
-        let text = "%repeat:2\n{{ }}";
-        let cursor = text.len() - 3;
-        let completion =
-            jinja_completion(&request(text, cursor, JinjaScopeKind::Prompt))
-                .unwrap();
-        let entry = completion
-            .items
-            .iter()
-            .find(|item| item.name == "n")
-            .unwrap();
-        assert_eq!(entry.availability.state, JinjaAvailabilityState::Available);
+    fn repeat_and_wait_are_independent_of_bead_binding() {
+        use JinjaAvailabilityState::{Available, Conditional};
+        let text = "%repeat:2\n%wait:build\n{{ ";
+        for (scope, directive_state, bead_state) in [
+            (JinjaScopeKind::Prompt, Available, Conditional),
+            (JinjaScopeKind::Macro, Conditional, Conditional),
+            (JinjaScopeKind::SaseBlock, Available, Available),
+        ] {
+            let req = request(text, text.len(), scope);
+            let completion = jinja_completion(&req).unwrap();
+            let availability = |name: &str| {
+                &completion
+                    .items
+                    .iter()
+                    .find(|item| item.name == name)
+                    .unwrap()
+                    .availability
+            };
+            for name in ["n", "N", "agents", "wait_chats"] {
+                assert_eq!(
+                    availability(name).state,
+                    directive_state,
+                    "{scope:?} {name}"
+                );
+            }
+            let bead = availability("bead_id");
+            assert_eq!(bead.state, bead_state);
+            if bead_state == Conditional {
+                assert!(bead.hint.as_deref().unwrap().contains("bound"));
+            }
+        }
     }
 
     #[test]
@@ -1229,6 +1223,7 @@ mod tests {
             jinja_completion(&request(text, cursor, JinjaScopeKind::Prompt))
                 .unwrap();
         assert!(!names(&completion.items).contains(&"patch_name"));
+        assert!(!names(&completion.items).contains(&"bead_id"));
         let scope_req = JinjaScopeRequestWire {
             text: text.to_string(),
             scope: JinjaScopeKind::Prompt,

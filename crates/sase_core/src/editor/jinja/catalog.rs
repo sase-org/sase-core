@@ -176,6 +176,17 @@ fn variables() -> Vec<JinjaCatalogVariableWire> {
             )
         },
         variable(
+            "bead_id",
+            "str",
+            JinjaCompletionSource::Sase,
+            "ID of the bead bound to this run. SASE drafts the bead when \
+             `#agent` arms the task.",
+            "A task's SASE block can reference the bead ID before the task \
+             is armed. Other runs supply it only when bound to a bead.\n\n\
+             Example: `{{ bead_id }}`",
+            JinjaAvailabilityRule::RunNeedsBead,
+        ),
+        variable(
             "_args",
             "list",
             JinjaCompletionSource::Positional,

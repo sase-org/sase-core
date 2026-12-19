@@ -8,9 +8,7 @@
 
 use std::collections::HashSet;
 
-use super::assist::{
-    evaluate_rule, macro_only_reason, unavailable_reason, Availability,
-};
+use super::assist::{evaluate_rule, Availability, MACRO_ONLY_REASON};
 use super::catalog::jinja_catalog;
 use super::scope::jinja_document_scope;
 use super::wire::{
@@ -44,12 +42,12 @@ pub fn jinja_scope_variables(
         let availability =
             evaluate_rule(variable.availability_rule, req.scope, &scope);
         match availability {
-            Availability::Available | Availability::Conditional => {
+            Availability::Available | Availability::Conditional(_) => {
                 if seen.insert(variable.name.clone()) {
                     known.push(variable.name.clone());
                 }
             }
-            Availability::Unavailable => {
+            Availability::Unavailable(reason) => {
                 // A declared input (or otherwise known name) wins over
                 // the builtin: never list a known name as unavailable.
                 if seen.contains(&variable.name) {
@@ -59,11 +57,7 @@ pub fn jinja_scope_variables(
                     &mut unavailable,
                     &mut unavailable_seen,
                     variable.name.clone(),
-                    unavailable_reason(
-                        variable.availability_rule,
-                        req.scope,
-                        &scope,
-                    ),
+                    reason,
                 );
             }
         }
@@ -87,7 +81,7 @@ pub fn jinja_scope_variables(
                 &mut unavailable,
                 &mut unavailable_seen,
                 "_args".to_string(),
-                macro_only_reason(),
+                MACRO_ONLY_REASON,
             );
         }
         for index in 1..=positional_count {
@@ -99,7 +93,7 @@ pub fn jinja_scope_variables(
                 &mut unavailable,
                 &mut unavailable_seen,
                 name,
-                macro_only_reason(),
+                MACRO_ONLY_REASON,
             );
         }
     }
@@ -122,10 +116,13 @@ fn push_unavailable(
     out: &mut Vec<JinjaUnavailableWire>,
     seen: &mut HashSet<String>,
     name: String,
-    reason: String,
+    reason: &str,
 ) {
     if seen.insert(name.clone()) {
-        out.push(JinjaUnavailableWire { name, reason });
+        out.push(JinjaUnavailableWire {
+            name,
+            reason: reason.to_string(),
+        });
     }
 }
 
@@ -147,6 +144,41 @@ mod tests {
     }
 
     #[test]
+    fn bead_id_is_known_once_in_drafts_and_conditional_scopes() {
+        for scope in [
+            JinjaScopeKind::SaseBlock,
+            JinjaScopeKind::Prompt,
+            JinjaScopeKind::Macro,
+        ] {
+            for frontmatter in
+                [None, Some("input:\n  bead_id: word".to_string())]
+            {
+                let variables = jinja_scope_variables(&JinjaScopeRequestWire {
+                    text: "{{ bead_id }}".to_string(),
+                    scope,
+                    frontmatter,
+                });
+                assert_eq!(
+                    variables
+                        .known
+                        .iter()
+                        .filter(|name| *name == "bead_id")
+                        .count(),
+                    1
+                );
+                assert!(!variables
+                    .unavailable
+                    .iter()
+                    .any(|entry| entry.name == "bead_id"));
+                assert_eq!(
+                    variables.positional_pattern,
+                    scope == JinjaScopeKind::Macro
+                );
+            }
+        }
+    }
+
+    #[test]
     fn prompt_with_inputs_lists_run_names_as_unavailable() {
         let variables = jinja_scope_variables(&JinjaScopeRequestWire {
             text: "---\ninput:\n  topic: word\n---\n{{ x }}".to_string(),
@@ -154,6 +186,12 @@ mod tests {
             frontmatter: None,
         });
         assert!(variables.known.contains(&"topic".to_string()));
+        assert!(!variables.known.iter().any(|name| name == "bead_id"));
+        assert!(variables
+            .unavailable
+            .iter()
+            .any(|entry| entry.name == "bead_id"
+                && entry.reason.contains("before any agent run")));
         assert!(variables
             .unavailable
             .iter()

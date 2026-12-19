@@ -4,9 +4,7 @@
 //! reason), a known member, a filter, or a test. Unknown names and
 //! statement positions yield `None`.
 
-use super::assist::{
-    conditional_hint, evaluate_rule, unavailable_reason, Availability,
-};
+use super::assist::{evaluate_rule, Availability, MACRO_ONLY_REASON};
 use super::catalog::jinja_catalog;
 use super::context::{jinja_completion_slot, JinjaSlot};
 use super::docs;
@@ -97,7 +95,7 @@ fn hover_variable(
             "positional",
             "Positional argument.",
             Some(&example),
-            &super::assist::macro_only_reason(),
+            MACRO_ONLY_REASON,
         ));
     }
     let catalog = jinja_catalog();
@@ -116,7 +114,7 @@ fn hover_variable(
             super::wire::JinjaCompletionSource::Jinja => "jinja",
         };
         match availability {
-            Availability::Available => {
+            Availability::Available | Availability::Conditional(_) => {
                 return Some(docs::catalog_variable_markdown(
                     &docs::CatalogVariableDoc {
                         name: token,
@@ -124,29 +122,13 @@ fn hover_variable(
                         source_label: source,
                         summary: &variable.summary,
                         documentation: &variable.documentation,
-                        conditional_hint: None,
+                        conditional_hint: availability.hint(),
                         legacy_for: variable.legacy_for.as_deref(),
                         shadows: None,
                     },
                 ));
             }
-            Availability::Conditional => {
-                let hint =
-                    conditional_hint(variable.availability_rule, req.scope);
-                return Some(docs::catalog_variable_markdown(
-                    &docs::CatalogVariableDoc {
-                        name: token,
-                        type_label: &variable.type_label,
-                        source_label: source,
-                        summary: &variable.summary,
-                        documentation: &variable.documentation,
-                        conditional_hint: Some(&hint),
-                        legacy_for: variable.legacy_for.as_deref(),
-                        shadows: None,
-                    },
-                ));
-            }
-            Availability::Unavailable => {
+            Availability::Unavailable(reason) => {
                 let example = docs_example(&variable.documentation)
                     .unwrap_or_else(|| format!("{{{{ {token} }}}}"));
                 return Some(docs::unavailable_markdown(
@@ -155,11 +137,7 @@ fn hover_variable(
                     source,
                     &variable.summary,
                     Some(&example),
-                    &unavailable_reason(
-                        variable.availability_rule,
-                        req.scope,
-                        &scope,
-                    ),
+                    reason,
                 ));
             }
         }
@@ -330,6 +308,39 @@ mod tests {
             line: 0,
             character: 0,
         };
+    }
+
+    #[test]
+    fn bead_hover_explains_drafts_and_run_binding() {
+        let text = "#bd/work_task:{{ bead_id }}";
+        let cursor = text.find("bead_id").unwrap() + 2;
+        let block = hover_at(text, cursor, JinjaScopeKind::SaseBlock).unwrap();
+        assert!(block.markdown.contains("**bead_id** `str`"));
+        assert!(block.markdown.contains("bound to this run"));
+        assert!(block.markdown.contains("`#agent`"));
+        assert!(block.markdown.contains("{{ bead_id }}"));
+        assert!(!block.markdown.contains('⚠'));
+        for scope in [JinjaScopeKind::Prompt, JinjaScopeKind::Macro] {
+            let hover = hover_at(text, cursor, scope).unwrap();
+            assert!(hover
+                .markdown
+                .contains("Only defined when a bead is bound"));
+        }
+    }
+
+    #[test]
+    fn prompt_bead_hover_respects_pre_run_inputs_and_shadowing() {
+        let text = "---\ninput:\n  topic: word\n---\n{{ bead_id }}";
+        let cursor = text.rfind("bead_id").unwrap();
+        let hover = hover_at(text, cursor, JinjaScopeKind::Prompt).unwrap();
+        assert!(hover.markdown.contains("before any agent run"));
+
+        let text = text.replace("topic", "bead_id");
+        let cursor = text.rfind("bead_id").unwrap();
+        let hover = hover_at(&text, cursor, JinjaScopeKind::Prompt).unwrap();
+        assert!(hover.markdown.contains("`word`"));
+        assert!(hover.markdown.contains("Shadows the sase built-in"));
+        assert!(!hover.markdown.contains('⚠'));
     }
 
     #[test]
