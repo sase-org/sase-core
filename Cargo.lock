@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "sase_core"
-version = "0.46.12"
+version = "0.46.13"
 dependencies = [
  "aho-corasick",
  "chrono",
@@ -1988,7 +1988,7 @@ dependencies = [
 
 [[package]]
 name = "sase_core_py"
-version = "0.46.12"
+version = "0.46.13"
 dependencies = [
  "libc",
  "pyo3",
@@ -2003,7 +2003,7 @@ dependencies = [
 
 [[package]]
 name = "sase_gateway"
-version = "0.46.12"
+version = "0.46.13"
 dependencies = [
  "async-stream",
  "axum",
@@ -2034,7 +2034,7 @@ dependencies = [
 
 [[package]]
 name = "sase_macro_lsp"
-version = "0.46.12"
+version = "0.46.13"
 dependencies = [
  "lsp-types",
  "sase_core",

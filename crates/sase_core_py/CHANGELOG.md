@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.13](https://github.com/sase-org/sase-core/compare/v0.46.12...v0.46.13) - 2026-12-19
+
+### Added
+
+- *(agent-scan)* classify host completion with pending gate kind
+- *(beads)* support initial note attachments and trusted task-image imports
+
+### Fixed
+
+- *(snippets)* omit cursor offset on stopless snippet expansions
+- *(core)* recognize live project workers and prove in-progress reservations
+
 ## [0.46.10](https://github.com/sase-org/sase-core/compare/v0.46.9...v0.46.10) - 2026-12-19
 
 ### Added
