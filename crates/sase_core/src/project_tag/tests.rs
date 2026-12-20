@@ -735,3 +735,24 @@ fn accept_keeps_alternation_branches_intact() {
         "+sase %{+notes | +bob-cli}"
     );
 }
+
+#[test]
+fn parse_tag_at_requires_plus_precondition() {
+    use super::scan::parse_tag_at;
+    assert!(parse_tag_at("ore", 0).is_none());
+    assert!(parse_tag_at("日本語", 0).is_none());
+    assert!(parse_tag_at("", 0).is_none());
+    assert!(parse_tag_at("+sase do", 0).is_some());
+    assert!(parse_tag_at("x+sase", 1).is_none());
+}
+
+#[test]
+fn clan_summary_with_multibyte_does_not_panic() {
+    use super::prompt_start::prompt_start;
+    use super::prompt_start::prompt_start_context;
+    let text = "%clan(x):: summary line\n日本語 more\n+sase do it";
+    let context = prompt_start_context(text);
+    let _ = prompt_start(text, &context, 0, text.len());
+    let tags = scan_project_tags(text);
+    assert!(tags.iter().any(|span| span.name == "sase"));
+}

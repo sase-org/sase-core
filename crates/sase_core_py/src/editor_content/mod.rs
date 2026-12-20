@@ -11,9 +11,11 @@ use sase_core::editor::sase_block::{
     analyze_sase_block_request as core_analyze_sase_block,
     SaseBlockAnalyzeRequestWire, SASE_BLOCK_ANALYSIS_WIRE_SCHEMA_VERSION,
 };
+use sase_core::editor::wire::MacroInputHint;
 use sase_core::editor::{
     scan_alternations as core_scan_alternations, AlternationFormWire,
 };
+use sase_core::macro_catalog::parse_task_dispatch as core_parse_task_dispatch;
 use sase_core::prompt_stash::{
     purge_prompt_stash as core_purge_prompt_stash,
     read_prompt_stash_archive as core_read_prompt_stash_archive,
@@ -824,6 +826,49 @@ fn py_analyze_sase_block<'py>(
     serialize_to_py(py, &analysis)
 }
 
+/// Validate a `task_dispatch` declaration with core parsing rules.
+///
+/// The request carries the raw `task_dispatch` value (any JSON value) and the
+/// macro's input hints in `MacroInputHint` shape. An absent (`null`/missing)
+/// declaration is not an error and returns `None`; otherwise the normalized
+/// `TaskDispatchWire` dict is returned, or `ValueError` is raised with the
+/// same message the catalog loader reports.
+#[pyfunction]
+#[pyo3(name = "validate_task_dispatch")]
+fn py_validate_task_dispatch<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request_value = py_to_json_value(request.as_any())?;
+    let raw = request_value.get("task_dispatch").cloned();
+    let inputs_value = request_value
+        .get("inputs")
+        .cloned()
+        .unwrap_or(serde_json::Value::Array(Vec::new()));
+    let inputs: Vec<MacroInputHint> = serde_json::from_value(inputs_value)
+        .map_err(|error| {
+            PyValueError::new_err(format!(
+                "request inputs are not valid MacroInputHint dicts: {error}"
+            ))
+        })?;
+    let Some(raw) = raw else {
+        return Ok(py.None().into());
+    };
+    if raw.is_null() {
+        return Ok(py.None().into());
+    }
+    let yaml_value: serde_yaml::Value =
+        serde_json::from_value(raw).map_err(|error| {
+            PyValueError::new_err(format!(
+                "task_dispatch value is not valid: {error}"
+            ))
+        })?;
+    match core_parse_task_dispatch(&yaml_value, &inputs) {
+        Ok(wire) => serialize_to_py(py, &wire),
+        Err(error) => Err(PyValueError::new_err(error.to_string())),
+    }
+}
+
 /// Scan `text` for alternations, returning record dicts with Python
 /// code-point offsets.
 ///
@@ -946,6 +991,7 @@ pub(crate) fn register_editor_content(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(py_analyze_sase_block, m)?)?;
+    m.add_function(wrap_pyfunction!(py_validate_task_dispatch, m)?)?;
     m.add_function(wrap_pyfunction!(py_alternation_scan, m)?)?;
     Ok(())
 }

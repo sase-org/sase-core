@@ -750,3 +750,73 @@ fn analyze_sase_block_binding_round_trips_fixtures() {
         );
     });
 }
+
+fn dispatch_inputs(short: bool) -> serde_json::Value {
+    let mut inputs = vec![
+        serde_json::json!({"name": "prompt", "type": "text", "required": true, "default_display": null, "position": 0, "repeatable": false, "keyword_only": false, "choices": []}),
+        serde_json::json!({"name": "bead_id", "type": "word", "required": false, "default_display": "null", "position": 1, "repeatable": false, "keyword_only": false, "choices": []}),
+        serde_json::json!({"name": "plan", "type": "bool", "required": false, "default_display": "false", "position": 2, "repeatable": false, "keyword_only": false, "choices": []}),
+        serde_json::json!({"name": "linker", "type": "bool", "required": false, "default_display": "false", "position": 3, "repeatable": false, "keyword_only": false, "choices": []}),
+    ];
+    if !short {
+        inputs.push(serde_json::json!({"name": "image", "type": "bool", "required": false, "default_display": "false", "position": 4, "repeatable": false, "keyword_only": false, "choices": []}));
+        inputs.push(serde_json::json!({"name": "diagrams", "type": "bool", "required": false, "default_display": null, "position": 5, "repeatable": false, "keyword_only": false, "choices": []}));
+        inputs.push(serde_json::json!({"name": "audio", "type": "bool", "required": false, "default_display": "false", "position": 6, "repeatable": false, "keyword_only": false, "choices": []}));
+    }
+    serde_json::Value::Array(inputs)
+}
+
+#[test]
+fn validate_task_dispatch_binding_round_trips() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        register_editor_content(&module).unwrap();
+        assert!(module.hasattr("validate_task_dispatch").unwrap());
+        let validate = module.getattr("validate_task_dispatch").unwrap();
+
+        let call = |dispatch: serde_json::Value, inputs: serde_json::Value| {
+            let request = json_value_to_py(py, &serde_json::json!({"task_dispatch": dispatch, "inputs": inputs})).unwrap();
+            validate.call1((request.bind(py).downcast::<PyDict>().unwrap(),))
+        };
+
+        let good = serde_json::json!({"prompt_input": "prompt", "bead_input": "bead_id", "delivery_kind": "research", "output_stores": ["research", "agents"], "plan_arg": "plan", "linker_args": ["linker"]});
+        let out = call(good, dispatch_inputs(true)).unwrap();
+        let out = py_to_json_value(&out).unwrap();
+        assert_eq!(out["delivery_kind"], serde_json::json!("research"));
+
+        // Nullable diagrams default is accepted.
+        let out = call(serde_json::json!({"prompt_input": "prompt", "bead_input": "bead_id", "delivery_kind": "research", "output_stores": ["research"], "plan_arg": "plan", "linker_args": ["linker"]}), dispatch_inputs(false)).unwrap();
+        let out = py_to_json_value(&out).unwrap();
+        assert_eq!(out["prompt_input"], serde_json::json!("prompt"));
+
+        // Absent declaration is not an error.
+        let request = json_value_to_py(
+            py,
+            &serde_json::json!({"inputs": dispatch_inputs(true)}),
+        )
+        .unwrap();
+        let out = validate
+            .call1((request.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        assert!(out.is_none());
+        let request = json_value_to_py(py, &serde_json::json!({"task_dispatch": null, "inputs": dispatch_inputs(true)})).unwrap();
+        let out = validate
+            .call1((request.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        assert!(out.is_none());
+
+        // Error cases raise with core messages.
+        for bad in [
+            serde_json::json!({"prompt_input": "prompt"}),
+            serde_json::json!({"prompt_input": "prompt", "bead_input": "bead_id", "delivery_kind": "research", "output_stores": ["research"], "plan_arg": "plan", "linker_args": ["linker", "linker"]}),
+            serde_json::json!({"prompt_input": "prompt", "bead_input": "bead_id", "delivery_kind": "wrong", "output_stores": ["research"], "plan_arg": "plan", "linker_args": ["linker"]}),
+            serde_json::json!({"prompt_input": "prompt", "bead_input": "bead_id", "delivery_kind": "research", "output_stores": ["other"], "plan_arg": "plan", "linker_args": ["linker"]}),
+            serde_json::json!({"prompt_input": "missing", "bead_input": "bead_id", "delivery_kind": "research", "output_stores": ["research"], "plan_arg": "plan", "linker_args": ["linker"]}),
+            serde_json::json!({"prompt_input": "prompt", "bead_input": "bead_id", "delivery_kind": "research", "output_stores": ["research"], "plan_arg": "plan", "linker_args": ["plan"]}),
+            serde_json::json!("not-a-mapping"),
+        ] {
+            assert!(call(bad, dispatch_inputs(true)).is_err());
+        }
+    });
+}

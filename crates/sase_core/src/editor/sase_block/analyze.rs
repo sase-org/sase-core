@@ -268,7 +268,7 @@ fn resolve_macro(
 ) -> SaseBlockResolvedMacroWire {
     let entry = catalog.iter().find(|entry| entry.name == call.name);
     let is_planning_marker = PLANNING_MARKERS.contains(&call.name.as_str());
-    let is_worker = is_worker(entry, &call.name);
+    let is_worker = is_worker(entry, &call.name, has_catalog);
     let task_dispatch = entry.and_then(|entry| entry.task_dispatch.clone());
     let is_dispatch = task_dispatch.is_some();
     let tags = entry.map(|entry| entry.tags.clone()).unwrap_or_default();
@@ -308,9 +308,16 @@ fn resolve_macro(
     }
 }
 
-fn is_worker(entry: Option<&MacroAssistEntry>, name: &str) -> bool {
+fn is_worker(
+    entry: Option<&MacroAssistEntry>,
+    name: &str,
+    has_catalog: bool,
+) -> bool {
     if name == BOB_WORKFLOW {
-        return true;
+        if !has_catalog {
+            return true;
+        }
+        return entry.is_some();
     }
     entry.is_some_and(|entry| entry.tags.iter().any(|tag| tag == WORK_TASK_TAG))
 }
@@ -327,8 +334,9 @@ fn dispatch_facts(
     let Some(dispatch) = dispatch else {
         return (None, None, sets_model, true);
     };
-    let prompt_omitted =
-        supplied_arg(call, entry, &dispatch.prompt_input).is_none();
+    let prompt_omitted = supplied_arg(call, entry, &dispatch.prompt_input)
+        .is_none()
+        && !framing_supplies_input(call, entry, &dispatch.prompt_input);
     let plan_requested = infer_bool_arg(call, entry, &dispatch.plan_arg);
     let linker_flags = dispatch
         .linker_args
@@ -422,6 +430,23 @@ fn supplied_arg<'a>(
     None
 }
 
+fn framing_supplies_input(
+    call: &SaseBlockCallWire,
+    entry: &MacroAssistEntry,
+    name: &str,
+) -> bool {
+    if call.framing.is_none() {
+        return false;
+    }
+    let positional = call.args.iter().filter(|arg| arg.name.is_none()).count();
+    entry
+        .inputs
+        .iter()
+        .filter(|input| !input.keyword_only)
+        .nth(positional)
+        .is_some_and(|input| input.name == name)
+}
+
 fn input_for_arg<'a>(
     call: &SaseBlockCallWire,
     entry: &'a MacroAssistEntry,
@@ -494,25 +519,13 @@ fn push_project_diagnostics(
         .iter()
         .filter(|project| project.leading)
         .collect::<Vec<_>>();
-    let mut leading_identities = Vec::new();
-    for project in &leading {
-        let identity = project
-            .identity
-            .clone()
-            .unwrap_or_else(|| format!("raw:{}", project.target));
-        if !leading_identities.contains(&identity) {
-            leading_identities.push(identity);
-        }
-    }
-    if leading_identities.len() > 1 {
-        if let Some(project) = leading.get(1) {
-            diagnostics.push(EditorDiagnostic::new(
-                project.range,
-                DiagnosticSeverity::Error,
-                "multiple_leading_overrides",
-                "A SASE block may have at most one leading project override.",
-            ));
-        }
+    for project in leading.iter().skip(1) {
+        diagnostics.push(EditorDiagnostic::new(
+            project.range,
+            DiagnosticSeverity::Error,
+            "multiple_leading_overrides",
+            "A SASE block may have at most one leading project override.",
+        ));
     }
     for project in top_level {
         if !project.leading {
@@ -580,7 +593,6 @@ fn push_macro_diagnostics(
     }
     for macro_call in macros {
         let known = PLANNING_MARKERS.contains(&macro_call.name.as_str())
-            || macro_call.name == BOB_WORKFLOW
             || macro_call.resolved_name.is_some();
         if !known {
             diagnostics.push(EditorDiagnostic::new(
@@ -647,21 +659,31 @@ fn entry_for_validation(entry: &MacroAssistEntry) -> MacroAssistEntry {
 }
 
 fn parsed_call(call: &SaseBlockResolvedMacroWire) -> ParsedMacroCall {
+    let mut args: Vec<ParsedMacroArg> = call
+        .args
+        .iter()
+        .map(|arg| ParsedMacroArg {
+            name: arg.name.as_ref().map(|name| ParsedMacroArgName {
+                value: name.clone(),
+                // The wire carries only the value span, so name diagnostics
+                // fall back to it where a distinct name span is unavailable.
+                span: (arg.start, arg.end),
+            }),
+            value: arg.value.clone(),
+            value_span: (arg.start, arg.end),
+        })
+        .collect();
+    if let Some(framing) = &call.framing {
+        args.push(ParsedMacroArg {
+            name: None,
+            value: framing.text.clone(),
+            value_span: (framing.start, framing.end),
+        });
+    }
     ParsedMacroCall {
         name: call.name.clone(),
         name_span: (call.name_start, call.name_end),
-        args: call
-            .args
-            .iter()
-            .map(|arg| ParsedMacroArg {
-                name: arg.name.as_ref().map(|name| ParsedMacroArgName {
-                    value: name.clone(),
-                    span: (arg.start, arg.end),
-                }),
-                value: arg.value.clone(),
-                value_span: (arg.start, arg.end),
-            })
-            .collect(),
+        args,
         syntax: match call.syntax {
             SaseBlockCallSyntaxWire::None => MacroArgSyntax::None,
             SaseBlockCallSyntaxWire::Plus => MacroArgSyntax::Plus,

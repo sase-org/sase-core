@@ -1998,6 +1998,7 @@ dependencies = [
  "sase_workspace_hack",
  "serde",
  "serde_json",
+ "serde_yaml",
  "tempfile",
 ]
 

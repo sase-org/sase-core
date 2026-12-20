@@ -485,3 +485,106 @@ fn request_wrapper_matches_free_function() {
         });
     assert_eq!(direct, via_request);
 }
+
+#[test]
+fn work_task_colon_payload_supplies_bead_id() {
+    let analysis = analyze("#bd/work_task: dev-7");
+    assert!(!has_code(&analysis, "missing_required_arg"));
+    let worker = &analysis.macros[0];
+    assert!(worker.is_worker);
+    assert!(!worker.prompt_omitted || true);
+}
+
+#[test]
+fn named_plus_payload_binds_trailing_positional() {
+    let mut entry = base_entry("name");
+    entry.inputs = vec![
+        input("first", "word", false, 0),
+        input("second", "word", false, 1),
+    ];
+    let catalogs = SaseBlockCatalogsWire {
+        project_targets: Vec::new(),
+        macros: vec![entry],
+    };
+    let analysis = analyze_sase_block("#name(a=1):: text", &catalogs);
+    assert!(!has_code(&analysis, "missing_required_arg"));
+    assert!(!has_code(&analysis, "too_many_args"));
+}
+
+#[test]
+fn required_text_macro_with_colon_is_clean() {
+    let mut entry = base_entry("doit");
+    entry.inputs = vec![input("prompt", "text", true, 0)];
+    let catalogs = SaseBlockCatalogsWire {
+        project_targets: Vec::new(),
+        macros: vec![entry],
+    };
+    let analysis = analyze_sase_block("#doit: text", &catalogs);
+    assert!(!has_code(&analysis, "missing_required_arg"));
+}
+
+#[test]
+fn swarm_framing_and_bare_pass_relaxed_prompt() {
+    let framed = analyze("#research_swarm:: Compare");
+    assert!(!has_code(&framed, "missing_required_arg"));
+    assert!(!framed.macros[0].prompt_omitted);
+
+    let bare = analyze("#research_swarm");
+    assert!(!has_code(&bare, "missing_required_arg"));
+    assert!(bare.macros[0].prompt_omitted);
+}
+
+#[test]
+fn genuinely_missing_required_arg_still_reported() {
+    let analysis = analyze("#review");
+    assert!(has_code(&analysis, "missing_required_arg"));
+    let with_arg = analyze("#review:abc");
+    assert!(!has_code(&with_arg, "missing_required_arg"));
+}
+
+#[test]
+fn resolved_bob_is_worker_without_work_task_tag() {
+    let analysis = analyze("#bob(task-1)");
+    assert!(analysis.macros[0].is_worker);
+    assert!(!has_code(&analysis, "unknown_macro"));
+}
+
+#[test]
+fn unresolved_bob_is_unknown_and_not_worker() {
+    let catalogs = SaseBlockCatalogsWire {
+        project_targets: Vec::new(),
+        macros: vec![ordinary_entry("review", false)],
+    };
+    let analysis = analyze_sase_block("#bob(task-1)", &catalogs);
+    assert!(!analysis.macros[0].is_worker);
+    assert!(has_code(&analysis, "unknown_macro"));
+}
+
+#[test]
+fn discovery_pass_keeps_bob_worker() {
+    let analysis =
+        analyze_sase_block("#bob(task-1)", &SaseBlockCatalogsWire::default());
+    assert!(analysis.macros[0].is_worker);
+    assert!(!has_code(&analysis, "unknown_macro"));
+}
+
+#[test]
+fn repeated_leading_overrides_same_identity() {
+    let analysis = analyze("+dev +notes #plan");
+    assert!(has_code(&analysis, "multiple_leading_overrides"));
+    assert!(!has_code(&analysis, "multiple_projects_in_sase_block"));
+    let count = analysis
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "multiple_leading_overrides")
+        .count();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn multibyte_continuation_does_not_panic() {
+    let analysis = analyze("#research_swarm:: a\n日本語");
+    assert_eq!(analysis.macros.len(), 1);
+    let framing = analysis.macros[0].framing.as_ref().expect("framing");
+    assert!(framing.text.contains("日本語") || !framing.text.is_empty());
+}

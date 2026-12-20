@@ -573,3 +573,25 @@ async fn block_scope_offers_bead_id_and_allows_dispatch_prompt_supply() {
     // The emoji occupies two UTF-16 code units, followed by one space.
     assert_eq!(unknown_macro.range.start.character, 3);
 }
+
+#[tokio::test]
+async fn repeated_leading_override_shows_diagnostic_and_disables_catalogs() {
+    let directory = tempfile::tempdir().unwrap();
+    let (service, _) = server_with_projects(&directory);
+    let server = service.inner();
+    let uri: Uri = "sase-block://capture?project=alpha&bob_block=1"
+        .parse()
+        .unwrap();
+    let text = "+alpha +alpha #macro_alpha";
+    let document =
+        server.open_document(&uri, "markdown".to_string(), text.to_string());
+    let (config, _) = server.config_for_document(&document.context, text);
+    assert!(!config.catalogs_allowed);
+    let diagnostics = server
+        .diagnostics_for_uri_context(&uri, text.to_string(), &document.context)
+        .await;
+    assert!(diagnostics_contain_code(
+        &diagnostics,
+        "multiple_leading_overrides"
+    ));
+}

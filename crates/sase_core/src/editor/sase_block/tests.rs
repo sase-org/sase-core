@@ -318,3 +318,53 @@ fn span_of_helper_covers_workspace_token() {
     assert_eq!(scanned.project_refs[0].start, start);
     assert_eq!(scanned.project_refs[0].end, end);
 }
+
+#[test]
+fn prose_continuation_lines_stay_in_framing() {
+    let text = "#research_swarm:: Compare, x ]] (y)\nmore lines";
+    let scanned = scan(text);
+    assert_eq!(scanned.calls.len(), 1);
+    let framing = scanned.calls[0].framing.as_ref().expect("framing");
+    assert!(framing.text.contains("Compare"), "{framing:?}");
+    assert!(framing.text.contains("more lines"), "{framing:?}");
+    let body = slice(text, scanned.calls[0].start, scanned.calls[0].end);
+    assert!(body.contains("more lines"), "{body:?}");
+}
+
+#[test]
+fn double_colon_bare_keeps_body_text() {
+    let text = "#research_swarm::\nbody text";
+    let scanned = scan(text);
+    assert_eq!(scanned.calls.len(), 1);
+    let framing = scanned.calls[0].framing.as_ref().expect("framing");
+    assert_eq!(framing.text, "body text");
+}
+
+#[test]
+fn blank_line_continuation_is_framing() {
+    let text = "#research_swarm:: first\n\nsecond";
+    let scanned = scan(text);
+    let framing = scanned.calls[0].framing.as_ref().expect("framing");
+    assert!(framing.text.contains("first"), "{framing:?}");
+    assert!(framing.text.contains("second"), "{framing:?}");
+}
+
+#[test]
+fn multibyte_continuation_has_correct_ranges() {
+    for prefix in ["日", "é", "😀"] {
+        let text = format!("#research_swarm:: a\n{prefix} tail");
+        let scanned = scan(&text);
+        assert_eq!(scanned.calls.len(), 1, "{prefix}");
+        let framing = scanned.calls[0].framing.as_ref().expect("framing");
+        assert!(
+            framing.text.contains(&format!("{prefix} tail")),
+            "{framing:?}"
+        );
+        assert!(
+            text.get(framing.start..framing.end).is_some(),
+            "{framing:?}"
+        );
+        let range = framing.range;
+        assert!(range.end.line >= range.start.line, "{range:?}");
+    }
+}

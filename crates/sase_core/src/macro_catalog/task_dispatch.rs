@@ -61,7 +61,7 @@ fn invalid(
 }
 
 /// Decode YAML without coercing numbers or booleans into input names.
-pub(crate) fn parse_task_dispatch(
+pub fn parse_task_dispatch(
     value: &Value,
     inputs: &[MacroInputHint],
 ) -> Result<TaskDispatchWire, TaskDispatchError> {

@@ -40,6 +40,7 @@ sase_gateway = { workspace = true }
 pyo3 = { version = "0.22", features = ["abi3-py312"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_yaml = { workspace = true }
 libc = "0.2"
 sase_workspace_hack = { version = "0.1", path = "../sase_workspace_hack" }
 

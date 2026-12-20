@@ -157,6 +157,12 @@ pub fn is_tag_name(name: &str) -> bool {
 /// Returns the one-past-the-name byte offset and the trimmed name, or `None`
 /// when the left, shape, or right boundary fails.
 pub(crate) fn parse_tag_at(text: &str, plus: usize) -> Option<(usize, String)> {
+    if plus >= text.len() {
+        return None;
+    }
+    if text.as_bytes().get(plus) != Some(&b'+') {
+        return None;
+    }
     if !is_left_boundary(text, plus) {
         return None;
     }
@@ -185,7 +191,10 @@ pub(crate) fn is_left_boundary(text: &str, plus: usize) -> bool {
     if plus == 0 {
         return true;
     }
-    text[..plus]
+    let Some(prefix) = text.get(..plus) else {
+        return false;
+    };
+    prefix
         .chars()
         .next_back()
         .is_some_and(|ch| ch.is_whitespace() || ch == '{' || ch == '|')

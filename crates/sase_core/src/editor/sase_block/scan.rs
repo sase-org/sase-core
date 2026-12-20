@@ -594,6 +594,9 @@ fn is_line_action(text: &str, line_start: usize) -> bool {
     {
         return true;
     }
+    if !token.starts_with('+') {
+        return false;
+    }
     parse_tag_at(text, offset).is_some()
 }
 
