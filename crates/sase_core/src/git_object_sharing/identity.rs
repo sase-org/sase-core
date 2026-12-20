@@ -1,6 +1,7 @@
 //! Protected-store identity: versioned, path-safe keys from observed facts.
 
-use super::paths::normalize_existing;
+use std::path::Path;
+
 use super::policy_wire::{
     require_policy_schema, GitObjectSharingPolicyError,
     GitObjectStoreKeyDecisionWire, GitObjectStoreKeyRequestWire,
@@ -19,64 +20,74 @@ pub fn git_object_store_key(
     request: &GitObjectStoreKeyRequestWire,
 ) -> Result<GitObjectStoreKeyDecisionWire, GitObjectSharingPolicyError> {
     require_policy_schema(request.schema_version)?;
-    let user = required_segment(&request.effective_user, "effective_user")?;
-    let machine = required_segment(&request.host, "host")?;
-    let provider = required_segment(&request.provider, "provider")?;
-    let _ = request.workspace_num;
+    let user = component(&request.effective_user, "effective_user")?;
+    let machine = component(&request.host, "host")?;
+    let provider =
+        component(&request.provider, "provider")?.to_ascii_lowercase();
 
-    let urls: Vec<&str> = request
-        .remote_urls
-        .iter()
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .collect();
-    for url in &urls {
-        if looks_credential_bearing(url) && hosted_identity(url).is_none() {
-            return Err(GitObjectSharingPolicyError::invalid(
-                "credential-bearing URL is not a usable store identity",
-            ));
-        }
-    }
-
-    let parsed_from_urls = identities_from_urls(&urls)?;
-    let declared = declared_hosted(request)?;
-    let local_path = request.local_canonical_path.trim();
-
-    if let Some(hosted) = merge_hosted(parsed_from_urls, declared)? {
-        if provider.eq_ignore_ascii_case("local") {
+    // Check every observation against the same kind of identity, even when
+    // the first URL is local or the only hosted evidence is a declaration.
+    let mut hosted = declared_hosted(request)?;
+    if provider == "local" {
+        if hosted.is_some() {
             return Err(GitObjectSharingPolicyError::invalid(
                 "local provider cannot key a hosted remote",
             ));
         }
-        if !local_path.is_empty() {
+        return local_decision(user, machine, request);
+    }
+    if !request.local_canonical_path.is_empty() {
+        return Err(GitObjectSharingPolicyError::invalid(
+            "hosted identity cannot also carry a local canonical path",
+        ));
+    }
+    for url in &request.remote_urls {
+        let identity = hosted_identity(url).ok_or_else(|| {
+            GitObjectSharingPolicyError::invalid(
+                "remote URL is not a usable hosted identity",
+            )
+        })?;
+        if hosted.as_ref().is_some_and(|other| other != &identity) {
             return Err(GitObjectSharingPolicyError::invalid(
-                "hosted identity cannot also carry a local canonical path",
+                "remote identities do not agree",
             ));
         }
-        return Ok(remote_decision(user, machine, provider, hosted));
+        hosted = Some(identity);
     }
+    let hosted = hosted.ok_or_else(|| {
+        GitObjectSharingPolicyError::invalid("missing hosted identity")
+    })?;
+    Ok(remote_decision(user, machine, provider, hosted))
+}
 
-    if local_path.is_empty() {
-        return Err(GitObjectSharingPolicyError::invalid(
-            "store identity needs a hosted owner/repo or a canonical local path",
-        ));
-    }
-    if !provider.eq_ignore_ascii_case("local") {
-        return Err(GitObjectSharingPolicyError::invalid(
-            "canonical local path requires provider local",
-        ));
-    }
-    if looks_like_basename_only(local_path) {
-        return Err(GitObjectSharingPolicyError::invalid(
-            "local store identity cannot be a basename",
-        ));
-    }
-    let canonical = normalize_existing(local_path);
-    let canonical = canonical.to_string_lossy().into_owned();
-    if canonical.is_empty() {
-        return Err(GitObjectSharingPolicyError::invalid(
-            "canonical local path is empty",
-        ));
+fn local_decision(
+    user: &str,
+    machine: &str,
+    request: &GitObjectStoreKeyRequestWire,
+) -> Result<GitObjectStoreKeyDecisionWire, GitObjectSharingPolicyError> {
+    let canonical = local_directory(&request.local_canonical_path)?;
+    for url in &request.remote_urls {
+        let path = match url.split_once("://") {
+            None => url.as_str(),
+            // Only unescaped file URLs with a local authority. Interpreting
+            // URL escapes as literal filenames can select a different repo.
+            Some((scheme, rest))
+                if scheme.eq_ignore_ascii_case("file")
+                    && !rest.contains('%') =>
+            {
+                rest.strip_prefix("localhost").unwrap_or(rest)
+            }
+            _ => {
+                return Err(GitObjectSharingPolicyError::invalid(
+                    "local provider requires local paths or file URLs",
+                ))
+            }
+        };
+        if local_directory(path)? != canonical {
+            return Err(GitObjectSharingPolicyError::invalid(
+                "local URLs must resolve to the canonical repository path",
+            ));
+        }
     }
     let encoded = path_safe_segment(&canonical);
     let key = format!("v1/{user}/{machine}/local/{encoded}");
@@ -93,318 +104,184 @@ pub fn git_object_store_key(
     })
 }
 
+fn local_directory(value: &str) -> Result<String, GitObjectSharingPolicyError> {
+    let path = Path::new(value);
+    if !path.is_absolute() {
+        return Err(GitObjectSharingPolicyError::invalid(
+            "local identity requires an absolute path, not a basename or relative path",
+        ));
+    }
+    // Comparison helpers for prospective checkouts allow lexical fallbacks.
+    // A store key needs an existing target and a lossless spelling instead.
+    let invalid = || {
+        GitObjectSharingPolicyError::invalid(
+            "local identity requires a verifiable repository directory",
+        )
+    };
+    let safe = |s: &str| {
+        !s.contains(['?', '#', '@']) && !s.chars().any(char::is_control)
+    };
+    if !safe(value) {
+        return Err(invalid());
+    }
+    let canonical = path.canonicalize().map_err(|_| invalid())?;
+    if !canonical.is_dir() || canonical.parent().is_none() {
+        return Err(invalid());
+    }
+    let canonical =
+        canonical.to_str().filter(|s| safe(s)).ok_or_else(invalid)?;
+    Ok(canonical.to_owned())
+}
+
 fn remote_decision(
-    user: String,
-    machine: String,
+    user: &str,
+    machine: &str,
     provider: String,
     hosted: HostedIdentity,
 ) -> GitObjectStoreKeyDecisionWire {
-    let provider_seg = path_safe_segment(&provider.to_ascii_lowercase());
-    let host_seg = path_safe_segment(&hosted.host);
-    let owner_seg = path_safe_segment(&hosted.owner);
-    let repo_seg = path_safe_segment(&hosted.repo);
-    let key = format!(
-        "v1/{user}/{machine}/{provider_seg}/{host_seg}/{owner_seg}/{repo_seg}"
-    );
-    let canonical = format!(
-        "{provider_seg}:{}:{}/{}",
-        hosted.host, hosted.owner, hosted.repo
-    );
+    let HostedIdentity { host, owner, repo } = hosted;
+    let host_seg = path_safe_segment(&host);
+    let key =
+        format!("v1/{user}/{machine}/{provider}/{host_seg}/{owner}/{repo}");
+    let canonical = format!("{provider}:{host}:{owner}/{repo}");
     GitObjectStoreKeyDecisionWire {
         schema_version: GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
         key,
         identity_kind: STORE_IDENTITY_REMOTE.to_string(),
-        provider: provider.to_ascii_lowercase(),
-        remote_host: hosted.host.clone(),
-        owner: Some(hosted.owner.clone()),
-        repo: Some(hosted.repo.clone()),
+        provider,
+        remote_host: host,
+        owner: Some(owner),
+        repo: Some(repo),
         canonical,
         detail: "keyed by user, host, provider, and normalized remote"
             .to_string(),
     }
 }
 
-fn required_segment(
-    value: &str,
+fn safe_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+}
+
+fn component<'a>(
+    value: &'a str,
     field: &str,
-) -> Result<String, GitObjectSharingPolicyError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
+) -> Result<&'a str, GitObjectSharingPolicyError> {
+    if matches!(value, "" | "." | "..") || !value.bytes().all(safe_byte) {
         return Err(GitObjectSharingPolicyError::invalid(format!(
-            "{field} must be non-empty"
+            "{field} is not a usable component"
         )));
     }
-    Ok(path_safe_segment(trimmed))
+    Ok(value)
 }
 
 fn declared_hosted(
     request: &GitObjectStoreKeyRequestWire,
 ) -> Result<Option<HostedIdentity>, GitObjectSharingPolicyError> {
-    let host = request.remote_host.trim();
-    let owner = request.owner.trim();
-    let repo = request.repo.trim();
+    let host = &request.remote_host;
+    let owner = &request.owner;
+    let repo = &request.repo;
     if host.is_empty() && owner.is_empty() && repo.is_empty() {
         return Ok(None);
     }
-    if host.is_empty() || owner.is_empty() || repo.is_empty() {
-        return Err(GitObjectSharingPolicyError::invalid(
-            "remote host, owner, and repo must be supplied together",
-        ));
-    }
-    identity_from_parts(host, owner, repo).map(Some)
-}
-
-fn merge_hosted(
-    from_urls: Option<HostedIdentity>,
-    declared: Option<HostedIdentity>,
-) -> Result<Option<HostedIdentity>, GitObjectSharingPolicyError> {
-    match (from_urls, declared) {
-        (None, None) => Ok(None),
-        (Some(value), None) | (None, Some(value)) => Ok(Some(value)),
-        (Some(left), Some(right)) if left == right => Ok(Some(left)),
-        (Some(_), Some(_)) => Err(GitObjectSharingPolicyError::invalid(
-            "declared remote identity does not match normalized URLs",
-        )),
-    }
-}
-
-fn identities_from_urls(
-    urls: &[&str],
-) -> Result<Option<HostedIdentity>, GitObjectSharingPolicyError> {
-    let mut found: Option<HostedIdentity> = None;
-    for url in urls {
-        if is_file_url(url) || looks_like_local_path(url) {
-            if found.is_some() {
-                return Err(GitObjectSharingPolicyError::invalid(
-                    "hosted remotes cannot mix with local paths",
-                ));
-            }
-            continue;
-        }
-        let identity = hosted_identity(url).ok_or_else(|| {
-            GitObjectSharingPolicyError::invalid(format!(
-                "remote URL is not a usable hosted identity: {url}"
-            ))
-        })?;
-        match &found {
-            None => found = Some(identity),
-            Some(existing) if existing == &identity => {}
-            Some(_) => {
-                return Err(GitObjectSharingPolicyError::invalid(
-                    "remote URLs do not converge on one hosted identity",
-                ));
-            }
-        }
-    }
-    Ok(found)
+    identity_from_parts(host, owner, repo, None).map(Some)
 }
 
 fn identity_from_parts(
     host: &str,
     owner: &str,
     repo: &str,
+    default_port: Option<u16>,
 ) -> Result<HostedIdentity, GitObjectSharingPolicyError> {
-    let host = normalize_host(host).ok_or_else(|| {
-        GitObjectSharingPolicyError::invalid("remote host is empty")
+    let host = normalize_host(host, default_port).ok_or_else(|| {
+        GitObjectSharingPolicyError::invalid("remote host is invalid")
     })?;
-    let owner = normalize_component(owner).ok_or_else(|| {
-        GitObjectSharingPolicyError::invalid("owner is not a usable component")
-    })?;
-    let repo =
-        normalize_component(strip_git_suffix(repo)).ok_or_else(|| {
-            GitObjectSharingPolicyError::invalid(
-                "repo is not a usable component",
-            )
-        })?;
+    let owner = component(owner, "owner")?.to_ascii_lowercase();
+    let repo = repo.to_ascii_lowercase();
+    let repo = component(repo.strip_suffix(".git").unwrap_or(&repo), "repo")?
+        .to_owned();
     Ok(HostedIdentity { host, owner, repo })
 }
 
 fn hosted_identity(value: &str) -> Option<HostedIdentity> {
-    let raw = value.trim();
-    if raw.is_empty() || is_file_url(raw) {
+    if value.contains(['?', '#', '\\'])
+        || value.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return None;
     }
-    let (host, path) = if let Some(rest) = strip_scheme(raw, "https://")
-        .or_else(|| strip_scheme(raw, "http://"))
-        .or_else(|| strip_scheme(raw, "ssh://"))
-        .or_else(|| strip_scheme(raw, "git://"))
-    {
-        split_url_host_path(rest)?
-    } else {
-        split_scp_like(raw)?
+    let (authority, path, default_port) = match value.split_once("://") {
+        Some((scheme, rest)) => {
+            let port = match scheme.to_ascii_lowercase().as_str() {
+                "https" => 443,
+                "http" => 80,
+                "ssh" => 22,
+                "git" => 9418,
+                _ => return None,
+            };
+            let (authority, path) = rest.split_once('/')?;
+            (authority, path, port)
+        }
+        None => {
+            let (authority, path) = value.split_once(':')?;
+            if authority.contains('/') {
+                return None;
+            }
+            (authority, path, 22)
+        }
     };
-    let host = normalize_host(&host)?;
-    let (owner, repo) = split_owner_repo(&path)?;
-    Some(HostedIdentity {
-        host,
-        owner: owner.to_ascii_lowercase(),
-        repo: repo.to_ascii_lowercase(),
-    })
+    // Only a URL authority may carry userinfo. Never pass it to the key,
+    // the canonical metadata, or an error message.
+    let host = match authority.split_once('@') {
+        Some(("", _)) => return None,
+        Some((_, host)) => host,
+        None => authority,
+    };
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    identity_from_parts(host, owner, repo, Some(default_port)).ok()
 }
 
-fn strip_scheme<'a>(value: &'a str, scheme: &str) -> Option<&'a str> {
-    if value.len() < scheme.len() {
-        return None;
-    }
-    let (head, tail) = value.split_at(scheme.len());
-    if head.eq_ignore_ascii_case(scheme) {
-        Some(tail)
+fn normalize_host(value: &str, default_port: Option<u16>) -> Option<String> {
+    let (name, port) = if let Some(rest) = value.strip_prefix('[') {
+        let (address, suffix) = rest.split_once(']')?;
+        let address = address.parse::<std::net::Ipv6Addr>().ok()?;
+        let port = if suffix.is_empty() {
+            None
+        } else {
+            Some(suffix.strip_prefix(':')?)
+        };
+        (format!("[{address}]"), port)
     } else {
-        None
-    }
-}
-
-fn split_url_host_path(value: &str) -> Option<(String, String)> {
-    let (authority, path) = value.split_once('/')?;
-    let authority = strip_userinfo(authority);
-    if authority.is_empty() || path.trim().is_empty() {
-        return None;
-    }
-    Some((authority.to_string(), path.to_string()))
-}
-
-fn split_scp_like(value: &str) -> Option<(String, String)> {
-    if value.contains("://") {
-        return None;
-    }
-    let colon = value.find(':')?;
-    let slash = value.find('/');
-    if slash.is_some_and(|index| index < colon) {
-        return None;
-    }
-    let host_part = &value[..colon];
-    let path_part = value.get(colon + 1..)?;
-    if path_part.is_empty() || path_part.starts_with('/') {
-        return None;
-    }
-    let host = strip_userinfo(host_part);
-    if host.is_empty() {
-        return None;
-    }
-    Some((host.to_string(), path_part.to_string()))
-}
-
-fn strip_userinfo(authority: &str) -> &str {
-    authority.rsplit('@').next().unwrap_or(authority)
-}
-
-fn normalize_host(value: &str) -> Option<String> {
-    let trimmed = value.trim().trim_matches(['[', ']']);
-    if trimmed.is_empty() {
-        return None;
-    }
-    let (name, port) = split_host_port(trimmed);
-    let name = name.trim().trim_matches(['[', ']']).to_ascii_lowercase();
-    if name.is_empty() {
-        return None;
-    }
-    match port {
-        Some(port) if !matches!(port, 22 | 80 | 443) => {
-            Some(format!("{name}:{port}"))
-        }
-        _ => Some(name),
-    }
-}
-
-fn split_host_port(value: &str) -> (&str, Option<u16>) {
-    if let Some(stripped) = value.strip_prefix('[') {
-        if let Some((host, rest)) = stripped.split_once(']') {
-            let port = rest
-                .strip_prefix(':')
-                .and_then(|port| port.parse::<u16>().ok());
-            return (host, port);
-        }
-    }
-    if let Some((host, port)) = value.rsplit_once(':') {
-        if let Ok(port) = port.parse::<u16>() {
-            return (host, Some(port));
-        }
-    }
-    (value, None)
-}
-
-fn split_owner_repo(value: &str) -> Option<(String, String)> {
-    let path = value.trim().trim_matches('/');
-    if path.is_empty() || path.starts_with('.') || path.contains('\\') {
-        return None;
-    }
-    let parts: Vec<&str> =
-        path.split('/').filter(|part| !part.is_empty()).collect();
-    if parts.len() != 2 {
-        return None;
-    }
-    let owner = normalize_component(parts[0])?;
-    let repo = normalize_component(strip_git_suffix(parts[1]))?;
-    Some((owner, repo))
-}
-
-fn normalize_component(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty()
-        || trimmed == "."
-        || trimmed == ".."
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains(':')
-        || trimmed.contains('\0')
-        || trimmed.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    Some(trimmed.to_ascii_lowercase())
-}
-
-fn strip_git_suffix(value: &str) -> &str {
-    if let Some(prefix) = value.get(..value.len().saturating_sub(4)) {
-        if value
-            .get(value.len().saturating_sub(4)..)
-            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".git"))
+        let (name, port) = match value.split_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (value, None),
+        };
+        if name
+            .split('.')
+            .any(|label| label.is_empty() || !label.bytes().all(safe_byte))
         {
-            return prefix;
+            return None;
         }
+        (name.to_ascii_lowercase(), port)
+    };
+    let Some(port) = port else { return Some(name) };
+    if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
     }
-    value
-}
-
-fn is_file_url(value: &str) -> bool {
-    strip_scheme(value, "file://").is_some()
-}
-
-fn looks_like_local_path(value: &str) -> bool {
-    value.starts_with('/')
-        || value.starts_with("./")
-        || value.starts_with("../")
-        || value.starts_with('~')
-}
-
-fn looks_like_basename_only(value: &str) -> bool {
-    let trimmed = value.trim().trim_end_matches('/');
-    !trimmed.is_empty()
-        && !trimmed.contains('/')
-        && !trimmed.contains('\\')
-        && !trimmed.starts_with('.')
-}
-
-fn looks_credential_bearing(value: &str) -> bool {
-    if let Some(rest) = strip_scheme(value, "https://")
-        .or_else(|| strip_scheme(value, "http://"))
-        .or_else(|| strip_scheme(value, "ssh://"))
-    {
-        if let Some((authority, _)) = rest.split_once('/') {
-            return authority.contains('@') && authority.contains(':');
-        }
+    let port = port.parse::<u16>().ok()?;
+    match port {
+        0 => None,
+        _ if Some(port) == default_port => Some(name),
+        _ => Some(format!("{name}:{port}")),
     }
-    false
 }
 
 fn path_safe_segment(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => {
-                out.push(byte as char);
-            }
-            other => out.push_str(&format!("%{other:02X}")),
+        if safe_byte(byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
         }
     }
     out
@@ -430,28 +307,185 @@ mod tests {
         }
     }
 
+    fn declared() -> GitObjectStoreKeyRequestWire {
+        let mut facts = request("GitHub", &[]);
+        facts.remote_host = "GitHub.com".into();
+        facts.owner = "Sase-Org".into();
+        facts.repo = "Sase-Core.GIT".into();
+        facts
+    }
+
     #[test]
-    fn equivalent_transports_converge() {
+    fn equivalent_transports_converge_without_exposing_userinfo() {
         let urls = [
             "git@github.com:Sase-Org/Sase-Core.git",
-            "ssh://git@github.com/sase-org/sase-core.git",
+            "ssh://git@github.com:22/sase-org/sase-core.git",
             "https://github.com/sase-org/sase-core",
-            "https://github.com/sase-org/sase-core.git",
-            "https://user:token@github.com/sase-org/sase-core.git",
+            "https://user:token@github.com:443/sase-org/sase-core.git",
+            "https://token@github.com/sase-org/sase-core.git",
         ];
-        let keys: Vec<String> = urls
-            .iter()
-            .map(|url| {
-                git_object_store_key(&request("github", &[url]))
-                    .unwrap()
-                    .key
-            })
-            .collect();
-        for key in &keys {
-            assert_eq!(key, &keys[0]);
-            assert!(!key.contains("token"));
-            assert!(!key.contains("user"));
-            assert!(!key.contains("%40"));
+        let expected = git_object_store_key(&declared()).unwrap();
+        assert_eq!(
+            expected.key,
+            "v1/bryan/apollo/github/github.com/sase-org/sase-core"
+        );
+        assert_eq!(expected.canonical, "github:github.com:sase-org/sase-core");
+        for url in urls {
+            assert_eq!(
+                git_object_store_key(&request("github", &[url])).unwrap(),
+                expected
+            );
+        }
+        let mut facts = declared();
+        facts.remote_urls = urls.map(String::from).into();
+        assert_eq!(git_object_store_key(&facts).unwrap(), expected);
+        facts.owner = "other".into();
+        assert!(git_object_store_key(&facts).is_err());
+    }
+
+    #[test]
+    fn unsafe_components_are_rejected_in_all_identity_fields() {
+        for value in [
+            "",
+            ".",
+            "..",
+            " .. ",
+            "../x",
+            "a/b",
+            "a\\b",
+            "x\0y",
+            "x?token",
+            "x#token",
+            "user:token@host",
+        ] {
+            for field in [
+                "effective_user",
+                "host",
+                "provider",
+                "remote_host",
+                "owner",
+                "repo",
+            ] {
+                let mut input = serde_json::to_value(declared()).unwrap();
+                input[field] = value.into();
+                let facts = serde_json::from_value(input).unwrap();
+                let err = git_object_store_key(&facts).expect_err(field);
+                assert!(!err.to_string().contains("token"));
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_urls_do_not_leak_into_diagnostics() {
+        for url in [
+            "https://token@github.com",
+            "https://user:token@github.com/org",
+            "https://token@bad@github.com/org/repo",
+            "https://github.com/org/repo.git?access_token=secret",
+            "https://github.com?token=secret/org/repo",
+            "git@github.com:org/repo.git#token",
+            "ssh://user:token@github.com:bad/org/repo",
+            "ssh://git@.:22/org/repo",
+            "https://../org/repo",
+            "git@..:org/repo",
+            "https://github.com/org/...git",
+            "https://github.com/org//repo",
+            "https://github.com/%2e%2e/repo",
+            "https://github.com/org/token@example.com",
+            "https://github.com/org/repo\n",
+            "ftp://token@github.com/org/repo",
+            "malformé-token",
+            "",
+        ] {
+            let err =
+                git_object_store_key(&request("github", &[url])).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "remote URL is not a usable hosted identity"
+            );
+        }
+    }
+
+    #[test]
+    fn local_and_hosted_facts_never_mix() {
+        let remote = "git@github.com:sase-org/sase-core.git";
+        for local in [
+            "/tmp/repo",
+            "file:///tmp/repo",
+            "./repo",
+            "../repo",
+            "~/repo",
+        ] {
+            for urls in [[local, remote], [remote, local]] {
+                assert!(
+                    git_object_store_key(&request("github", &urls)).is_err()
+                );
+            }
+            let mut facts = declared();
+            facts.remote_urls.push(local.into());
+            assert!(git_object_store_key(&facts).is_err());
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let mut facts = declared();
+        facts.local_canonical_path = temp.path().to_str().unwrap().into();
+        assert!(git_object_store_key(&facts).is_err());
+        facts.provider = "local".into();
+        assert!(git_object_store_key(&facts).is_err());
+        let mut local = request("local", &[remote]);
+        local.local_canonical_path = facts.local_canonical_path;
+        assert!(git_object_store_key(&local).is_err());
+    }
+
+    #[test]
+    fn local_identity_requires_one_verified_absolute_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("work tree");
+        std::fs::create_dir(&repo).unwrap();
+        let file = temp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let mut facts = request("local", &[]);
+        let missing = temp.path().join("missing/../work tree");
+        for path in [
+            "",
+            ".",
+            "..",
+            "./crates",
+            "crates/sase_core",
+            "/",
+            file.to_str().unwrap(),
+            missing.to_str().unwrap(),
+        ] {
+            facts.local_canonical_path = path.into();
+            assert!(git_object_store_key(&facts).is_err());
+        }
+        let path = repo.to_str().unwrap();
+        facts.local_canonical_path = path.into();
+        let expected = git_object_store_key(&facts).unwrap();
+        assert_eq!(
+            expected.canonical,
+            repo.canonicalize().unwrap().to_str().unwrap()
+        );
+        assert_eq!(expected.key.split('/').count(), 5);
+        assert!(expected.key.starts_with("v1/bryan/apollo/local/%2F"));
+        assert!(expected.key.ends_with("work%20tree"));
+        facts.remote_urls = vec![path.into(), format!("file://{path}")];
+        assert_eq!(git_object_store_key(&facts).unwrap(), expected);
+        #[cfg(unix)]
+        {
+            let alias = temp.path().join("alias");
+            std::os::unix::fs::symlink(&repo, &alias).unwrap();
+            facts.local_canonical_path = alias.to_str().unwrap().into();
+            assert_eq!(git_object_store_key(&facts).unwrap(), expected);
+        }
+        for url in [
+            temp.path().to_str().unwrap().to_owned(),
+            format!("file://elsewhere{path}"),
+            format!("file://{path}?token"),
+            format!("{path}#token"),
+            "./work tree".into(),
+        ] {
+            facts.remote_urls = vec![path.into(), url];
+            assert!(git_object_store_key(&facts).is_err());
         }
     }
 
@@ -469,6 +503,17 @@ mod tests {
         .unwrap();
         assert_ne!(public.key, enterprise.key);
         assert!(enterprise.key.contains("github.example.com"));
+        let other_port = git_object_store_key(&request(
+            "github",
+            &["ssh://git@github.example.com:443/acme/tools.git"],
+        ))
+        .unwrap();
+        assert_ne!(enterprise.key, other_port.key);
+        assert!(other_port.key.contains("github.example.com%3A443"));
+        let mut conflicting = declared();
+        conflicting.remote_urls =
+            vec!["git@github.example.com:sase-org/sase-core.git".into()];
+        assert!(git_object_store_key(&conflicting).is_err());
     }
 
     #[test]

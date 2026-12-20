@@ -122,11 +122,16 @@ fn py_git_object_store_key<'py>(
     py: Python<'py>,
     request: &Bound<'py, PyDict>,
 ) -> PyResult<PyObject> {
-    let request: GitObjectStoreKeyRequestWire =
-        git_object_sharing_policy_request(
-            request,
-            "GitObjectStoreKeyRequestWire",
-        )?;
+    // Serde type errors can echo a credential-bearing URL (for example
+    // when remote_urls is a string instead of a list).
+    let request: GitObjectStoreKeyRequestWire = serde_json::from_value(
+        py_to_json_value(request.as_any())?,
+    )
+    .map_err(|_| {
+        PyValueError::new_err(
+            "request is not a valid GitObjectStoreKeyRequestWire dict",
+        )
+    })?;
     let result = core_git_object_store_key(&request)
         .map_err(git_object_sharing_policy_error_to_pyerr)?;
     serialize_to_py(py, &result)

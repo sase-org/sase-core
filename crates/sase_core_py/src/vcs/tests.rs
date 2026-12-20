@@ -52,6 +52,59 @@ fn git_object_sharing_binding_preserves_existing_reuse() {
 }
 
 #[test]
+fn git_object_sharing_store_key_binding_validates_and_redacts() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let key = module.getattr("git_object_store_key").unwrap();
+        let call = |request: JsonValue| {
+            let result = key.call1((json_value_to_py(py, &request)?,))?;
+            py_to_json_value(&result)
+        };
+        let remote = "https://user:secret@github.com/acme/tools.git";
+        let mut request = json!({
+            "effective_user": "bryan", "host": "apollo", "provider": "github",
+            "remote_urls": [remote, "git@github.com:acme/tools.git"]
+        });
+        let result = call(request.clone()).unwrap();
+        assert_eq!(
+            result["key"],
+            "v1/bryan/apollo/github/github.com/acme/tools"
+        );
+        assert_eq!(result["canonical"], "github:github.com:acme/tools");
+        assert!(!result.to_string().contains("secret"));
+
+        for urls in [
+            json!(remote),
+            json!(["https://secret@github.com"]),
+            json!([format!("{remote}?token=secret")]),
+            json!(["file:///tmp/repo", remote]),
+            json!([remote, "/tmp/repo"]),
+        ] {
+            request["remote_urls"] = urls;
+            let error = call(request.clone()).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+            assert!(!error.to_string().contains("secret"));
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut local = json!({
+            "effective_user": "bryan", "host": "apollo", "provider": "local",
+            "local_canonical_path": temp.path()
+        });
+        let result = call(local.clone()).unwrap();
+        assert_eq!(result["identity_kind"], "local");
+        assert_eq!(
+            result["canonical"],
+            json!(temp.path().canonicalize().unwrap())
+        );
+        local["host"] = json!("..");
+        assert!(call(local).is_err());
+    });
+}
+
+#[test]
 fn git_object_sharing_policy_bindings_round_trip() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {
