@@ -288,8 +288,13 @@ impl LanguageServer for MacroLspServer {
             return Ok(None);
         }
         Ok(Some(
-            self.semantic_tokens_for_uri_text(&uri, document.text)
-                .into(),
+            self.semantic_tokens_for_uri_context(
+                &uri,
+                document.text,
+                &document.context,
+            )
+            .await
+            .into(),
         ))
     }
 
@@ -338,15 +343,13 @@ impl LanguageServer for MacroLspServer {
                 // view cannot be built; never use normalized coordinates.
             }
         }
-        let source_path = uri.to_file_path().map(|path| path.into_owned());
         let (trigger_kind, trigger_character) =
             (trigger_kind_opt, trigger_character_opt);
         let response = self
-            .completion_for_document(
-                document.text.clone(),
+            .completion_for_uri_document(
+                &uri,
+                &document,
                 params.text_document_position.position,
-                source_path,
-                &document.language_id,
                 trigger_kind,
                 trigger_character,
             )
@@ -406,13 +409,13 @@ impl LanguageServer for MacroLspServer {
         if !document.eligible {
             return Ok(None);
         }
-        let source_path = uri.to_file_path().map(|path| path.into_owned());
         Ok(self
-            .hover_for_document(
+            .hover_for_uri_document(
+                &uri,
                 document.text,
                 params.text_document_position_params.position,
-                source_path,
                 &document.language_id,
+                &document.context,
             )
             .await)
     }
@@ -429,9 +432,10 @@ impl LanguageServer for MacroLspServer {
             return Ok(None);
         }
         Ok(self
-            .definition_for_text(
+            .definition_for_uri_text(
                 document.text,
                 params.text_document_position_params.position,
+                &document.context,
             )
             .await)
     }
@@ -448,11 +452,12 @@ impl LanguageServer for MacroLspServer {
             return Ok(Some(Vec::new()));
         }
         Ok(Some(
-            self.code_actions_for_request(
+            self.code_actions_for_uri_context(
                 uri,
                 document.text,
                 params.range,
                 params.context,
+                &document.context,
             )
             .await,
         ))

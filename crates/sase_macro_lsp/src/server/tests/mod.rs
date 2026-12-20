@@ -15,3 +15,4 @@ mod spacer;
 mod support;
 mod surfaces;
 mod vcs_completion;
+mod virtual_documents;

@@ -16,11 +16,12 @@ use super::completion_items::{
 };
 use super::initialize::enabled_feature_flags;
 use super::state::{
-    ArtifactRefCatalogProject, MacroLspServer, ServerConfig, VcsProjectCatalog,
+    ArtifactRefCatalogProject, MacroLspServer, OpenDocument, ServerConfig,
+    VcsProjectCatalog,
 };
 use super::*;
 use crate::lsp_convert::jinja_completion_response;
-use crate::server::jinja::jinja_scope_for_document;
+use crate::server::jinja::jinja_scope_for_document_context;
 use sase_core::editor::jinja::{jinja_completion, JinjaAssistRequestWire};
 use sase_core::editor::{
     frontmatter_input_type_completion_at, macro_argument_choice_candidates,
@@ -31,6 +32,15 @@ use sase_core::snippet_variables::{
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+struct CompletionOptions<'a> {
+    source_path: Option<PathBuf>,
+    language_id: &'a str,
+    trigger: Option<CompletionTriggerKind>,
+    trigger_character: Option<String>,
+    config: ServerConfig,
+    sase_block: bool,
+}
 
 impl MacroLspServer {
     pub async fn completion_for_text(
@@ -66,7 +76,60 @@ impl MacroLspServer {
         trigger: Option<CompletionTriggerKind>,
         trigger_character: Option<String>,
     ) -> Option<CompletionResponse> {
-        let config = self.current_config();
+        self.completion_for_document_with_config(
+            text,
+            position,
+            CompletionOptions {
+                source_path,
+                language_id,
+                trigger,
+                trigger_character,
+                config: self.current_config(),
+                sase_block: false,
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn completion_for_uri_document(
+        &self,
+        uri: &Uri,
+        document: &OpenDocument,
+        position: Position,
+        trigger: Option<CompletionTriggerKind>,
+        trigger_character: Option<String>,
+    ) -> Option<CompletionResponse> {
+        let (config, _) =
+            self.config_for_document(&document.context, &document.text);
+        self.completion_for_document_with_config(
+            document.text.clone(),
+            position,
+            CompletionOptions {
+                source_path: super::documents::file_path_for_uri(uri),
+                language_id: &document.language_id,
+                trigger,
+                trigger_character,
+                config,
+                sase_block: document.context.sase_block,
+            },
+        )
+        .await
+    }
+
+    async fn completion_for_document_with_config(
+        &self,
+        text: String,
+        position: Position,
+        options: CompletionOptions<'_>,
+    ) -> Option<CompletionResponse> {
+        let CompletionOptions {
+            source_path,
+            language_id,
+            trigger,
+            trigger_character,
+            config,
+            sase_block,
+        } = options;
         let document = DocumentSnapshot::new(text);
         let editor_position = to_editor_position(position);
 
@@ -74,9 +137,11 @@ impl MacroLspServer {
         // surfaces. `Some` (even empty) never falls through; this
         // also fixes the `{{ a < b` placeholder misread and `{%if`
         // directive misreads.
-        if let Some(scope) =
-            jinja_scope_for_document(source_path.as_deref(), language_id)
-        {
+        if let Some(scope) = jinja_scope_for_document_context(
+            source_path.as_deref(),
+            language_id,
+            sase_block,
+        ) {
             let request = JinjaAssistRequestWire {
                 text: document.text().to_string(),
                 position: editor_position,
@@ -279,15 +344,24 @@ impl MacroLspServer {
                 Some(context.replacement_range),
                 snippets.as_slice(),
             );
-            let variables: BTreeMap<String, String> =
+            let snippet_project = if config.project_is_document_bound {
+                config
+                    .catalogs_allowed
+                    .then(|| config.project.clone())
+                    .flatten()
+            } else if config.catalogs_allowed {
                 active_snippet_project(&document, &vcs_catalog)
-                    .map(|name| {
-                        BTreeMap::from([(
-                            PROJECT_SNIPPET_VARIABLE.to_string(),
-                            name,
-                        )])
-                    })
-                    .unwrap_or_default();
+            } else {
+                None
+            };
+            let variables: BTreeMap<String, String> = snippet_project
+                .map(|name| {
+                    BTreeMap::from([(
+                        PROJECT_SNIPPET_VARIABLE.to_string(),
+                        name,
+                    )])
+                })
+                .unwrap_or_default();
             if !variables.is_empty() {
                 for candidate in &mut snippet_list.candidates {
                     candidate.insertion = substitute_snippet_variables(
@@ -806,6 +880,9 @@ impl MacroLspServer {
         &self,
         config: &ServerConfig,
     ) -> Arc<Vec<MacroAssistEntry>> {
+        if !config.catalogs_allowed {
+            return Arc::new(Vec::new());
+        }
         if !self.catalog_cache.stale_or_missing_with_policy(
             &config.catalog_key,
             config.accept_legacy_xprompt_names,
@@ -847,6 +924,9 @@ impl MacroLspServer {
         &self,
         config: &ServerConfig,
     ) -> Arc<Vec<EditorSnippetEntryWire>> {
+        if !config.catalogs_allowed {
+            return Arc::new(Vec::new());
+        }
         if !self.catalog_cache.snippets_stale_or_missing_with_policy(
             &config.catalog_key,
             config.accept_legacy_xprompt_names,

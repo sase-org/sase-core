@@ -31,6 +31,8 @@ pub(super) fn config_from_initialize(
         root_dir,
         project,
         catalog_key,
+        catalogs_allowed: true,
+        project_is_document_bound: false,
         snippet_support: snippet_support(&params.capabilities),
         allow_all_markdown: params
             .initialization_options

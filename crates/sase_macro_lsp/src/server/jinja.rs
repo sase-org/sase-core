@@ -8,10 +8,25 @@ use sase_core::editor::jinja::JinjaScopeKind;
 /// - `sase` / `sase_prompt` language ids → `Prompt`.
 /// - macro-directory paths and memory notes → `Macro`.
 /// - prompt temp files and all other eligible markdown → `Prompt`.
+#[cfg(test)]
 pub fn jinja_scope_for_document(
     source_path: Option<&Path>,
     language_id: &str,
 ) -> Option<JinjaScopeKind> {
+    jinja_scope_for_document_context(source_path, language_id, false)
+}
+
+/// Derive the Jinja scope for a document whose URI may identify a task-owned
+/// SASE block. That URI context takes precedence over path and language
+/// heuristics because virtual documents have no trusted filesystem path.
+pub fn jinja_scope_for_document_context(
+    source_path: Option<&Path>,
+    language_id: &str,
+    sase_block: bool,
+) -> Option<JinjaScopeKind> {
+    if sase_block {
+        return Some(JinjaScopeKind::SaseBlock);
+    }
     if language_id == "gitcommit" {
         return None;
     }

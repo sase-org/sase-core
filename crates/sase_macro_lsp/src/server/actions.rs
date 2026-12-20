@@ -4,15 +4,19 @@ use super::catalogs::{
 };
 use super::initialize::enabled_feature_flags;
 use super::state::{
-    GlossaryCatalogProject, MacroLspServer, RecentParenInsertion, ServerConfig,
+    DocumentContext, GlossaryCatalogProject, MacroLspServer,
+    RecentParenInsertion, ServerConfig,
 };
 use super::*;
 use crate::project_tags::{
     hover_at_tag, tag_diagnostics, tag_quickfixes, tag_rewrites, TagEdit,
 };
-use crate::server::jinja::jinja_scope_for_document;
+use crate::server::jinja::jinja_scope_for_document_context;
 use sase_core::editor::jinja::{jinja_hover, JinjaAssistRequestWire};
 use sase_core::editor::plan_argument_list_continuation_edit;
+use sase_core::editor::sase_block::{
+    analyze_sase_block, SaseBlockCatalogsWire,
+};
 use std::path::PathBuf;
 
 impl MacroLspServer {
@@ -32,9 +36,51 @@ impl MacroLspServer {
         source_path: Option<PathBuf>,
         language_id: &str,
     ) -> Option<Hover> {
-        if let Some(scope) =
-            jinja_scope_for_document(source_path.as_deref(), language_id)
-        {
+        self.hover_for_document_with_config(
+            text,
+            position,
+            source_path,
+            language_id,
+            self.current_config(),
+            false,
+        )
+        .await
+    }
+
+    pub(super) async fn hover_for_uri_document(
+        &self,
+        uri: &Uri,
+        text: String,
+        position: Position,
+        language_id: &str,
+        context: &DocumentContext,
+    ) -> Option<Hover> {
+        let (config, _) = self.config_for_document(context, &text);
+        self.hover_for_document_with_config(
+            text,
+            position,
+            super::documents::file_path_for_uri(uri),
+            language_id,
+            config,
+            context.sase_block,
+        )
+        .await
+    }
+
+    async fn hover_for_document_with_config(
+        &self,
+        text: String,
+        position: Position,
+        source_path: Option<PathBuf>,
+        language_id: &str,
+        config: ServerConfig,
+        sase_block: bool,
+    ) -> Option<Hover> {
+        if let Some(scope) = jinja_scope_for_document_context(
+            source_path.as_deref(),
+            language_id,
+            sase_block,
+        ) {
             let request = JinjaAssistRequestWire {
                 text: text.clone(),
                 position: to_editor_position(position),
@@ -45,7 +91,6 @@ impl MacroLspServer {
                 return Some(lsp_hover(payload));
             }
         }
-        let config = self.current_config();
         let entries = self.entries_for_completion(&config).await;
         let document = DocumentSnapshot::new(text);
         let routing = load_model_routing(config.model_catalog.as_deref());
@@ -100,12 +145,31 @@ impl MacroLspServer {
         uri: &Uri,
         text: String,
     ) -> Vec<lsp_types::Diagnostic> {
-        let document = if let Some(path) = uri.to_file_path() {
-            DocumentSnapshot::with_source_path(text, path.into_owned())
-        } else {
-            DocumentSnapshot::new(text)
-        };
-        self.diagnostics_for_document(document).await
+        let context = super::documents::document_context(uri, &text);
+        self.diagnostics_for_uri_context(uri, text, &context).await
+    }
+
+    pub(super) async fn diagnostics_for_uri_context(
+        &self,
+        uri: &Uri,
+        text: String,
+        context: &DocumentContext,
+    ) -> Vec<lsp_types::Diagnostic> {
+        let document =
+            if let Some(path) = super::documents::file_path_for_uri(uri) {
+                DocumentSnapshot::with_source_path(text, path)
+            } else {
+                DocumentSnapshot::new(text)
+            };
+        let (config, uri_diagnostic) =
+            self.config_for_document(context, document.text());
+        self.diagnostics_for_document_with_config(
+            document,
+            &config,
+            context.sase_block,
+            uri_diagnostic,
+        )
+        .await
     }
 
     pub(super) async fn diagnostics_for_document(
@@ -113,35 +177,70 @@ impl MacroLspServer {
         document: DocumentSnapshot,
     ) -> Vec<lsp_types::Diagnostic> {
         let config = self.current_config();
-        let entries = self.entries_for_completion(&config).await;
+        self.diagnostics_for_document_with_config(
+            document, &config, false, None,
+        )
+        .await
+    }
+
+    async fn diagnostics_for_document_with_config(
+        &self,
+        document: DocumentSnapshot,
+        config: &ServerConfig,
+        sase_block: bool,
+        uri_diagnostic: Option<lsp_types::Diagnostic>,
+    ) -> Vec<lsp_types::Diagnostic> {
+        let entries = self.entries_for_completion(config).await;
         let routing = load_model_routing(config.model_catalog.as_deref());
-        let mut diagnostics = sase_core::editor_analyze_document_with_snapshot(
-            &document,
-            entries.as_slice(),
-            routing.as_ref(),
-        );
-        diagnostics
-            .extend(editor_typed_launch_directive_diagnostics(&document));
         let vcs_catalog =
             load_vcs_project_catalog(config.vcs_project_catalog.as_deref());
+        let mut diagnostics = if sase_block {
+            analyze_sase_block(
+                document.text(),
+                &SaseBlockCatalogsWire {
+                    project_targets: vcs_catalog.project_tags.clone(),
+                    macros: entries.as_ref().clone(),
+                },
+            )
+            .diagnostics
+        } else {
+            let mut diagnostics =
+                sase_core::editor_analyze_document_with_snapshot(
+                    &document,
+                    entries.as_slice(),
+                    routing.as_ref(),
+                );
+            diagnostics
+                .extend(editor_typed_launch_directive_diagnostics(&document));
+            diagnostics
+        };
         let artifact_catalog =
             self.artifact_ref_catalog(config.artifact_ref_catalog.as_deref());
         if let Some(context) = active_artifact_ref_context(
             &document,
-            &config,
+            config,
             &vcs_catalog,
             &artifact_catalog,
         ) {
             diagnostics
                 .extend(editor_analyze_artifact_refs(&document, context));
         }
-        diagnostics.extend(tag_diagnostics(
-            &document,
-            &vcs_catalog.project_tags,
-            &vcs_catalog.entries,
-            &vcs_catalog.workflow_names,
-        ));
-        diagnostics.into_iter().map(lsp_diagnostic).collect()
+        if !sase_block {
+            diagnostics.extend(tag_diagnostics(
+                &document,
+                &vcs_catalog.project_tags,
+                &vcs_catalog.entries,
+                &vcs_catalog.workflow_names,
+            ));
+        }
+        let mut output = diagnostics
+            .into_iter()
+            .map(lsp_diagnostic)
+            .collect::<Vec<_>>();
+        if let Some(diagnostic) = uri_diagnostic {
+            output.push(diagnostic);
+        }
+        output
     }
 
     pub fn semantic_tokens_for_text(&self, text: String) -> SemanticTokens {
@@ -153,12 +252,34 @@ impl MacroLspServer {
         uri: &Uri,
         text: String,
     ) -> SemanticTokens {
-        let document = if let Some(path) = uri.to_file_path() {
-            DocumentSnapshot::with_source_path(text, path.into_owned())
-        } else {
-            DocumentSnapshot::new(text)
-        };
-        self.semantic_tokens_for_document(document)
+        let context = super::documents::document_context(uri, &text);
+        let document =
+            if let Some(path) = super::documents::file_path_for_uri(uri) {
+                DocumentSnapshot::with_source_path(text, path)
+            } else {
+                DocumentSnapshot::new(text)
+            };
+        let (config, _) = self.config_for_document(&context, document.text());
+        self.semantic_tokens_for_document_with_config(document, &config)
+    }
+
+    pub(super) async fn semantic_tokens_for_uri_context(
+        &self,
+        uri: &Uri,
+        text: String,
+        context: &DocumentContext,
+    ) -> SemanticTokens {
+        let document =
+            if let Some(path) = super::documents::file_path_for_uri(uri) {
+                DocumentSnapshot::with_source_path(text, path)
+            } else {
+                DocumentSnapshot::new(text)
+            };
+        let (config, _) = self.config_for_document(context, document.text());
+        if config.catalogs_allowed {
+            let _ = self.entries_for_completion(&config).await;
+        }
+        self.semantic_tokens_for_document_with_config(document, &config)
     }
 
     pub(super) fn semantic_tokens_for_document(
@@ -166,33 +287,41 @@ impl MacroLspServer {
         document: DocumentSnapshot,
     ) -> SemanticTokens {
         let config = self.current_config();
+        self.semantic_tokens_for_document_with_config(document, &config)
+    }
+
+    fn semantic_tokens_for_document_with_config(
+        &self,
+        document: DocumentSnapshot,
+        config: &ServerConfig,
+    ) -> SemanticTokens {
         let vcs_catalog =
             load_vcs_project_catalog(config.vcs_project_catalog.as_deref());
         let artifact_catalog =
             self.artifact_ref_catalog(config.artifact_ref_catalog.as_deref());
         let glossary_catalog =
             self.glossary_catalog(config.glossary_catalog.as_deref());
-        let argument_entries =
-            if !self.catalog_cache.stale_or_missing_with_policy(
+        let argument_entries = if config.catalogs_allowed
+            && !self.catalog_cache.stale_or_missing_with_policy(
                 &config.catalog_key,
                 config.accept_legacy_xprompt_names,
             ) {
-                self.catalog_cache.cached_entries_with_policy(
-                    &config.catalog_key,
-                    config.accept_legacy_xprompt_names,
-                )
-            } else {
-                None
-            };
+            self.catalog_cache.cached_entries_with_policy(
+                &config.catalog_key,
+                config.accept_legacy_xprompt_names,
+            )
+        } else {
+            None
+        };
         let artifact_context = active_artifact_ref_context(
             &document,
-            &config,
+            config,
             &vcs_catalog,
             &artifact_catalog,
         );
         let glossary_project = active_glossary_project(
             &document,
-            &config,
+            config,
             &vcs_catalog,
             &glossary_catalog,
         );
@@ -228,7 +357,26 @@ impl MacroLspServer {
         range: Range,
         context: CodeActionContext,
     ) -> CodeActionResponse {
-        let config = self.current_config();
+        let document_context = super::documents::document_context(&uri, &text);
+        self.code_actions_for_uri_context(
+            uri,
+            text,
+            range,
+            context,
+            &document_context,
+        )
+        .await
+    }
+
+    pub(super) async fn code_actions_for_uri_context(
+        &self,
+        uri: Uri,
+        text: String,
+        range: Range,
+        context: CodeActionContext,
+        document_context: &DocumentContext,
+    ) -> CodeActionResponse {
+        let (config, _) = self.config_for_document(document_context, &text);
         let entries = self.entries_for_completion(&config).await;
         let document = DocumentSnapshot::new(text);
         let position = to_editor_position(range.start);
@@ -355,7 +503,28 @@ impl MacroLspServer {
         position: Position,
     ) -> Option<GotoDefinitionResponse> {
         let config = self.current_config();
-        let entries = self.entries_for_completion(&config).await;
+        self.definition_for_document_with_config(text, position, &config)
+            .await
+    }
+
+    pub(super) async fn definition_for_uri_text(
+        &self,
+        text: String,
+        position: Position,
+        context: &DocumentContext,
+    ) -> Option<GotoDefinitionResponse> {
+        let (config, _) = self.config_for_document(context, &text);
+        self.definition_for_document_with_config(text, position, &config)
+            .await
+    }
+
+    async fn definition_for_document_with_config(
+        &self,
+        text: String,
+        position: Position,
+        config: &ServerConfig,
+    ) -> Option<GotoDefinitionResponse> {
+        let entries = self.entries_for_completion(config).await;
         let document = DocumentSnapshot::new(text);
         if let Some(target) = editor_definition_at_position(
             &document,
@@ -378,7 +547,7 @@ impl MacroLspServer {
             self.glossary_catalog(config.glossary_catalog.as_deref());
         active_glossary_project(
             &document,
-            &config,
+            config,
             &vcs_catalog,
             &glossary_catalog,
         )
@@ -924,6 +1093,9 @@ pub(super) fn document_eligible(
     language_id: &str,
     config: &ServerConfig,
 ) -> bool {
+    if super::documents::document_context(uri, "").sase_block {
+        return true;
+    }
     match language_id {
         "markdown" => config.allow_all_markdown || markdown_uri_eligible(uri),
         "gitcommit" | "sase" | "sase_prompt" => true,
@@ -932,7 +1104,7 @@ pub(super) fn document_eligible(
 }
 
 pub(super) fn markdown_uri_eligible(uri: &Uri) -> bool {
-    let Some(path) = uri.to_file_path().map(|path| path.into_owned()) else {
+    let Some(path) = super::documents::file_path_for_uri(uri) else {
         return false;
     };
     if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
@@ -983,7 +1155,7 @@ pub(super) fn is_prompt_temp_markdown_name(file_name: &str) -> bool {
 }
 
 pub(super) fn should_invalidate_for_uri(uri: &Uri) -> bool {
-    let Some(path) = uri.to_file_path().map(|path| path.into_owned()) else {
+    let Some(path) = super::documents::file_path_for_uri(uri) else {
         return false;
     };
     let Some(file_name) = path.file_name().and_then(|name| name.to_str())

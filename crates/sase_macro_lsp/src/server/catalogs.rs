@@ -393,6 +393,9 @@ pub(super) fn active_artifact_ref_project<'a>(
     vcs_catalog: &VcsProjectCatalog,
     artifact_catalog: &'a ArtifactRefCatalog,
 ) -> Option<&'a ArtifactRefCatalogProject> {
+    if !config.catalogs_allowed {
+        return None;
+    }
     let leading_project = leading_vcs_project(
         document.text(),
         &vcs_catalog.entries,
@@ -436,6 +439,9 @@ pub(super) fn active_glossary_project<'a>(
     vcs_catalog: &VcsProjectCatalog,
     glossary_catalog: &'a GlossaryCatalog,
 ) -> Option<&'a GlossaryCatalogProject> {
+    if !config.catalogs_allowed {
+        return None;
+    }
     let leading_project = leading_vcs_project(
         document.text(),
         &vcs_catalog.entries,

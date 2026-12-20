@@ -9,6 +9,13 @@ pub(super) struct ServerConfig {
     pub(super) root_dir: Option<PathBuf>,
     pub(super) project: Option<String>,
     pub(super) catalog_key: String,
+    /// Whether the selected project can safely supply macro and snippet
+    /// catalogs for this document. Invalid virtual project selectors fail
+    /// closed instead of falling back to the server's workspace catalog.
+    pub(super) catalogs_allowed: bool,
+    /// A virtual document explicitly selected its project. This lets
+    /// project display names such as `#{project}` follow the URI context.
+    pub(super) project_is_document_bound: bool,
     pub(super) snippet_support: bool,
     pub(super) allow_all_markdown: bool,
     /// Path to the materialized `vcs_project` completion catalog, captured from
@@ -42,6 +49,8 @@ impl Default for ServerConfig {
             root_dir: std::env::current_dir().ok(),
             project: None,
             catalog_key: "default".to_string(),
+            catalogs_allowed: true,
+            project_is_document_bound: false,
             snippet_support: false,
             allow_all_markdown: false,
             vcs_project_catalog: vcs_project_catalog_path(),
@@ -168,12 +177,26 @@ pub(super) struct ConfirmedSpacer {
 pub(super) struct OpenDocument {
     pub(super) text: String,
     pub(super) language_id: String,
+    pub(super) context: DocumentContext,
     pub(super) eligible: bool,
     pub(super) recent_paren_insertion: Option<RecentParenInsertion>,
     pub(super) generation: u64,
     pub(super) served_spacers: Vec<ServedSpacer>,
     pub(super) pending_spacer: Option<ServedSpacer>,
     pub(super) confirmed_spacer: Option<ConfirmedSpacer>,
+}
+
+/// Context encoded by a non-file virtual document URI plus project references
+/// found in its current SASE block text. The raw project selector is kept so
+/// it can be resolved against the latest known-project catalog on each
+/// request; block scans are rebuilt whenever the document changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct DocumentContext {
+    pub(super) virtual_uri: bool,
+    pub(super) sase_block: bool,
+    pub(super) project_request: Option<std::result::Result<String, String>>,
+    pub(super) block_scan:
+        Option<sase_core::editor::sase_block::SaseBlockScanWire>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

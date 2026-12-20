@@ -18,7 +18,6 @@ use sase_core::{
     EditorPosition, EditorRange, MacroCompletionSpacerWire,
 };
 use serde::{Deserialize, Serialize};
-use tower_lsp_server::UriExt;
 
 use super::state::{
     ConfirmedSpacer, MacroLspServer, OpenDocument, ServedSpacer,
@@ -337,13 +336,13 @@ impl MacroLspServer {
             line: normalized_position.line,
             character: normalized_position.character,
         };
-        let source_path = uri.to_file_path().map(|path| path.into_owned());
+        let mut normalized_document = document.clone();
+        normalized_document.text = normalized_text;
         let response = self
-            .completion_for_document(
-                normalized_text,
+            .completion_for_uri_document(
+                uri,
+                &normalized_document,
                 normalized_lsp,
-                source_path,
-                &document.language_id,
                 trigger_kind,
                 trigger_character,
             )

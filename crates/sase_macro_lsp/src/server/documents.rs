@@ -5,10 +5,14 @@ use super::catalogs::{
 };
 use super::state::{
     ArtifactRefCache, ArtifactRefCatalog, ArtifactRefCatalogProject,
-    CachedArtifactRefPayload, GlossaryCache, GlossaryCatalog, MacroLspServer,
-    OpenDocument, ServerConfig,
+    CachedArtifactRefPayload, DocumentContext, GlossaryCache, GlossaryCatalog,
+    MacroLspServer, OpenDocument, ServerConfig,
 };
 use super::*;
+use sase_core::editor::sase_block::{
+    analyze_sase_block, scan_sase_block, SaseBlockCatalogsWire,
+};
+use sase_core::project_tag::{resolve_project_tag, ProjectTagResolutionWire};
 
 impl MacroLspServer {
     pub(super) fn current_config(&self) -> ServerConfig {
@@ -132,6 +136,7 @@ impl MacroLspServer {
         OpenDocument {
             eligible: document_eligible(uri, &language_id, &config),
             language_id,
+            context: document_context(uri, &text),
             text,
             recent_paren_insertion: None,
             generation: 0,
@@ -203,6 +208,7 @@ impl MacroLspServer {
         OpenDocument {
             eligible: document_eligible(uri, &language_id, &config),
             language_id,
+            context: document_context(uri, &text),
             text,
             recent_paren_insertion,
             generation,
@@ -218,67 +224,264 @@ impl MacroLspServer {
             .ok()
             .and_then(|documents| documents.get(&uri.to_string()).cloned())
     }
+
+    /// Resolve the project for one open document. Virtual URI selectors and
+    /// leading SASE-block project references are resolved only through the
+    /// materialized project catalog. A bad explicit selector disables
+    /// project catalogs for this document instead of falling back to the
+    /// server workspace.
+    pub(super) fn config_for_document(
+        &self,
+        context: &DocumentContext,
+        text: &str,
+    ) -> (ServerConfig, Option<Diagnostic>) {
+        let mut config = self.current_config();
+        if !context.virtual_uri {
+            return (config, None);
+        }
+
+        let vcs =
+            load_vcs_project_catalog(config.vcs_project_catalog.as_deref());
+        let selected_target = if context.sase_block {
+            let discovery = analyze_sase_block(
+                text,
+                &SaseBlockCatalogsWire {
+                    project_targets: vcs.project_tags.clone(),
+                    macros: Vec::new(),
+                },
+            );
+            let leading = discovery
+                .project_refs
+                .iter()
+                .filter(|project| project.leading && !project.nested)
+                .collect::<Vec<_>>();
+            if !leading.is_empty() {
+                if leading.len() != 1 {
+                    config.catalogs_allowed = false;
+                    config.project_is_document_bound = true;
+                    return (config, None);
+                }
+                let project = leading[0];
+                if !project.resolved || project.disabled || project.ambiguous {
+                    config.catalogs_allowed = false;
+                    config.project_is_document_bound = true;
+                    return (config, None);
+                }
+                project.identity.as_deref().and_then(|key| {
+                    vcs.project_tags.iter().find(|target| target.key == key)
+                })
+            } else {
+                match &context.project_request {
+                    Some(Ok(requested)) => {
+                        match resolve_project_tag(requested, &vcs.project_tags)
+                        {
+                            ProjectTagResolutionWire::Resolved {
+                                target_index,
+                            } => vcs.project_tags.get(target_index),
+                            ProjectTagResolutionWire::Ambiguous { .. } => {
+                                config.catalogs_allowed = false;
+                                config.project_is_document_bound = true;
+                                return (
+                                    config,
+                                    Some(virtual_project_diagnostic(
+                                        requested,
+                                        "matches more than one known project",
+                                    )),
+                                );
+                            }
+                            ProjectTagResolutionWire::Unknown { .. } => {
+                                config.catalogs_allowed = false;
+                                config.project_is_document_bound = true;
+                                return (
+                                    config,
+                                    Some(virtual_project_diagnostic(
+                                        requested,
+                                        "is not a known project",
+                                    )),
+                                );
+                            }
+                        }
+                    }
+                    Some(Err(reason)) => {
+                        config.catalogs_allowed = false;
+                        config.project_is_document_bound = true;
+                        return (
+                            config,
+                            Some(virtual_project_diagnostic(
+                                "(invalid URI value)",
+                                reason,
+                            )),
+                        );
+                    }
+                    None => None,
+                }
+            }
+        } else {
+            match &context.project_request {
+                Some(Ok(requested)) => {
+                    match resolve_project_tag(requested, &vcs.project_tags) {
+                        ProjectTagResolutionWire::Resolved { target_index } => {
+                            vcs.project_tags.get(target_index)
+                        }
+                        ProjectTagResolutionWire::Ambiguous { .. } => {
+                            config.catalogs_allowed = false;
+                            config.project_is_document_bound = true;
+                            return (
+                                config,
+                                Some(virtual_project_diagnostic(
+                                    requested,
+                                    "matches more than one known project",
+                                )),
+                            );
+                        }
+                        ProjectTagResolutionWire::Unknown { .. } => {
+                            config.catalogs_allowed = false;
+                            config.project_is_document_bound = true;
+                            return (
+                                config,
+                                Some(virtual_project_diagnostic(
+                                    requested,
+                                    "is not a known project",
+                                )),
+                            );
+                        }
+                    }
+                }
+                Some(Err(reason)) => {
+                    config.catalogs_allowed = false;
+                    config.project_is_document_bound = true;
+                    return (
+                        config,
+                        Some(virtual_project_diagnostic(
+                            "(invalid URI value)",
+                            reason,
+                        )),
+                    );
+                }
+                None => None,
+            }
+        };
+
+        let Some(target) = selected_target else {
+            // An explicit but unresolvable leading ref is already reported by
+            // analyze_sase_block. Do not use the URI project or workspace as
+            // a fallback for it.
+            if context.sase_block
+                && context.block_scan.as_ref().is_some_and(|scan| {
+                    scan.project_refs
+                        .iter()
+                        .any(|project| project.leading && !project.nested)
+                })
+            {
+                config.catalogs_allowed = false;
+                config.project_is_document_bound = true;
+            }
+            return (config, None);
+        };
+        if target.state.as_deref() == Some("disabled") {
+            config.catalogs_allowed = false;
+            config.project_is_document_bound = true;
+            let requested = context
+                .project_request
+                .as_ref()
+                .and_then(|request| request.as_ref().ok())
+                .map(String::as_str)
+                .unwrap_or(target.name.as_str());
+            return (
+                config,
+                Some(virtual_project_diagnostic(requested, "is disabled")),
+            );
+        }
+
+        config.project = Some(target.name.clone());
+        config.catalogs_allowed = true;
+        config.project_is_document_bound = true;
+        if let Some(workspace_dir) = target
+            .workspace_dir
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            config.root_dir = Some(workspace_dir);
+        }
+        let storage_key = if target.key.is_empty() {
+            target.name.as_str()
+        } else {
+            target.key.as_str()
+        };
+        let root_key = config
+            .root_dir
+            .as_deref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "default".to_string());
+        config.catalog_key = format!("{root_key}|project={storage_key}");
+        (config, None)
+    }
     pub(super) async fn refresh_catalog_explicit(&self) {
         self.invalidate_artifact_ref_cache();
         self.invalidate_glossary_cache();
-        self.catalog_cache.invalidate_agent_catalogs();
-        self.catalog_cache.invalidate_finalizer_catalogs();
+        let mut configs = HashMap::new();
         let config = self.current_config();
-        let macro_result = self
-            .catalog_cache
-            .refresh_explicit_with_policy(
-                config.catalog_key.clone(),
-                config.project.clone(),
-                config.root_dir.clone(),
-                config.accept_legacy_xprompt_names,
-            )
-            .await;
-        let snippet_result = self
-            .catalog_cache
-            .refresh_snippets_explicit_with_policy(
-                config.catalog_key.clone(),
-                config.project.clone(),
-                config.root_dir.clone(),
-                config.accept_legacy_xprompt_names,
-            )
-            .await;
-
-        match (macro_result, snippet_result) {
-            (Ok(entries), Ok(snippets)) => {
-                self.client
-                    .log_message(
-                        MessageType::INFO,
-                        format!(
-                            "refreshed {} xprompt entries and {} snippets",
-                            entries.len(),
-                            snippets.len()
-                        ),
-                    )
-                    .await;
+        configs.insert(config.catalog_key.clone(), config);
+        let open_documents = self
+            .documents
+            .read()
+            .map(|documents| documents.values().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for document in open_documents {
+            if !document.context.virtual_uri {
+                continue;
             }
-            (Ok(entries), Err(snippet_error)) => {
-                self.client
-                    .log_message(
-                        MessageType::INFO,
-                        format!("refreshed {} xprompt entries", entries.len()),
-                    )
-                    .await;
-                self.warn_once(&snippet_error).await;
-            }
-            (Err(macro_error), Ok(snippets)) => {
-                self.warn_once(&macro_error).await;
-                self.client
-                    .log_message(
-                        MessageType::INFO,
-                        format!("refreshed {} snippets", snippets.len()),
-                    )
-                    .await;
-            }
-            (Err(macro_error), Err(snippet_error)) => {
-                self.warn_once(&macro_error).await;
-                self.warn_once(&snippet_error).await;
+            let (config, _) =
+                self.config_for_document(&document.context, &document.text);
+            if config.catalogs_allowed {
+                configs.entry(config.catalog_key.clone()).or_insert(config);
             }
         }
+
+        // A user refresh invalidates every project/root partition, then
+        // explicitly reloads the default and currently open virtual contexts.
+        // Closed contexts refresh lazily when they are opened again.
+        self.catalog_cache.invalidate_all();
+        let mut macro_count = 0;
+        let mut snippet_count = 0;
+        for config in configs.values() {
+            let macro_result = self
+                .catalog_cache
+                .refresh_explicit_with_policy(
+                    config.catalog_key.clone(),
+                    config.project.clone(),
+                    config.root_dir.clone(),
+                    config.accept_legacy_xprompt_names,
+                )
+                .await;
+            let snippet_result = self
+                .catalog_cache
+                .refresh_snippets_explicit_with_policy(
+                    config.catalog_key.clone(),
+                    config.project.clone(),
+                    config.root_dir.clone(),
+                    config.accept_legacy_xprompt_names,
+                )
+                .await;
+            match macro_result {
+                Ok(entries) => macro_count += entries.len(),
+                Err(error) => self.warn_once(&error).await,
+            }
+            match snippet_result {
+                Ok(snippets) => snippet_count += snippets.len(),
+                Err(error) => self.warn_once(&error).await,
+            }
+        }
+        self.client
+            .log_message(
+                MessageType::INFO,
+                format!(
+                    "refreshed {macro_count} xprompt entries and {snippet_count} snippets across {} project contexts",
+                    configs.len()
+                ),
+            )
+            .await;
         self.request_semantic_tokens_refresh();
     }
 
@@ -288,7 +491,12 @@ impl MacroLspServer {
         document: OpenDocument,
     ) {
         let diagnostics = if document.eligible {
-            self.diagnostics_for_uri_text(&uri, document.text).await
+            self.diagnostics_for_uri_context(
+                &uri,
+                document.text,
+                &document.context,
+            )
+            .await
         } else {
             Vec::new()
         };
@@ -311,5 +519,111 @@ impl MacroLspServer {
         tokio::spawn(async move {
             let _ = client.semantic_tokens_refresh().await;
         });
+    }
+}
+
+pub(super) fn document_context(uri: &Uri, text: &str) -> DocumentContext {
+    if uri.to_string().starts_with("file:") {
+        return DocumentContext::default();
+    }
+    let params = virtual_uri_params(&uri.to_string());
+    let project_values = params
+        .iter()
+        .filter(|(key, _)| key == "project")
+        .collect::<Vec<_>>();
+    let project_request = match project_values.as_slice() {
+        [] => None,
+        [(_, value)] => Some(value.clone()),
+        _ => Some(Err("project is specified more than once".to_string())),
+    };
+    let sase_block = params.iter().any(|(key, value)| {
+        key == "bob_block" && matches!(value, Ok(value) if value == "1")
+    });
+    let block_scan = sase_block.then(|| scan_sase_block(text));
+    DocumentContext {
+        virtual_uri: true,
+        sase_block,
+        project_request,
+        block_scan,
+    }
+}
+
+pub(super) fn file_path_for_uri(uri: &Uri) -> Option<PathBuf> {
+    uri.to_string()
+        .starts_with("file:")
+        .then(|| uri.to_file_path().map(|path| path.into_owned()))
+        .flatten()
+}
+
+fn virtual_uri_params(
+    uri: &str,
+) -> Vec<(String, std::result::Result<String, String>)> {
+    let mut raw_sections = Vec::new();
+    let fragment_start = uri.find('#');
+    if let Some(query_start) = uri.find('?') {
+        if fragment_start.is_none_or(|fragment| query_start < fragment) {
+            let end = fragment_start.unwrap_or(uri.len());
+            raw_sections.push(&uri[query_start + 1..end]);
+        }
+    }
+    if let Some(fragment_start) = fragment_start {
+        let fragment = &uri[fragment_start + 1..];
+        if let Some(query_start) = fragment.find('?') {
+            raw_sections.push(&fragment[query_start + 1..]);
+        }
+    }
+    raw_sections
+        .into_iter()
+        .flat_map(|section| section.split('&'))
+        .filter_map(|pair| {
+            if pair.is_empty() {
+                return None;
+            }
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = percent_decode(key).ok()?;
+            Some((key, percent_decode(value)))
+        })
+        .collect()
+}
+
+fn percent_decode(value: &str) -> std::result::Result<String, String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let Some(hex) = bytes.get(index + 1..index + 3) else {
+                return Err(
+                    "project URI value has an incomplete percent escape"
+                        .to_string(),
+                );
+            };
+            let high = (hex[0] as char).to_digit(16);
+            let low = (hex[1] as char).to_digit(16);
+            let (Some(high), Some(low)) = (high, low) else {
+                return Err("project URI value has an invalid percent escape"
+                    .to_string());
+            };
+            decoded.push(((high << 4) | low) as u8);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded)
+        .map_err(|_| "project URI value is not valid UTF-8".to_string())
+}
+
+fn virtual_project_diagnostic(project: &str, detail: &str) -> Diagnostic {
+    Diagnostic {
+        range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+        severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+        code: Some(lsp_types::NumberOrString::String(
+            "invalid_virtual_project".to_string(),
+        )),
+        source: Some("sase-macro-lsp".to_string()),
+        message: format!("Virtual document project `{project}` {detail}."),
+        ..Default::default()
     }
 }
