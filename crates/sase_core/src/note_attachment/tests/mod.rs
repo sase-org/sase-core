@@ -4,12 +4,14 @@ mod audience;
 mod capture;
 mod manifest;
 mod secret_scanner;
+mod task_attachment_import;
 mod task_import;
 mod visibility;
 
 use crate::note_attachment::NOTE_ATTACHMENT_SCAN_WIRE_SCHEMA_VERSION;
 use crate::note_attachment::{
-    classify_attachment, extension_mime_for, AttachmentClassWire,
+    attachment_canonical_extension, classify_attachment, extension_mime_for,
+    AttachmentClassWire,
 };
 use crate::note_attachment::{
     compose_note_attachment_text, note_attachment_source_text,
@@ -94,6 +96,96 @@ fn classify_magic_wins_over_extension() {
     let classification = classify_attachment("note.txt", &png);
     assert_eq!(classification.mime_type, "image/png");
     assert_eq!(classification.class, AttachmentClassWire::Image);
+}
+
+#[test]
+fn classify_ftyp_major_and_compatible_brands() {
+    use AttachmentClassWire::{Audio, Image, Video};
+    for (brands, mime, class, ext) in [
+        (
+            &[b"heic", b"heix", b"hevc", b"hevx"][..],
+            "image/heic",
+            Image,
+            "heic",
+        ),
+        (
+            &[b"mif1", b"msf1", b"heif", b"heim", b"heis"],
+            "image/heif",
+            Image,
+            "heif",
+        ),
+        (&[b"avif", b"avis"], "image/avif", Image, "avif"),
+        (&[b"M4A ", b"M4B "], "audio/mp4", Audio, "m4a"),
+        (&[b"qt  "], "video/quicktime", Video, "mov"),
+        (&[b"isom", b"mp42", b"zzzz"], "video/mp4", Video, "mp4"),
+    ] {
+        for brand in brands {
+            let mut major = *b"\0\0\0\x10ftyp....\0\0\0\0";
+            major[8..12].copy_from_slice(*brand);
+            let mut compatible = *b"\0\0\0\x18ftypisom\0\0\0\0iso2....";
+            compatible[20..].copy_from_slice(*brand);
+            for head in [&major[..], &compatible[..]] {
+                let result = classify_attachment("misleading.png", head);
+                assert_eq!(result.mime_type, mime, "{brand:?}");
+                assert_eq!(result.class, class);
+                assert_eq!(attachment_canonical_extension(mime), Some(ext));
+            }
+        }
+    }
+}
+
+#[test]
+fn classify_ftyp_respects_box_and_head_boundaries() {
+    for (head, mime) in [
+        (&b"\0\0\0\x14ftypavif\0\0\0\0mif1"[..], "image/avif"),
+        (b"\0\0\0\x10ftypisomheicavif", "video/mp4"),
+        (b"\0\0\0\x14ftypisom\0\0\0\0avi", "video/mp4"),
+        (b"\0\0\0\x40ftypisom\0\0\0\0M4A ", "audio/mp4"),
+        (
+            b"\0\0\0\x01ftyp\0\0\0\0\0\0\0\x18heic\0\0\0\0",
+            "image/heic",
+        ),
+        (b"\0\0\0\x01ftyp", "video/mp4"),
+        (b"\0\0\0\0ftypqt  ", "video/quicktime"),
+    ] {
+        assert_eq!(classify_attachment("file", head).mime_type, mime);
+    }
+    let mut long = b"\0\0\0\0ftypisom".to_vec();
+    long.resize(4096, 0);
+    long.extend_from_slice(b"heic");
+    assert_eq!(classify_attachment("file", &long).mime_type, "video/mp4");
+}
+
+#[test]
+fn classify_mp3_tags_and_frame_sync() {
+    for head in [
+        &b"ID3\x04"[..],
+        b"\xff\xfb\x90\x64",
+        b"\xff\xf3",
+        b"\xff\xe2",
+    ] {
+        let result = classify_attachment("file.jpg", head);
+        assert_eq!(result.mime_type, "audio/mpeg");
+        assert_eq!(result.class, AttachmentClassWire::Audio);
+        assert_eq!(
+            attachment_canonical_extension(&result.mime_type),
+            Some("mp3")
+        );
+    }
+    assert_eq!(
+        classify_attachment("file.mp3", b"\xff\xd8\xff").mime_type,
+        "image/jpeg"
+    );
+    assert_eq!(
+        classify_attachment("file.aac", b"\xff\xf1").mime_type,
+        "audio/aac"
+    );
+    for head in [&b"\xff"[..], b"\xff\xeb"] {
+        assert_eq!(
+            classify_attachment("file", head).class,
+            AttachmentClassWire::Binary
+        );
+    }
 }
 
 #[test]

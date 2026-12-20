@@ -197,6 +197,40 @@ fn is_utf8_text(head: &[u8]) -> bool {
     std::str::from_utf8(head).is_ok()
 }
 
+fn classify_brand(
+    brand: &[u8; 4],
+) -> Option<(&'static str, AttachmentClassWire)> {
+    use AttachmentClassWire::{Audio, Image, Video};
+    match brand {
+        b"heic" | b"heix" | b"hevc" | b"hevx" => Some(("image/heic", Image)),
+        b"mif1" | b"msf1" | b"heif" | b"heim" | b"heis" => {
+            Some(("image/heif", Image))
+        }
+        b"avif" | b"avis" => Some(("image/avif", Image)),
+        b"M4A " | b"M4B " => Some(("audio/mp4", Audio)),
+        b"qt  " => Some(("video/quicktime", Video)),
+        _ => None,
+    }
+}
+
+/// Prefer a recognized major brand. For a generic major, consider only
+/// complete compatible brands inside this box, skipping the minor version.
+fn classify_ftyp(head: &[u8]) -> Option<(&'static str, AttachmentClassWire)> {
+    let size = u32::from_be_bytes(head.get(..4)?.try_into().ok()?);
+    let (start, end) = match size {
+        0 => (8, head.len()), // box extends to EOF
+        1 => {
+            let extended =
+                u64::from_be_bytes(head.get(8..16)?.try_into().ok()?);
+            (16, extended.min(head.len() as u64) as usize)
+        }
+        _ => (8, (size as usize).min(head.len())),
+    };
+    let (fields, _) = head.get(start..end)?.as_chunks::<4>();
+    classify_brand(fields.first()?)
+        .or_else(|| fields.iter().skip(2).find_map(classify_brand))
+}
+
 fn classify_magic(head: &[u8]) -> Option<(&'static str, AttachmentClassWire)> {
     use AttachmentClassWire::{Archive, Audio, Binary, Image, Pdf, Video};
     if head.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
@@ -204,6 +238,14 @@ fn classify_magic(head: &[u8]) -> Option<(&'static str, AttachmentClassWire)> {
     }
     if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return Some(("image/jpeg", Image));
+    }
+    // MPEG audio sync with a non-reserved version and layer. AAC ADTS
+    // shares the sync bits but has zero layer bits.
+    if head.starts_with(b"ID3")
+        || matches!(head, [0xff, b, ..]
+            if b & 0xe0 == 0xe0 && b & 0x18 != 0x08 && b & 0x06 != 0)
+    {
+        return Some(("audio/mpeg", Audio));
     }
     if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
         return Some(("image/gif", Image));
@@ -250,10 +292,7 @@ fn classify_magic(head: &[u8]) -> Option<(&'static str, AttachmentClassWire)> {
         return Some(("application/x-elf", Binary));
     }
     if head.len() >= 8 && head[4..8] == *b"ftyp" {
-        if head.len() >= 12 && head[8..12] == *b"qt  " {
-            return Some(("video/quicktime", Video));
-        }
-        return Some(("video/mp4", Video));
+        return Some(classify_ftyp(head).unwrap_or(("video/mp4", Video)));
     }
     if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
         if contains_subslice(head, b"webm") {

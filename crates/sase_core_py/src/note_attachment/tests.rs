@@ -22,6 +22,7 @@ fn note_attachment_bindings_are_registered() {
             "attachment_should_auto_fetch",
             "attachment_sensitive_path_reason",
             "attachment_audience_decision",
+            "task_attachment_import_audience_decision",
             "task_image_import_audience_decision",
             "prompt_capture_audience_decision",
             "attachment_scan_file",
@@ -540,6 +541,61 @@ fn task_image_import_binding_round_trips() {
         let mut private = approved();
         private["destination"] = json!("private");
         assert_eq!(decide(private)["outcome"], json!("private"));
+    });
+}
+
+#[test]
+fn task_attachment_import_binding_round_trips() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        register_note_attachment(&module).unwrap();
+        let binding = module
+            .getattr("task_attachment_import_audience_decision")
+            .unwrap();
+        let decide = |facts: &serde_json::Value| {
+            let facts = json_value_to_py(py, facts).unwrap();
+            let result = binding.call1((facts,))?;
+            py_to_json_value(&result)
+        };
+        let mut facts = json!({
+            "caller": "agent",
+            "destination": "public",
+            "owner_authorized": true,
+            "writer": "dispatch",
+            "size_bytes": 1024,
+            "public_max_bytes": 1024,
+            "class": "video",
+            "content_verified": true,
+            "descriptor_valid": true
+        });
+        assert_eq!(decide(&facts).unwrap()["rule"], "unknown_purpose");
+        facts["purpose"] = json!("unrecognized");
+        assert_eq!(decide(&facts).unwrap()["rule"], "unknown_purpose");
+        facts["purpose"] = json!("task_mirror");
+        assert_eq!(
+            decide(&facts).unwrap(),
+            json!({
+                "outcome": "public",
+                "rule": "approved_public_mirror_import",
+                "reason": "verified task mirror with owner authorization"
+            })
+        );
+        facts["size_bytes"] = json!(1025);
+        assert_eq!(decide(&facts).unwrap()["rule"], "over_cap");
+        facts["destination"] = json!("unrecognized");
+        assert_eq!(decide(&facts).unwrap()["rule"], "unknown_destination");
+        facts["destination"] = json!("private");
+        facts["owner_authorized"] = json!(false);
+        facts["class"] = json!("image");
+        facts["mime_type"] = json!("image/svg+xml");
+        assert_eq!(decide(&facts).unwrap()["rule"], "clean_scan_required");
+        facts["scan"] = json!({"outcome": "clean", "bytes_scanned": 1025, "rules_version": 2});
+        assert_eq!(decide(&facts).unwrap()["outcome"], "private");
+        facts["caller"] = json!("/sensitive/source");
+        let error = decide(&facts).unwrap_err();
+        assert!(error.is_instance_of::<PyValueError>(py));
+        assert!(!error.to_string().contains("/sensitive/source"));
     });
 }
 

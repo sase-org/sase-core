@@ -23,11 +23,13 @@ use sase_core::note_attachment::{
     sanitize_attachment_name as core_sanitize_attachment_name,
     scan_note_attachment_refs as core_scan_note_attachment_refs,
     stored_attachment_tokens as core_stored_attachment_tokens,
+    task_attachment_import_audience_decision,
     task_image_import_audience_decision as core_task_image_import_decision,
     unique_attachment_name as core_unique_attachment_name,
     AttachmentAudienceFactsWire, AttachmentNameDigestWire,
     AttachmentStoreTierWire, NoteAttachmentScanWire,
-    PromptCaptureAudienceFactsWire, TaskImageImportFactsWire,
+    PromptCaptureAudienceFactsWire, TaskAttachmentImportFactsWire,
+    TaskImageImportFactsWire,
 };
 
 use sase_core::agent_publication_protection::{
@@ -426,6 +428,20 @@ fn py_task_image_import_audience_decision<'py>(
 }
 
 #[pyfunction]
+#[pyo3(name = "task_attachment_import_audience_decision")]
+fn py_task_attachment_import_audience_decision<'py>(
+    py: Python<'py>,
+    facts: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    // Serde diagnostics can include the offending input value.
+    let facts: TaskAttachmentImportFactsWire =
+        serde_json::from_value(py_to_json_value(facts.as_any())?).map_err(
+            |_| PyValueError::new_err("invalid task attachment import facts"),
+        )?;
+    serialize_to_py(py, &task_attachment_import_audience_decision(&facts))
+}
+
+#[pyfunction]
 #[pyo3(name = "prompt_capture_audience_decision")]
 fn py_prompt_capture_audience_decision<'py>(
     py: Python<'py>,
@@ -553,6 +569,10 @@ pub(crate) fn register_note_attachment(
     m.add_function(wrap_pyfunction!(py_attachment_audience_decision, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_task_image_import_audience_decision,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        py_task_attachment_import_audience_decision,
         m
     )?)?;
     m.add_function(wrap_pyfunction!(py_prompt_capture_audience_decision, m)?)?;

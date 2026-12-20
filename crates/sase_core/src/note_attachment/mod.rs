@@ -9,6 +9,7 @@ mod names;
 mod public_objects;
 mod scan;
 mod scanner;
+mod task_attachment_import;
 mod task_import;
 mod zones;
 
@@ -60,6 +61,12 @@ pub use scanner::{
     AttachmentScanHitKindWire, AttachmentScanHitWire,
     AttachmentScanOutcomeWire, AttachmentScanWire,
     ATTACHMENT_SCANNER_RULES_VERSION,
+};
+pub use task_attachment_import::{
+    task_attachment_import_audience_decision, TaskAttachmentImportCallerWire,
+    TaskAttachmentImportDecisionWire, TaskAttachmentImportDestinationWire,
+    TaskAttachmentImportFactsWire, TaskAttachmentImportOutcomeWire,
+    TaskAttachmentImportPurposeWire, TaskAttachmentImportRuleWire,
 };
 pub use task_import::{
     task_image_import_audience_decision, TaskImageImportCallerWire,
