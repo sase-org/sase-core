@@ -64,14 +64,11 @@ fn git_object_sharing_store_key_binding_validates_and_redacts() {
         };
         let remote = "https://user:secret@github.com/acme/tools.git";
         let mut request = json!({
-            "effective_user": "bryan", "host": "apollo", "provider": "github",
+            "provider": "github",
             "remote_urls": [remote, "git@github.com:acme/tools.git"]
         });
         let result = call(request.clone()).unwrap();
-        assert_eq!(
-            result["key"],
-            "v1/bryan/apollo/github/github.com/acme/tools"
-        );
+        assert_eq!(result["key"], "v1/github/github.com/acme/tools");
         assert_eq!(result["canonical"], "github:github.com:acme/tools");
         assert!(!result.to_string().contains("secret"));
 
@@ -90,7 +87,7 @@ fn git_object_sharing_store_key_binding_validates_and_redacts() {
 
         let temp = tempfile::tempdir().unwrap();
         let mut local = json!({
-            "effective_user": "bryan", "host": "apollo", "provider": "local",
+            "provider": "local",
             "local_canonical_path": temp.path()
         });
         let result = call(local.clone()).unwrap();
@@ -99,8 +96,12 @@ fn git_object_sharing_store_key_binding_validates_and_redacts() {
             result["canonical"],
             json!(temp.path().canonicalize().unwrap())
         );
-        local["host"] = json!("..");
-        assert!(call(local).is_err());
+        assert!(result["key"].as_str().unwrap().starts_with("v1/local/%2F"));
+        for removed in ["effective_user", "host"] {
+            local[removed] = json!("unused");
+            assert!(call(local.clone()).is_err());
+            local.as_object_mut().unwrap().remove(removed);
+        }
     });
 }
 
@@ -121,9 +122,7 @@ fn git_object_sharing_policy_bindings_round_trip() {
             GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION
         );
         assert!(module.getattr("decide_clone_admission").is_ok());
-        assert!(module.getattr("decide_git_object_lender").is_ok());
         assert!(module.getattr("git_object_store_key").is_ok());
-        assert!(module.getattr("decide_git_object_store_retirement").is_ok());
 
         let admission = json_value_to_py(
             py,
@@ -144,28 +143,10 @@ fn git_object_sharing_policy_bindings_round_trip() {
         assert_eq!(admitted["admitted"], json!(true));
         assert_eq!(admitted["reason"], json!("sufficient_space"));
 
-        let lender = json_value_to_py(
-            py,
-            &json!({
-                "schema_version": GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
-                "share_git_objects": false,
-                "workspace_num": 4,
-                "repo_role": "linked"
-            }),
-        )
-        .unwrap();
-        let lender = lender.bind(py).downcast::<PyDict>().unwrap();
-        let decided = py_decide_git_object_lender(py, lender).unwrap();
-        let decided = py_to_json_value(decided.bind(py)).unwrap();
-        assert_eq!(decided["share"], json!(false));
-        assert_eq!(decided["reason"], json!("sharing_disabled"));
-
         let key = json_value_to_py(
             py,
             &json!({
                 "schema_version": GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
-                "effective_user": "bryan",
-                "host": "apollo",
                 "provider": "github",
                 "remote_urls": [
                     "git@github.com:acme/tools.git",
@@ -179,35 +160,43 @@ fn git_object_sharing_policy_bindings_round_trip() {
         let keyed = py_git_object_store_key(py, key).unwrap();
         let keyed = py_to_json_value(keyed.bind(py)).unwrap();
         assert_eq!(keyed["identity_kind"], json!("remote"));
-        assert!(keyed["key"].as_str().unwrap().starts_with("v1/"));
-        assert!(!keyed["key"].as_str().unwrap().contains("9"));
+        assert_eq!(keyed["key"], "v1/github/github.com/acme/tools");
+    });
+}
 
-        let retire = json_value_to_py(
-            py,
-            &json!({
+#[test]
+fn git_mirror_eviction_binding_round_trip() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let decide = module.getattr("decide_git_mirror_eviction").unwrap();
+        let request = json!({
+            "now": 100,
+            "idle_ttl_seconds": 0,
+            "cap_bytes": 0,
+            "available_bytes": 10,
+            "target_available_bytes": 15,
+            "entries": [
+                {"key": "new", "physical_bytes": 10, "exclusive_bytes": 5,
+                 "last_used": 99, "busy": false, "contained": true},
+                {"key": "old", "physical_bytes": 20, "exclusive_bytes": 5,
+                 "busy": false, "contained": true}
+            ]
+        });
+        let result = decide
+            .call1((json_value_to_py(py, &request).unwrap(),))
+            .unwrap();
+        assert_eq!(
+            py_to_json_value(&result).unwrap(),
+            json!({
                 "schema_version": GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
-                "idle_days": 7,
-                "manifest_intact": true,
-                "pin_link_count": 1,
-                "has_reservations": false,
-                "inventory_scan": "complete",
-                "borrower_references": 0,
-                "store_path_exists": true,
-                "store_contained": true,
-                "busy": false,
-                "newly_used": false,
-                "ambiguous": false,
-                "is_primary": false,
-                "facts_changed": false
-            }),
-        )
-        .unwrap();
-        let retire = retire.bind(py).downcast::<PyDict>().unwrap();
-        let retired =
-            py_decide_git_object_store_retirement(py, retire).unwrap();
-        let retired = py_to_json_value(retired.bind(py)).unwrap();
-        assert_eq!(retired["retire"], json!(true));
-        assert_eq!(retired["reason"], json!("ready"));
+                "decisions": [
+                    {"key": "old", "evict": true, "reason": "pressure"},
+                    {"key": "new", "evict": false, "reason": "keep"}
+                ]
+            })
+        );
     });
 }
 

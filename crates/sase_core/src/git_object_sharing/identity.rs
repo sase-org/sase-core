@@ -1,4 +1,4 @@
-//! Protected-store identity: versioned, path-safe keys from observed facts.
+//! Git mirror identity: versioned, path-safe keys from observed facts.
 
 use std::path::Path;
 
@@ -20,8 +20,6 @@ pub fn git_object_store_key(
     request: &GitObjectStoreKeyRequestWire,
 ) -> Result<GitObjectStoreKeyDecisionWire, GitObjectSharingPolicyError> {
     require_policy_schema(request.schema_version)?;
-    let user = component(&request.effective_user, "effective_user")?;
-    let machine = component(&request.host, "host")?;
     let provider =
         component(&request.provider, "provider")?.to_ascii_lowercase();
 
@@ -34,7 +32,7 @@ pub fn git_object_store_key(
                 "local provider cannot key a hosted remote",
             ));
         }
-        return local_decision(user, machine, request);
+        return local_decision(request);
     }
     if !request.local_canonical_path.is_empty() {
         return Err(GitObjectSharingPolicyError::invalid(
@@ -57,12 +55,10 @@ pub fn git_object_store_key(
     let hosted = hosted.ok_or_else(|| {
         GitObjectSharingPolicyError::invalid("missing hosted identity")
     })?;
-    Ok(remote_decision(user, machine, provider, hosted))
+    Ok(remote_decision(provider, hosted))
 }
 
 fn local_decision(
-    user: &str,
-    machine: &str,
     request: &GitObjectStoreKeyRequestWire,
 ) -> Result<GitObjectStoreKeyDecisionWire, GitObjectSharingPolicyError> {
     let canonical = local_directory(&request.local_canonical_path)?;
@@ -90,7 +86,7 @@ fn local_decision(
         }
     }
     let encoded = path_safe_segment(&canonical);
-    let key = format!("v1/{user}/{machine}/local/{encoded}");
+    let key = format!("v1/local/{encoded}");
     Ok(GitObjectStoreKeyDecisionWire {
         schema_version: GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
         key,
@@ -134,15 +130,12 @@ fn local_directory(value: &str) -> Result<String, GitObjectSharingPolicyError> {
 }
 
 fn remote_decision(
-    user: &str,
-    machine: &str,
     provider: String,
     hosted: HostedIdentity,
 ) -> GitObjectStoreKeyDecisionWire {
     let HostedIdentity { host, owner, repo } = hosted;
     let host_seg = path_safe_segment(&host);
-    let key =
-        format!("v1/{user}/{machine}/{provider}/{host_seg}/{owner}/{repo}");
+    let key = format!("v1/{provider}/{host_seg}/{owner}/{repo}");
     let canonical = format!("{provider}:{host}:{owner}/{repo}");
     GitObjectStoreKeyDecisionWire {
         schema_version: GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
@@ -153,8 +146,7 @@ fn remote_decision(
         owner: Some(owner),
         repo: Some(repo),
         canonical,
-        detail: "keyed by user, host, provider, and normalized remote"
-            .to_string(),
+        detail: "keyed by provider and normalized remote".to_string(),
     }
 }
 
@@ -295,8 +287,6 @@ mod tests {
     fn request(provider: &str, urls: &[&str]) -> GitObjectStoreKeyRequestWire {
         GitObjectStoreKeyRequestWire {
             schema_version: GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
-            effective_user: "bryan".to_string(),
-            host: "apollo".to_string(),
             provider: provider.to_string(),
             remote_urls: urls.iter().map(|value| value.to_string()).collect(),
             remote_host: String::new(),
@@ -325,10 +315,7 @@ mod tests {
             "https://token@github.com/sase-org/sase-core.git",
         ];
         let expected = git_object_store_key(&declared()).unwrap();
-        assert_eq!(
-            expected.key,
-            "v1/bryan/apollo/github/github.com/sase-org/sase-core"
-        );
+        assert_eq!(expected.key, "v1/github/github.com/sase-org/sase-core");
         assert_eq!(expected.canonical, "github:github.com:sase-org/sase-core");
         for url in urls {
             assert_eq!(
@@ -358,14 +345,7 @@ mod tests {
             "x#token",
             "user:token@host",
         ] {
-            for field in [
-                "effective_user",
-                "host",
-                "provider",
-                "remote_host",
-                "owner",
-                "repo",
-            ] {
+            for field in ["provider", "remote_host", "owner", "repo"] {
                 let mut input = serde_json::to_value(declared()).unwrap();
                 input[field] = value.into();
                 let facts = serde_json::from_value(input).unwrap();
@@ -465,8 +445,8 @@ mod tests {
             expected.canonical,
             repo.canonicalize().unwrap().to_str().unwrap()
         );
-        assert_eq!(expected.key.split('/').count(), 5);
-        assert!(expected.key.starts_with("v1/bryan/apollo/local/%2F"));
+        assert_eq!(expected.key.split('/').count(), 3);
+        assert!(expected.key.starts_with("v1/local/%2F"));
         assert!(expected.key.ends_with("work%20tree"));
         facts.remote_urls = vec![path.into(), format!("file://{path}")];
         assert_eq!(git_object_store_key(&facts).unwrap(), expected);
@@ -540,17 +520,13 @@ mod tests {
     }
 
     #[test]
-    fn distinct_users_and_hosts_do_not_collide() {
-        let mut other = request("github", &["git@github.com:acme/tools.git"]);
-        other.effective_user = "other".to_string();
-        let base = git_object_store_key(&request(
-            "github",
-            &["git@github.com:acme/tools.git"],
-        ))
-        .unwrap();
-        assert_ne!(base.key, git_object_store_key(&other).unwrap().key);
-        other.effective_user = "bryan".to_string();
-        other.host = "athena".to_string();
-        assert_ne!(base.key, git_object_store_key(&other).unwrap().key);
+    fn distinct_provider_owner_or_repo_yields_a_distinct_key() {
+        let base = git_object_store_key(&declared()).unwrap();
+        for field in ["provider", "owner", "repo"] {
+            let mut input = serde_json::to_value(declared()).unwrap();
+            input[field] = "other".into();
+            let other = serde_json::from_value(input).unwrap();
+            assert_ne!(base.key, git_object_store_key(&other).unwrap().key);
+        }
     }
 }
