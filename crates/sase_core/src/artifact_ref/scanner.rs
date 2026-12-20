@@ -1599,15 +1599,15 @@ mod tests {
     #[test]
     fn rejects_at_tokens_without_a_valid_kind_prefix() {
         for text in [
-            "+dev #research_swarm(lead_model=@xxl,gemini=true,image=true,image_model=codex/gpt-6.3-astra)::",
-            "#foo(model=@xxl)::",
+            "+dev #research_swarm(lead_model=@xxlarge,gemini=true,image=true,image_model=codex/gpt-6.3-astra)::",
+            "#foo(model=@xxlarge)::",
             "#foo(model=@xl,note=a:b)",
             "@src/app.py:42",
             "@~/foo/bar.py:10-20",
             "@:foo",
             "@123:bar",
             "@FOO:bar",
-            "@xxl)::",
+            "@xxlarge)::",
         ] {
             assert!(scan_artifact_refs(text).is_empty(), "{text}");
         }
@@ -1616,7 +1616,7 @@ mod tests {
     #[test]
     fn compact_macro_arguments_and_file_colons_keep_exact_boundaries() {
         let candidates = scan_artifact_refs(
-            "#foo(lead_model=@xxl,doc=@plan:foo.md,image=true)::",
+            "#foo(lead_model=@xxlarge,doc=@plan:foo.md,image=true)::",
         );
         assert_eq!(
             candidates

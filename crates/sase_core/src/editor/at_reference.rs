@@ -1110,9 +1110,9 @@ mod tests {
 
     #[test]
     fn context_ignores_model_aliases_and_detects_empty_payload_boundaries() {
-        let macro_call = "+dev #research_swarm(lead_model=@xxl,gemini=true,image=true,image_model=codex/gpt-6.3-astra)::";
+        let macro_call = "+dev #research_swarm(lead_model=@xxlarge,gemini=true,image=true,image_model=codex/gpt-6.3-astra)::";
         assert!(
-            context(macro_call, macro_call.find("@xxl").unwrap() + 4).is_none()
+            context(macro_call, macro_call.find("@xxlarge").unwrap() + "@xxlarge".len()).is_none()
         );
 
         for marked in ["#foo(a=@plan:|,b=true)", "#foo(a=@plan:|)::"] {
