@@ -1,6 +1,6 @@
-//! Git object-sharing alternates policy for managed SASE workspaces.
+//! Alternates classification and mutation planning for Git object sharing.
 //!
-//! Python owns host-coupled Git subprocesses and project locks.  This module
+//! Python owns host-coupled Git subprocesses and project locks. This module
 //! owns the deterministic policy over an already-observed alternates file:
 //! resolving relative entries the way Git does, deciding which line is
 //! SASE-owned, and planning rewrites without discarding foreign alternates.

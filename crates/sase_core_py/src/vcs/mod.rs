@@ -20,8 +20,24 @@ use sase_core::rebase_gate::{
 };
 
 use pyo3::wrap_pyfunction;
+use sase_core::git_object_sharing::{
+    decide_clone_admission as core_decide_clone_admission,
+    decide_git_object_lender as core_decide_git_object_lender,
+    decide_git_object_store_retirement as core_decide_git_object_store_retirement,
+    git_object_store_key as core_git_object_store_key,
+    CloneAdmissionRequestWire, GitObjectLenderRequestWire,
+    GitObjectSharingPolicyError, GitObjectStoreKeyRequestWire,
+    GitObjectStoreRetirementRequestWire,
+    GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
+};
 
 fn git_object_sharing_error_to_pyerr(error: GitObjectSharingError) -> PyErr {
+    PyValueError::new_err(error.to_string())
+}
+
+fn git_object_sharing_policy_error_to_pyerr(
+    error: GitObjectSharingPolicyError,
+) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
 
@@ -47,6 +63,88 @@ fn py_plan_git_object_sharing<'py>(
     })?;
     let result = core_plan_git_object_sharing(&request)
         .map_err(git_object_sharing_error_to_pyerr)?;
+    serialize_to_py(py, &result)
+}
+
+#[pyfunction]
+#[pyo3(name = "git_object_sharing_policy_wire_schema_version")]
+fn py_git_object_sharing_policy_wire_schema_version() -> u32 {
+    GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION
+}
+
+fn git_object_sharing_policy_request<T: serde::de::DeserializeOwned>(
+    request: &Bound<'_, PyDict>,
+    label: &str,
+) -> PyResult<T> {
+    serde_json::from_value(py_to_json_value(request.as_any())?).map_err(
+        |error| {
+            PyValueError::new_err(format!(
+                "request is not a valid {label} dict: {error}"
+            ))
+        },
+    )
+}
+
+#[pyfunction]
+#[pyo3(name = "decide_clone_admission")]
+fn py_decide_clone_admission<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request: CloneAdmissionRequestWire = git_object_sharing_policy_request(
+        request,
+        "CloneAdmissionRequestWire",
+    )?;
+    let result = core_decide_clone_admission(&request)
+        .map_err(git_object_sharing_policy_error_to_pyerr)?;
+    serialize_to_py(py, &result)
+}
+
+#[pyfunction]
+#[pyo3(name = "decide_git_object_lender")]
+fn py_decide_git_object_lender<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request: GitObjectLenderRequestWire =
+        git_object_sharing_policy_request(
+            request,
+            "GitObjectLenderRequestWire",
+        )?;
+    let result = core_decide_git_object_lender(&request)
+        .map_err(git_object_sharing_policy_error_to_pyerr)?;
+    serialize_to_py(py, &result)
+}
+
+#[pyfunction]
+#[pyo3(name = "git_object_store_key")]
+fn py_git_object_store_key<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request: GitObjectStoreKeyRequestWire =
+        git_object_sharing_policy_request(
+            request,
+            "GitObjectStoreKeyRequestWire",
+        )?;
+    let result = core_git_object_store_key(&request)
+        .map_err(git_object_sharing_policy_error_to_pyerr)?;
+    serialize_to_py(py, &result)
+}
+
+#[pyfunction]
+#[pyo3(name = "decide_git_object_store_retirement")]
+fn py_decide_git_object_store_retirement<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request: GitObjectStoreRetirementRequestWire =
+        git_object_sharing_policy_request(
+            request,
+            "GitObjectStoreRetirementRequestWire",
+        )?;
+    let result = core_decide_git_object_store_retirement(&request)
+        .map_err(git_object_sharing_policy_error_to_pyerr)?;
     serialize_to_py(py, &result)
 }
 
@@ -1048,6 +1146,17 @@ pub(crate) fn register_vcs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(py_plan_git_object_sharing, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        py_git_object_sharing_policy_wire_schema_version,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(py_decide_clone_admission, m)?)?;
+    m.add_function(wrap_pyfunction!(py_decide_git_object_lender, m)?)?;
+    m.add_function(wrap_pyfunction!(py_git_object_store_key, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        py_decide_git_object_store_retirement,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(
         py_pending_commit_checkpoint_wire_schema_version,
         m

@@ -52,6 +52,113 @@ fn git_object_sharing_binding_preserves_existing_reuse() {
 }
 
 #[test]
+fn git_object_sharing_policy_bindings_round_trip() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        assert_eq!(
+            module
+                .getattr("git_object_sharing_policy_wire_schema_version")
+                .unwrap()
+                .call0()
+                .unwrap()
+                .extract::<u32>()
+                .unwrap(),
+            GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION
+        );
+        assert!(module.getattr("decide_clone_admission").is_ok());
+        assert!(module.getattr("decide_git_object_lender").is_ok());
+        assert!(module.getattr("git_object_store_key").is_ok());
+        assert!(module.getattr("decide_git_object_store_retirement").is_ok());
+
+        let admission = json_value_to_py(
+            py,
+            &json!({
+                "schema_version": GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
+                "floor_bytes": 100,
+                "is_reuse": false,
+                "filesystems": [{
+                    "path": "/dest",
+                    "available_bytes": 100
+                }]
+            }),
+        )
+        .unwrap();
+        let admission = admission.bind(py).downcast::<PyDict>().unwrap();
+        let admitted = py_decide_clone_admission(py, admission).unwrap();
+        let admitted = py_to_json_value(admitted.bind(py)).unwrap();
+        assert_eq!(admitted["admitted"], json!(true));
+        assert_eq!(admitted["reason"], json!("sufficient_space"));
+
+        let lender = json_value_to_py(
+            py,
+            &json!({
+                "schema_version": GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
+                "share_git_objects": false,
+                "workspace_num": 4,
+                "repo_role": "linked"
+            }),
+        )
+        .unwrap();
+        let lender = lender.bind(py).downcast::<PyDict>().unwrap();
+        let decided = py_decide_git_object_lender(py, lender).unwrap();
+        let decided = py_to_json_value(decided.bind(py)).unwrap();
+        assert_eq!(decided["share"], json!(false));
+        assert_eq!(decided["reason"], json!("sharing_disabled"));
+
+        let key = json_value_to_py(
+            py,
+            &json!({
+                "schema_version": GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
+                "effective_user": "bryan",
+                "host": "apollo",
+                "provider": "github",
+                "remote_urls": [
+                    "git@github.com:acme/tools.git",
+                    "https://github.com/acme/tools.git"
+                ],
+                "workspace_num": 9
+            }),
+        )
+        .unwrap();
+        let key = key.bind(py).downcast::<PyDict>().unwrap();
+        let keyed = py_git_object_store_key(py, key).unwrap();
+        let keyed = py_to_json_value(keyed.bind(py)).unwrap();
+        assert_eq!(keyed["identity_kind"], json!("remote"));
+        assert!(keyed["key"].as_str().unwrap().starts_with("v1/"));
+        assert!(!keyed["key"].as_str().unwrap().contains("9"));
+
+        let retire = json_value_to_py(
+            py,
+            &json!({
+                "schema_version": GIT_OBJECT_SHARING_POLICY_WIRE_SCHEMA_VERSION,
+                "idle_days": 7,
+                "manifest_intact": true,
+                "pin_link_count": 1,
+                "has_reservations": false,
+                "inventory_scan": "complete",
+                "borrower_references": 0,
+                "store_path_exists": true,
+                "store_contained": true,
+                "busy": false,
+                "newly_used": false,
+                "ambiguous": false,
+                "is_primary": false,
+                "facts_changed": false
+            }),
+        )
+        .unwrap();
+        let retire = retire.bind(py).downcast::<PyDict>().unwrap();
+        let retired =
+            py_decide_git_object_store_retirement(py, retire).unwrap();
+        let retired = py_to_json_value(retired.bind(py)).unwrap();
+        assert_eq!(retired["retire"], json!(true));
+        assert_eq!(retired["reason"], json!("ready"));
+    });
+}
+
+#[test]
 fn vcs_log_binding_exposes_schema_and_parent_ids() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {
