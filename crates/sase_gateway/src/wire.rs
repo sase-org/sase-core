@@ -1687,6 +1687,7 @@ mod tests {
             plan_path_display: Some("sdd/epics/202605/mobile.md".to_string()),
             changespec_name: None,
             changespec_status: None,
+            task_type: None,
         };
         assert_eq!(
             serde_json::to_value(MobileBeadShowResponseWire {
@@ -1704,6 +1705,8 @@ mod tests {
                     blocks: vec!["sase-26.4.2".to_string()],
                     children: Vec::new(),
                     workspace_display: Some("~/projects/sase".to_string()),
+                    task_type_fields: std::collections::BTreeMap::new(),
+                    task_type_sections: Vec::new(),
                 },
             })
             .unwrap(),

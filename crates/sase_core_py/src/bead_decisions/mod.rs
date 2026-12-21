@@ -4,6 +4,7 @@ use crate::prelude::*;
 
 use crate::json_bridge::{json_value_to_py, py_to_json_value, serialize_to_py};
 use sase_core::finalizer::commit_expectation;
+use sase_core::task_type::render_task_type_sections as core_render_task_type_sections;
 
 use pyo3::wrap_pyfunction;
 
@@ -798,6 +799,20 @@ fn py_render_task_type_body(
     core_render_task_type_body(&spec, &values).map_err(task_type_error_to_pyerr)
 }
 
+/// Render promoted section fields for a spec and its field values.
+#[pyfunction]
+#[pyo3(name = "render_task_type_sections")]
+fn py_render_task_type_sections<'py>(
+    py: Python<'py>,
+    spec: &Bound<'_, PyDict>,
+    values: BTreeMap<String, String>,
+) -> PyResult<PyObject> {
+    let spec = task_type_spec_from_pydict(spec)?;
+    let sections = core_render_task_type_sections(&spec, &values)
+        .map_err(task_type_error_to_pyerr)?;
+    serialize_to_py(py, &sections)
+}
+
 /// Parse a committed task-type catalog snapshot.
 #[pyfunction]
 #[pyo3(name = "parse_task_type_snapshot")]
@@ -945,6 +960,7 @@ pub(crate) fn register_bead_decisions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_task_type_spec_digest, m)?)?;
     m.add_function(wrap_pyfunction!(py_validate_task_type_field_values, m)?)?;
     m.add_function(wrap_pyfunction!(py_render_task_type_body, m)?)?;
+    m.add_function(wrap_pyfunction!(py_render_task_type_sections, m)?)?;
     m.add_function(wrap_pyfunction!(py_parse_task_type_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(py_serialize_task_type_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(

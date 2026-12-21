@@ -1073,6 +1073,7 @@ fn task_type_close_key_round_trips_in_digest() {
             field_type: "string".to_string(),
             required: true,
             role: vec!["data".to_string()],
+            quoted_data: false,
             help: None,
             pattern: None,
             max_length: None,

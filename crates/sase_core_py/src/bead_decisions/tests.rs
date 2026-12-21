@@ -2,6 +2,7 @@ use super::*;
 use crate::json_bridge::{json_value_to_py, py_to_json_value};
 use crate::sase_core_rs;
 use serde_json::json;
+use std::collections::BTreeMap;
 
 #[test]
 fn remaining_commit_work_binding_selects_and_rejects() {
@@ -1031,6 +1032,7 @@ fn task_type_spec_bindings_round_trip_validation_digest_and_snapshot() {
             "task_type_spec_digest",
             "validate_task_type_field_values",
             "render_task_type_body",
+            "render_task_type_sections",
             "parse_task_type_snapshot",
             "serialize_task_type_snapshot",
             "task_type_spec_wire_schema_version",
@@ -1167,6 +1169,46 @@ fn task_type_spec_bindings_round_trip_validation_digest_and_snapshot() {
         let parsed = py_to_json_value(parsed.bind(py)).unwrap();
         assert_eq!(parsed["types"][0]["task_type"], json!("flake"));
         assert_eq!(parsed["types"][0]["digest"], json!(digest));
+    });
+}
+
+#[test]
+fn render_task_type_sections_binding_returns_quoted_fence() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let spec_value = json!({
+            "schema_version": 1,
+            "task_type": "bob",
+            "label": "Bob",
+            "summary": "A Bob vault task.",
+            "when_to_use": "File one when Bryan assigns an Obsidian Bob task.",
+            "glyph": "◆",
+            "accent_color": "#D7AFFF",
+            "fields": [
+                {
+                    "name": "bob_task",
+                    "type": "string",
+                    "label": "Bob Task",
+                    "required": false,
+                    "role": ["data", "section"],
+                    "quoted_data": true
+                }
+            ]
+        });
+        let spec_object = json_value_to_py(py, &spec_value).unwrap();
+        let spec = spec_object.bind(py).downcast::<PyDict>().unwrap();
+        let values = BTreeMap::from([(
+            "bob_task".to_string(),
+            "Intro\n```python\nprint(1)\n```\nOutro".to_string(),
+        )]);
+        let sections = py_render_task_type_sections(py, spec, values).unwrap();
+        let sections = py_to_json_value(sections.bind(py)).unwrap();
+        assert_eq!(sections[0]["field"], json!("bob_task"));
+        assert_eq!(sections[0]["label"], json!("Bob Task"));
+        assert_eq!(sections[0]["quoted_data"], json!(true));
+        assert_eq!(sections[0]["fence"], json!("````"));
+        assert_eq!(sections[0]["glyph"], json!("◆"));
+        assert_eq!(sections[0]["accent_color"], json!("#D7AFFF"));
     });
 }
 

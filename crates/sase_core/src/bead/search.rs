@@ -15,6 +15,7 @@ pub const BEAD_SEARCH_FIELD_NAMES: &[&str] = &[
     "id",
     "title",
     "description",
+    "task_type_fields",
     "notes",
     "design",
     "refs",
@@ -285,11 +286,26 @@ fn field<'a>(
     }
 }
 
+pub(crate) fn task_type_fields_search_text(issue: &IssueWire) -> String {
+    issue
+        .task_type_fields
+        .iter()
+        .filter(|(key, value)| {
+            !value.is_empty()
+                && *key != "sase_block"
+                && !key.ends_with("_digest")
+        })
+        .map(|(_, value)| value.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn searchable_fields(issue: &IssueWire) -> Vec<SearchField<'_>> {
     let mut fields = vec![
         field("id", issue.id.as_str()),
         field("title", issue.title.as_str()),
         field("description", issue.description.as_str()),
+        field("task_type_fields", task_type_fields_search_text(issue)),
         field("notes", notes_text(&issue.notes)),
         field("design", issue.design.as_str()),
         field("refs", issue.refs.join("\n")),
@@ -429,6 +445,17 @@ mod tests {
                     issue.description = "Needle description".to_string();
                 }),
                 "needle",
+            ),
+            (
+                "task_type_fields",
+                task_issue_with(|issue| {
+                    issue.task_type = Some("bob".to_string());
+                    issue.task_type_fields = BTreeMap::from([(
+                        "bob_task".to_string(),
+                        "Uniqueprosefieldvalue in the task".to_string(),
+                    )]);
+                }),
+                "Uniqueprosefieldvalue",
             ),
             (
                 "notes",
@@ -583,6 +610,113 @@ mod tests {
                 "field {field_name}"
             );
         }
+    }
+
+    #[test]
+    fn task_type_fields_search_skips_sase_block_and_digest_keys() {
+        let issue = task_issue_with(|issue| {
+            issue.task_type = Some("bob".to_string());
+            issue.task_type_fields = BTreeMap::from([
+                (
+                    "sase_block".to_string(),
+                    "ONLY_IN_BLOCK recipe #plan".to_string(),
+                ),
+                (
+                    "mirror_digest".to_string(),
+                    "ONLY_IN_DIGEST_abcdef".to_string(),
+                ),
+                ("bob_task".to_string(), "Visible prose token".to_string()),
+            ]);
+        });
+
+        let block_hits = search_issues_in_issues(
+            vec![issue.clone()],
+            "ONLY_IN_BLOCK",
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(block_hits.is_empty());
+
+        let digest_hits = search_issues_in_issues(
+            vec![issue.clone()],
+            "ONLY_IN_DIGEST",
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(digest_hits.is_empty());
+
+        let prose_hits = search_issues_in_issues(
+            vec![issue],
+            "Visible prose",
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(ids(&prose_hits), vec!["beads-2"]);
+        assert_eq!(prose_hits[0].matched_fields, vec!["task_type_fields"]);
+    }
+
+    #[test]
+    fn indexed_and_replayed_task_type_fields_search_agree() {
+        let temp = tempdir().unwrap();
+        let beads_dir = temp.path().join("sdd/beads");
+        fs::create_dir_all(&beads_dir).unwrap();
+        let issue = task_issue_with(|issue| {
+            issue.task_type = Some("bob".to_string());
+            issue.task_type_fields = BTreeMap::from([
+                (
+                    "bob_task".to_string(),
+                    "IndexedOnlyToken in the task".to_string(),
+                ),
+                (
+                    "sase_block".to_string(),
+                    "IndexedOnlyToken must not match here".to_string(),
+                ),
+            ]);
+        });
+        fs::write(
+            beads_dir.join("issues.jsonl"),
+            format!("{}\n", serde_json::to_string(&issue).unwrap()),
+        )
+        .unwrap();
+
+        let replayed = search_issues_in_issues(
+            vec![issue.clone()],
+            "IndexedOnlyToken",
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let indexed = search_issues(
+            &beads_dir,
+            "IndexedOnlyToken",
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(indexed.len(), 1);
+        assert_eq!(indexed[0].matched_fields, replayed[0].matched_fields);
+        assert_eq!(indexed[0].matched_fields, vec!["task_type_fields"]);
+        assert_eq!(indexed[0].issue.id, issue.id);
     }
 
     #[test]

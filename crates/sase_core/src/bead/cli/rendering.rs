@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use super::super::search::SearchMatcher;
+use super::super::search::{task_type_fields_search_text, SearchMatcher};
 use super::super::wire::{
     notes_text, BeadError, BeadSearchMatchWire, DependencyWire, IssueWire,
 };
@@ -96,13 +96,45 @@ fn compact_snippet(
     color: bool,
 ) -> Option<String> {
     let issue = &result.issue;
-    let has_title_or_description_match = result
+    let description_matched = result
         .matched_fields
         .iter()
-        .any(|field| field == "title" || field == "description");
-    let description = single_line_snippet(&issue.description, matcher, 96);
-    if has_title_or_description_match && !description.is_empty() {
-        return Some(highlight_matches(&description, matcher, color));
+        .any(|field| field == "description");
+    let title_matched =
+        result.matched_fields.iter().any(|field| field == "title");
+    let fields_matched = result
+        .matched_fields
+        .iter()
+        .any(|field| field == "task_type_fields");
+
+    if description_matched {
+        let description = single_line_snippet(&issue.description, matcher, 96);
+        if !description.is_empty() {
+            return Some(highlight_matches(&description, matcher, color));
+        }
+    }
+
+    if fields_matched {
+        if let Some(value) =
+            search_field_display_value(issue, "task_type_fields")
+        {
+            let line = preferred_matching_line(
+                &value,
+                matcher,
+                Some(issue.title.as_str()),
+            );
+            let snippet = single_line_snippet(line, matcher, 96);
+            if !snippet.is_empty() {
+                return Some(highlight_matches(&snippet, matcher, color));
+            }
+        }
+    }
+
+    if title_matched {
+        let description = single_line_snippet(&issue.description, matcher, 96);
+        if !description.is_empty() {
+            return Some(highlight_matches(&description, matcher, color));
+        }
     }
 
     result
@@ -141,11 +173,32 @@ fn search_field_display_value(
         "changespec_bug_id" => Some(issue.changespec_bug_id.clone()),
         "external_ref" => Some(issue.external_ref.clone()),
         "creation_reason" => Some(issue.creation_reason.clone()),
+        "task_type_fields" => Some(task_type_fields_search_text(issue)),
         "status" => Some(status_value(&issue.status).to_string()),
         "type" => Some(issue_type_value(&issue.issue_type).to_string()),
         "tier" => issue.tier.as_ref().map(|tier| tier_value(tier).to_string()),
         _ => None,
     }
+}
+
+fn preferred_matching_line<'a>(
+    value: &'a str,
+    matcher: &SearchMatcher,
+    skip_exact: Option<&str>,
+) -> &'a str {
+    let mut fallback = None;
+    for line in value.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !matcher.is_match(trimmed) {
+            continue;
+        }
+        if skip_exact.is_some_and(|title| trimmed == title) {
+            fallback.get_or_insert(trimmed);
+            continue;
+        }
+        return trimmed;
+    }
+    fallback.unwrap_or_else(|| value.lines().next().unwrap_or("").trim())
 }
 
 fn single_line_snippet(

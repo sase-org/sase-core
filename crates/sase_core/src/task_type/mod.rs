@@ -11,7 +11,9 @@ mod spec;
 mod values;
 
 pub use error::{TaskTypeError, TaskTypeFieldValueError};
-pub use render::render_task_type_body;
+pub use render::{
+    render_task_type_body, render_task_type_sections, TaskTypeSectionWire,
+};
 pub use snapshot::{
     parse_task_type_snapshot, serialize_task_type_snapshot,
     TaskTypeSnapshotEntryWire, TaskTypeSnapshotWire, TaskTypeSourceWire,

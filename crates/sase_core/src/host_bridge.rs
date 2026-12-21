@@ -5,6 +5,7 @@
 //! their own timeout policy around that task.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     io::Write,
     path::PathBuf,
@@ -22,6 +23,7 @@ use crate::{
         FinalizerCatalogRequest, FinalizerCatalogResponse,
         VcsRepoCatalogRequest, VcsRepoCatalogResponse,
     },
+    task_type::TaskTypeSectionWire,
 };
 
 #[derive(Clone)]
@@ -964,6 +966,8 @@ pub struct MobileBeadSummaryWire {
     pub plan_path_display: Option<String>,
     pub changespec_name: Option<String>,
     pub changespec_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -976,6 +980,10 @@ pub struct MobileBeadDetailWire {
     pub blocks: Vec<String>,
     pub children: Vec<String>,
     pub workspace_display: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub task_type_fields: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_type_sections: Vec<TaskTypeSectionWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1028,6 +1036,7 @@ pub enum MobileUpdateJobStatusWire {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use serde_json::json;
@@ -1068,7 +1077,67 @@ mod tests {
             plan_path_display: None,
             changespec_name: None,
             changespec_status: None,
+            task_type: None,
         }
+    }
+
+    #[test]
+    fn empty_task_type_mobile_fields_are_omitted() {
+        let summary = empty_bead_summary();
+        let summary_json = serde_json::to_value(&summary).unwrap();
+        assert!(summary_json.get("task_type").is_none());
+
+        let detail = MobileBeadDetailWire {
+            summary,
+            description: None,
+            notes: None,
+            design_path_display: None,
+            dependencies: Vec::new(),
+            blocks: Vec::new(),
+            children: Vec::new(),
+            workspace_display: None,
+            task_type_fields: BTreeMap::new(),
+            task_type_sections: Vec::new(),
+        };
+        let detail_json = serde_json::to_value(&detail).unwrap();
+        assert!(detail_json.get("task_type_fields").is_none());
+        assert!(detail_json.get("task_type_sections").is_none());
+    }
+
+    #[test]
+    fn populated_task_type_mobile_fields_serialize() {
+        let mut summary = empty_bead_summary();
+        summary.task_type = Some("bob".to_string());
+        let summary_json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(summary_json["task_type"], json!("bob"));
+
+        let detail = MobileBeadDetailWire {
+            summary,
+            description: None,
+            notes: None,
+            design_path_display: None,
+            dependencies: Vec::new(),
+            blocks: Vec::new(),
+            children: Vec::new(),
+            workspace_display: None,
+            task_type_fields: BTreeMap::from([(
+                "bob_task".to_string(),
+                "Do the thing".to_string(),
+            )]),
+            task_type_sections: vec![TaskTypeSectionWire {
+                field: "bob_task".to_string(),
+                label: "Bob Task".to_string(),
+                value: "Do the thing".to_string(),
+                quoted_data: true,
+                fence: Some("````".to_string()),
+                glyph: Some("◆".to_string()),
+                accent_color: Some("#D7AFFF".to_string()),
+            }],
+        };
+        let detail_json = serde_json::to_value(&detail).unwrap();
+        assert_eq!(detail_json["task_type_fields"]["bob_task"], "Do the thing");
+        assert_eq!(detail_json["task_type_sections"][0]["field"], "bob_task");
+        assert_eq!(detail_json["task_type_sections"][0]["fence"], "````");
     }
 
     fn static_bridge() -> StaticHelperHostBridge {
@@ -1197,6 +1266,8 @@ mod tests {
                     blocks: Vec::new(),
                     children: Vec::new(),
                     workspace_display: None,
+                    task_type_fields: BTreeMap::new(),
+                    task_type_sections: Vec::new(),
                 },
             },
             update_start_response: MobileUpdateStartResponseWire {

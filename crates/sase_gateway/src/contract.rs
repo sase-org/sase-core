@@ -717,7 +717,8 @@ pub fn api_v1_contract_snapshot() -> Value {
                 "child_count": "u64",
                 "plan_path_display": "string|null",
                 "changespec_name": "string|null",
-                "changespec_status": "string|null"
+                "changespec_status": "string|null",
+                "task_type": "string|null; omitted when empty"
             },
             "MobileBeadDetailWire": {
                 "summary": "MobileBeadSummaryWire",
@@ -727,7 +728,18 @@ pub fn api_v1_contract_snapshot() -> Value {
                 "dependencies": "string[]",
                 "blocks": "string[]",
                 "children": "string[]",
-                "workspace_display": "string|null"
+                "workspace_display": "string|null",
+                "task_type_fields": "object; omitted when empty",
+                "task_type_sections": "TaskTypeSectionWire[]; omitted when empty"
+            },
+            "TaskTypeSectionWire": {
+                "field": "string",
+                "label": "string",
+                "value": "string",
+                "quoted_data": "bool; omitted when false",
+                "fence": "string|null; omitted when empty",
+                "glyph": "string|null; omitted when empty",
+                "accent_color": "string|null; omitted when empty"
             },
             "MobileUpdateStartRequestWire": {
                 "schema_version": "u32",

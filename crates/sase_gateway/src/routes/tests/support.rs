@@ -708,6 +708,7 @@ pub(crate) fn sample_bead_summary() -> crate::wire::MobileBeadSummaryWire {
         ),
         changespec_name: None,
         changespec_status: None,
+        task_type: None,
     }
 }
 
@@ -864,6 +865,8 @@ pub(crate) fn state_for_helper_bridge(tmp: &TempDir) -> GatewayState {
                     blocks: vec!["sase-26.4.2".to_string()],
                     children: Vec::new(),
                     workspace_display: Some("~/projects/sase".to_string()),
+                    task_type_fields: std::collections::BTreeMap::new(),
+                    task_type_sections: Vec::new(),
                 },
             },
             update_start_response: MobileUpdateStartResponseWire {

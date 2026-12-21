@@ -315,6 +315,8 @@
       "design_path_display": "string|null",
       "notes": "string|null",
       "summary": "MobileBeadSummaryWire",
+      "task_type_fields": "object; omitted when empty",
+      "task_type_sections": "TaskTypeSectionWire[]; omitted when empty",
       "workspace_display": "string|null"
     },
     "MobileBeadListRequestWire": {
@@ -361,6 +363,7 @@
       "plan_path_display": "string|null",
       "project": "string|null",
       "status": "string",
+      "task_type": "string|null; omitted when empty",
       "tier": "string|null",
       "title": "string",
       "updated_at": "rfc3339|null"
@@ -693,6 +696,15 @@
       "capabilities": "string[]",
       "device": "DeviceRecordWire",
       "schema_version": "u32"
+    },
+    "TaskTypeSectionWire": {
+      "accent_color": "string|null; omitted when empty",
+      "fence": "string|null; omitted when empty",
+      "field": "string",
+      "glyph": "string|null; omitted when empty",
+      "label": "string",
+      "quoted_data": "bool; omitted when false",
+      "value": "string"
     }
   },
   "response_shape": {

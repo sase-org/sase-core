@@ -1,12 +1,38 @@
-//! Pure Markdown rendering of a task-type body template.
+//! Pure Markdown rendering of a task-type body template and promoted sections.
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use super::error::TaskTypeError;
 use super::spec::{
-    tokenize_body_template, validate_task_type_spec, BodyToken,
+    field_has_role, tokenize_body_template, validate_task_type_spec, BodyToken,
     TaskTypeSpecWire,
 };
+
+/// Minimum fence length for quoted section data. One longer than a nested
+/// CommonMark triple-backtick block, matching swarm-brief fencing.
+const MIN_QUOTED_DATA_FENCE_LEN: usize = 4;
+
+/// One non-blank `section` field, in spec-declared order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTypeSectionWire {
+    pub field: String,
+    pub label: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quoted_data: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent_color: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 /// Render the Markdown block appended below a bead's description.
 ///
@@ -38,6 +64,83 @@ pub fn render_task_type_body(
         }
     }
     Ok(rendered)
+}
+
+/// Render non-blank section fields in declared order.
+///
+/// Each entry carries the field name, a label (falling back to a title-cased
+/// name), the exact stored value, `quoted_data`, the spec glyph and accent,
+/// and a fence when quoted. The fence is one backtick longer than the
+/// longest run in the value, with a minimum of four.
+pub fn render_task_type_sections(
+    spec: &TaskTypeSpecWire,
+    values: &BTreeMap<String, String>,
+) -> Result<Vec<TaskTypeSectionWire>, TaskTypeError> {
+    validate_task_type_spec(spec)?;
+    let mut sections = Vec::new();
+    for field in &spec.fields {
+        if !field_has_role(field, "section") {
+            continue;
+        }
+        let Some(value) = values.get(&field.name) else {
+            continue;
+        };
+        if value.trim().is_empty() {
+            continue;
+        }
+        let label = field
+            .label
+            .clone()
+            .unwrap_or_else(|| title_case_field_name(&field.name));
+        let fence = field.quoted_data.then(|| backtick_fence(value));
+        sections.push(TaskTypeSectionWire {
+            field: field.name.clone(),
+            label,
+            value: value.clone(),
+            quoted_data: field.quoted_data,
+            fence,
+            glyph: spec.glyph.clone(),
+            accent_color: spec.accent_color.clone(),
+        });
+    }
+    Ok(sections)
+}
+
+fn title_case_field_name(name: &str) -> String {
+    name.split('_')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => {
+                    first.to_uppercase().collect::<String>() + chars.as_str()
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn backtick_fence(value: &str) -> String {
+    let length = longest_backtick_run(value)
+        .saturating_add(1)
+        .max(MIN_QUOTED_DATA_FENCE_LEN);
+    "`".repeat(length)
+}
+
+fn longest_backtick_run(value: &str) -> usize {
+    let mut longest = 0;
+    let mut current = 0;
+    for ch in value.chars() {
+        if ch == '`' {
+            current += 1;
+            longest = longest.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    longest
 }
 
 #[cfg(test)]
@@ -98,5 +201,108 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.message.contains("evidence"));
+    }
+
+    fn section_spec() -> TaskTypeSpecWire {
+        let mut spec = valid_spec();
+        spec.fields.push(super::super::spec::TaskTypeFieldSpecWire {
+            name: "bob_task".to_string(),
+            label: Some("Bob Task".to_string()),
+            field_type: "string".to_string(),
+            required: false,
+            role: vec!["data".to_string(), "section".to_string()],
+            quoted_data: true,
+            help: None,
+            pattern: None,
+            max_length: None,
+            values: Vec::new(),
+            minimum: None,
+            maximum: None,
+        });
+        spec.fields.push(super::super::spec::TaskTypeFieldSpecWire {
+            name: "requested_changes".to_string(),
+            label: None,
+            field_type: "string".to_string(),
+            required: false,
+            role: vec!["section".to_string()],
+            quoted_data: false,
+            help: None,
+            pattern: None,
+            max_length: None,
+            values: Vec::new(),
+            minimum: None,
+            maximum: None,
+        });
+        spec
+    }
+
+    #[test]
+    fn renders_non_blank_sections_in_declared_order() {
+        let spec = section_spec();
+        let sections = render_task_type_sections(
+            &spec,
+            &values(&[
+                ("bob_task", "Task: do the thing"),
+                ("requested_changes", "Please also cover the retry path."),
+                ("node_id", "tests/foo.py::test_bar"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].field, "bob_task");
+        assert_eq!(sections[0].label, "Bob Task");
+        assert_eq!(sections[0].value, "Task: do the thing");
+        assert!(sections[0].quoted_data);
+        assert_eq!(sections[0].fence.as_deref(), Some("````"));
+        assert_eq!(sections[0].glyph.as_deref(), Some("≈"));
+        assert_eq!(sections[0].accent_color.as_deref(), Some("#00D7D7"));
+        assert_eq!(sections[1].field, "requested_changes");
+        assert_eq!(sections[1].label, "Requested Changes");
+        assert!(!sections[1].quoted_data);
+        assert_eq!(sections[1].fence, None);
+    }
+
+    #[test]
+    fn skips_blank_and_missing_section_values() {
+        let spec = section_spec();
+        let sections = render_task_type_sections(
+            &spec,
+            &values(&[("bob_task", "   \n"), ("node_id", "tests/foo.py::x")]),
+        )
+        .unwrap();
+        assert!(sections.is_empty());
+    }
+
+    #[test]
+    fn quoted_triple_backtick_value_gets_a_longer_fence() {
+        let spec = section_spec();
+        let nested = "Intro\n```python\nprint(1)\n```\nOutro";
+        let sections =
+            render_task_type_sections(&spec, &values(&[("bob_task", nested)]))
+                .unwrap();
+        assert_eq!(sections[0].fence.as_deref(), Some("````"));
+        assert_eq!(sections[0].value, nested);
+
+        let longer = "outer\n````\nstill fenced\n````\n";
+        let sections =
+            render_task_type_sections(&spec, &values(&[("bob_task", longer)]))
+                .unwrap();
+        assert_eq!(sections[0].fence.as_deref(), Some("`````"));
+    }
+
+    #[test]
+    fn omitted_quoted_data_is_absent_from_section_json() {
+        let spec = section_spec();
+        let sections = render_task_type_sections(
+            &spec,
+            &values(&[(
+                "requested_changes",
+                "Please also cover the retry path.",
+            )]),
+        )
+        .unwrap();
+        let encoded = serde_json::to_value(&sections[0]).unwrap();
+        assert!(!encoded.as_object().unwrap().contains_key("quoted_data"));
+        assert!(!encoded.as_object().unwrap().contains_key("fence"));
     }
 }

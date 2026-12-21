@@ -6,6 +6,7 @@ use super::super::presentation::{color_issue_type_cell, ANSI_HIGHLIGHT};
 use super::support::*;
 use crate::bead::wire::{IssueTypeWire, StatusWire};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use unicode_width::UnicodeWidthStr;
 
 #[test]
@@ -27,6 +28,48 @@ fn search_compact_renders_name_and_description() {
     assert_eq!(
         outcome.stdout,
         "↳ ◐ beads-1.1 · Fix Auth Token\n  Rotate auth tokens safely.\n"
+    );
+}
+
+#[test]
+fn search_compact_uses_task_type_fields_snippet_when_description_did_not_match()
+{
+    let mut issue = task_issue(
+        "beads-2",
+        "Remove clean type expansion",
+        "Worker rules live here and do not mention the needle.",
+        StatusWire::Open,
+        "2026-01-01T00:01:00Z",
+    );
+    issue.task_type = Some("bob".to_string());
+    issue.task_type_fields = BTreeMap::from([
+        (
+            "bob_task".to_string(),
+            "Remove clean type expansion\nNeed ONLY_IN_TASK done\n".to_string(),
+        ),
+        (
+            "sase_block".to_string(),
+            "ONLY_IN_TASK should not match from the recipe".to_string(),
+        ),
+    ]);
+    let store = seed_issues(vec![issue]);
+
+    let outcome = execute_search(
+        &store.beads_dir,
+        &[
+            "search",
+            "ONLY_IN_TASK",
+            "--format",
+            "compact",
+            "--color",
+            "never",
+        ],
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        outcome.stdout,
+        "◆ ○ beads-2 · Remove clean type expansion\n  Need ONLY_IN_TASK done\n"
     );
 }
 

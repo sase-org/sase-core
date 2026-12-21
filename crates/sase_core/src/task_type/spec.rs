@@ -28,7 +28,7 @@ pub const RESERVED_TASK_TYPE_SLUGS: &[&str] =
 pub const TASK_TYPE_FIELD_TYPES: &[&str] =
     &["string", "enum", "integer", "date"];
 
-pub const TASK_TYPE_FIELD_ROLES: &[&str] = &["data", "template"];
+pub const TASK_TYPE_FIELD_ROLES: &[&str] = &["data", "template", "section"];
 
 const ACCENT_COLOR_PATTERN: &str = r"^#[0-9A-Fa-f]{6}$";
 
@@ -70,6 +70,8 @@ pub struct TaskTypeFieldSpecWire {
     pub required: bool,
     #[serde(default = "default_field_roles")]
     pub role: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quoted_data: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -349,6 +351,25 @@ fn validate_field_roles(
             )));
         }
     }
+    let has_section = field_has_role(field, "section");
+    if has_section && field.field_type != "string" {
+        return Err(TaskTypeError::validation(format!(
+            "field '{}' has role 'section' but type '{}'; section fields must be string",
+            field.name, field.field_type
+        )));
+    }
+    if has_section && field_has_role(field, "template") {
+        return Err(TaskTypeError::validation(format!(
+            "field '{}' cannot combine roles 'section' and 'template'",
+            field.name
+        )));
+    }
+    if field.quoted_data && !has_section {
+        return Err(TaskTypeError::validation(format!(
+            "field '{}' sets quoted_data without the section role",
+            field.name
+        )));
+    }
     Ok(())
 }
 
@@ -576,6 +597,7 @@ pub(super) fn valid_spec() -> TaskTypeSpecWire {
                 field_type: "string".to_string(),
                 required: true,
                 role: vec!["data".to_string(), "template".to_string()],
+                quoted_data: false,
                 help: Some(
                     "The pytest node ID, e.g. tests/foo.py::test_bar"
                         .to_string(),
@@ -592,6 +614,7 @@ pub(super) fn valid_spec() -> TaskTypeSpecWire {
                 field_type: "string".to_string(),
                 required: true,
                 role: vec!["template".to_string()],
+                quoted_data: false,
                 help: None,
                 pattern: None,
                 max_length: None,
@@ -864,6 +887,7 @@ mod tests {
             field_type: "integer".to_string(),
             required: false,
             role: vec!["data".to_string()],
+            quoted_data: false,
             help: None,
             pattern: Some(r"\d+".to_string()),
             max_length: None,
@@ -893,6 +917,7 @@ mod tests {
             field_type: "enum".to_string(),
             required: true,
             role: vec!["data".to_string()],
+            quoted_data: false,
             help: None,
             pattern: None,
             max_length: None,
@@ -946,6 +971,7 @@ mod tests {
             field_type: "integer".to_string(),
             required: false,
             role: vec!["data".to_string()],
+            quoted_data: false,
             help: None,
             pattern: None,
             max_length: None,
@@ -976,5 +1002,114 @@ mod tests {
                 "{field_type} must stay in PROPERTY_TYPES"
             );
         }
+    }
+
+    #[test]
+    fn omitted_quoted_data_serializes_and_digests_like_legacy_specs() {
+        let spec = valid_spec();
+        let encoded = serde_json::to_value(&spec).unwrap();
+        let fields = encoded["fields"].as_array().unwrap();
+        for field in fields {
+            assert!(!field.as_object().unwrap().contains_key("quoted_data"));
+        }
+        let decoded: TaskTypeSpecWire =
+            serde_json::from_value(encoded.clone()).unwrap();
+        assert!(!decoded.fields.iter().any(|field| field.quoted_data));
+        assert_eq!(
+            task_type_spec_digest(&spec).unwrap(),
+            task_type_spec_digest(&decoded).unwrap()
+        );
+
+        let mut with_section = spec.clone();
+        with_section.fields.push(TaskTypeFieldSpecWire {
+            name: "bob_task".to_string(),
+            label: Some("Bob Task".to_string()),
+            field_type: "string".to_string(),
+            required: false,
+            role: vec!["data".to_string(), "section".to_string()],
+            quoted_data: true,
+            help: None,
+            pattern: None,
+            max_length: None,
+            values: Vec::new(),
+            minimum: None,
+            maximum: None,
+        });
+        validate_task_type_spec(&with_section).unwrap();
+        let with_section_json = serde_json::to_value(&with_section).unwrap();
+        assert_eq!(
+            with_section_json["fields"][2]["quoted_data"],
+            serde_json::json!(true)
+        );
+        assert_ne!(
+            task_type_spec_digest(&spec).unwrap(),
+            task_type_spec_digest(&with_section).unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_section_on_non_string_fields() {
+        let mut spec = valid_spec();
+        spec.body_template = None;
+        spec.fields.clear();
+        spec.fields.push(TaskTypeFieldSpecWire {
+            name: "retries".to_string(),
+            label: None,
+            field_type: "integer".to_string(),
+            required: false,
+            role: vec!["section".to_string()],
+            quoted_data: false,
+            help: None,
+            pattern: None,
+            max_length: None,
+            values: Vec::new(),
+            minimum: None,
+            maximum: None,
+        });
+        assert!(validate_task_type_spec(&spec)
+            .unwrap_err()
+            .message
+            .contains("section fields must be string"));
+    }
+
+    #[test]
+    fn rejects_section_combined_with_template() {
+        let mut spec = valid_spec();
+        spec.fields[1].role =
+            vec!["template".to_string(), "section".to_string()];
+        assert!(validate_task_type_spec(&spec)
+            .unwrap_err()
+            .message
+            .contains("cannot combine roles 'section' and 'template'"));
+    }
+
+    #[test]
+    fn rejects_quoted_data_without_section() {
+        let mut spec = valid_spec();
+        spec.fields[0].quoted_data = true;
+        assert!(validate_task_type_spec(&spec)
+            .unwrap_err()
+            .message
+            .contains("quoted_data without the section role"));
+    }
+
+    #[test]
+    fn accepts_string_section_with_data_role_and_quoted_data() {
+        let mut spec = valid_spec();
+        spec.fields.push(TaskTypeFieldSpecWire {
+            name: "bob_task".to_string(),
+            label: Some("Bob Task".to_string()),
+            field_type: "string".to_string(),
+            required: false,
+            role: vec!["data".to_string(), "section".to_string()],
+            quoted_data: true,
+            help: None,
+            pattern: None,
+            max_length: None,
+            values: Vec::new(),
+            minimum: None,
+            maximum: None,
+        });
+        validate_task_type_spec(&spec).unwrap();
     }
 }
