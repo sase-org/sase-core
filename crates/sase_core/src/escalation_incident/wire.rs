@@ -456,6 +456,7 @@ pub struct StrandEligibilityRequestWire {
 pub struct StrandEligibilityResultWire {
     pub schema_version: u32,
     pub eligible: bool,
+    pub recovery: String,
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]

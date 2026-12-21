@@ -642,6 +642,7 @@ fn kept_leaf_below_floor_is_eligible() {
     ))
     .expect("eligible");
     assert!(out.eligible);
+    assert_eq!(out.recovery, "pending");
     assert_eq!(out.reason, None);
     assert_eq!(
         out.episode_key,
@@ -718,9 +719,10 @@ fn skip_live_owner() {
     let mut verdict = stranded_verdict(STRANDED_CAUSE_KEPT);
     verdict.state = STRANDED_STATE_OWNED.to_owned();
     verdict.reason = Some("running".to_owned());
-    assert_skip(
+    assert_recovery(
         eligibility_request(verdict, medium_facts()),
         SKIP_LIVE_OWNER,
+        "active",
     );
 }
 
@@ -729,7 +731,11 @@ fn skip_monitor() {
     let mut verdict = stranded_verdict(STRANDED_CAUSE_KEPT);
     verdict.state = STRANDED_STATE_OWNED.to_owned();
     verdict.reason = Some("monitor".to_owned());
-    assert_skip(eligibility_request(verdict, medium_facts()), SKIP_MONITOR);
+    assert_recovery(
+        eligibility_request(verdict, medium_facts()),
+        SKIP_MONITOR,
+        "active",
+    );
 }
 
 #[test]
@@ -737,16 +743,21 @@ fn skip_gate() {
     let mut verdict = stranded_verdict(STRANDED_CAUSE_KEPT);
     verdict.state = STRANDED_STATE_OWNED.to_owned();
     verdict.reason = Some("gate".to_owned());
-    assert_skip(eligibility_request(verdict, medium_facts()), SKIP_GATE);
+    assert_recovery(
+        eligibility_request(verdict, medium_facts()),
+        SKIP_GATE,
+        "active",
+    );
 }
 
 #[test]
 fn skip_staged_handoff() {
     let mut facts = medium_facts();
     facts.staged_handoff = true;
-    assert_skip(
+    assert_recovery(
         eligibility_request(stranded_verdict(STRANDED_CAUSE_KEPT), facts),
         SKIP_STAGED_HANDOFF,
+        "active",
     );
 }
 
@@ -754,9 +765,22 @@ fn skip_staged_handoff() {
 fn skip_auto_restart() {
     let mut facts = medium_facts();
     facts.auto_restart_claim = true;
-    assert_skip(
+    assert_recovery(
         eligibility_request(stranded_verdict(STRANDED_CAUSE_KEPT), facts),
         SKIP_AUTO_RESTART,
+        "none",
+    );
+}
+
+#[test]
+fn auto_restart_with_recovery_in_flight_is_active() {
+    let mut facts = medium_facts();
+    facts.auto_restart_claim = true;
+    facts.recovery_in_flight = true;
+    assert_recovery(
+        eligibility_request(stranded_verdict(STRANDED_CAUSE_KEPT), facts),
+        SKIP_AUTO_RESTART,
+        "active",
     );
 }
 
@@ -764,9 +788,21 @@ fn skip_auto_restart() {
 fn skip_recovery_in_flight() {
     let mut facts = medium_facts();
     facts.recovery_in_flight = true;
-    assert_skip(
+    assert_recovery(
         eligibility_request(stranded_verdict(STRANDED_CAUSE_KEPT), facts),
         SKIP_RECOVERY_IN_FLIGHT,
+        "active",
+    );
+}
+
+#[test]
+fn unknown_stranded_state_has_unknown_recovery() {
+    let mut verdict = stranded_verdict(STRANDED_CAUSE_KEPT);
+    verdict.state = crate::stranded_work::STRANDED_STATE_UNKNOWN.to_owned();
+    assert_recovery(
+        eligibility_request(verdict, medium_facts()),
+        SKIP_NOT_STRANDED_LEAF,
+        "unknown",
     );
 }
 
@@ -784,16 +820,54 @@ fn skip_not_stranded_leaf() {
 fn skip_settle_grace_from_verdict_and_clock() {
     let mut settling = stranded_verdict(STRANDED_CAUSE_KEPT);
     settling.state = STRANDED_STATE_SETTLING.to_owned();
-    assert_skip(
+    assert_recovery(
         eligibility_request(settling, medium_facts()),
         SKIP_SETTLE_GRACE,
+        "pending",
     );
     let mut recent = eligibility_request(
         stranded_verdict(STRANDED_CAUSE_KEPT),
         medium_facts(),
     );
     recent.verdict.since = Some(NOW - 30.0);
-    assert_skip(recent, SKIP_SETTLE_GRACE);
+    assert_recovery(recent, SKIP_SETTLE_GRACE, "pending");
+}
+
+#[test]
+fn matching_incident_recovery_depends_on_ledger_state() {
+    for (state, recovery) in [
+        (Some(EscalationIncidentState::Reserved), "active"),
+        (Some(EscalationIncidentState::Launched), "active"),
+        (Some(EscalationIncidentState::Resolved), "none"),
+        (Some(EscalationIncidentState::Forwarded), "none"),
+        (Some(EscalationIncidentState::Failed), "none"),
+        (Some(EscalationIncidentState::Cancelled), "none"),
+        (Some(EscalationIncidentState::FailOpen), "none"),
+        (None, "none"),
+    ] {
+        let mut request = eligibility_request(
+            stranded_verdict(STRANDED_CAUSE_KEPT),
+            medium_facts(),
+        );
+        let key = strand_key("sase", "sase-1x4.2", SINCE);
+        request.ledger.incidents.push(EscalationLedgerEntryWire {
+            incident_id: "incident-1".to_owned(),
+            episode_key: key,
+            state,
+        });
+        assert_recovery(request, SKIP_EPISODE_ALREADY_LEDGERED, recovery);
+    }
+}
+
+fn assert_recovery(
+    request: StrandEligibilityRequestWire,
+    reason: &str,
+    recovery: &str,
+) {
+    let out = strand_escalation_eligible(&request).expect("eligible fn");
+    assert!(!out.eligible, "expected skip {reason}, got {out:?}");
+    assert_eq!(out.reason.as_deref(), Some(reason));
+    assert_eq!(out.recovery, recovery);
 }
 
 #[test]

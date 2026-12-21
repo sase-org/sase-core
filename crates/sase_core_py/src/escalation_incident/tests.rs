@@ -182,6 +182,7 @@ fn eligibility_binding_reports_eligible() {
                 .unwrap();
         let value = py_to_json_value(out.bind(py)).unwrap();
         assert_eq!(value["eligible"], json!(true));
+        assert_eq!(value["recovery"], json!("pending"));
         assert_eq!(value["episode_key"]["kind"], json!("strand"));
         assert_eq!(value["episode_key"]["bead_id"], json!("sase-1x4.2"));
     });
