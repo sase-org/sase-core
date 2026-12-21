@@ -1,4 +1,7 @@
 use super::alias_history::effective_model_alias_trail;
+use super::changes::{
+    next_change_seq, record_artifact_change, reset_agent_artifact_index_cursor,
+};
 use super::checkpoint::checkpoint_agent_artifact_index_wal_if_oversized;
 use super::index_wire::{
     AgentArtifactIndexUpdateWire, AGENT_ARTIFACT_INDEX_SCHEMA_VERSION,
@@ -25,7 +28,7 @@ use crate::agent_scan::wire::{
     decode_agent_artifact_record_json, AgentArtifactRecordWire,
     AgentArtifactScanOptionsWire,
 };
-use rusqlite::{params, params_from_iter, Connection};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
@@ -41,6 +44,7 @@ pub fn rebuild_agent_artifact_index(
     let mut conn = open_index_for_rebuild(index_path)?;
     let snapshot = scan_agent_artifacts(projects_root, options);
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    reset_agent_artifact_index_cursor(&tx)?;
     tx.execute("DELETE FROM agent_artifacts", [])
         .map_err(|e| e.to_string())?;
     clear_terminalization_cursors(&tx)?;
@@ -128,27 +132,36 @@ pub fn delete_agent_artifact_index_row_with_busy_timeout(
     artifact_dir: &Path,
     busy_timeout: Duration,
 ) -> Result<AgentArtifactIndexUpdateWire, String> {
-    let conn = open_index_with_busy_timeout(index_path, busy_timeout)?;
+    let mut conn = open_index_with_busy_timeout(index_path, busy_timeout)?;
     let artifact_dir =
         resolve_index_artifact_dir(&conn, &artifact_dir.to_string_lossy())?;
-    let _ = conn.execute(
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute(
         "DELETE FROM agent_output_variables WHERE artifact_dir = ?1",
         [artifact_dir.as_str()],
-    );
-    let _ = conn.execute(
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute(
         "DELETE FROM agent_artifact_model_aliases WHERE artifact_dir = ?1",
         [artifact_dir.as_str()],
-    );
-    let deleted = conn
+    )
+    .map_err(|e| e.to_string())?;
+    let deleted = tx
         .execute(
             "DELETE FROM agent_artifacts WHERE artifact_dir = ?1",
             [artifact_dir.as_str()],
         )
         .map_err(|e| e.to_string())? as u64;
-    let _ = conn.execute(
+    tx.execute(
         "DELETE FROM agent_artifact_aliases WHERE artifact_dir = ?1 OR alias_path = ?1",
         [artifact_dir.as_str()],
-    );
+    )
+    .map_err(|e| e.to_string())?;
+    if deleted > 0 {
+        let seq = next_change_seq(&tx)?;
+        record_artifact_change(&tx, seq, &artifact_dir, true)?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
 
     Ok(AgentArtifactIndexUpdateWire {
         schema_version: AGENT_ARTIFACT_INDEX_SCHEMA_VERSION,
@@ -453,6 +466,20 @@ pub(super) fn delete_agent_artifact_projection_rows(
     const DELETE_BATCH_SIZE: usize = 500;
     for chunk in artifact_dirs.chunks(DELETE_BATCH_SIZE) {
         let placeholders = placeholders(chunk.len());
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT artifact_dir FROM agent_artifacts \
+                 WHERE artifact_dir IN ({placeholders})"
+            ))
+            .map_err(|e| e.to_string())?;
+        let existing = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        drop(stmt);
         conn.execute(
             &format!(
                 "DELETE FROM agent_output_variables \
@@ -490,6 +517,10 @@ pub(super) fn delete_agent_artifact_projection_rows(
             params_from_iter(chunk.iter()),
         )
         .map_err(|e| e.to_string())?;
+        for artifact_dir in existing {
+            let seq = next_change_seq(conn)?;
+            record_artifact_change(conn, seq, &artifact_dir, true)?;
+        }
     }
     Ok(())
 }
@@ -585,6 +616,19 @@ pub(super) fn upsert_record(
         .and_then(|done| done.outcome.as_deref());
     let record_json =
         serde_json::to_string(record).map_err(|e| e.to_string())?;
+    let content_changed = agent_artifact_content_changed(
+        conn,
+        &record.artifact_dir,
+        &summary.status,
+        summary.hidden,
+        &signatures,
+        &record_json,
+    )?;
+    let change_seq = if content_changed {
+        Some(next_change_seq(conn)?)
+    } else {
+        None
+    };
     conn.execute(
         &format!(
             r#"
@@ -602,13 +646,13 @@ pub(super) fn upsert_record(
             agent_clan_generation, clan_tribe, clan_summary, record_json,
             model_alias_origin, done_outcome, source_machine,
             imported_owner_machine, {GATE_TURN_INDEX_COLUMN}, lookup_session,
-            indexed_at
+            change_seq, indexed_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
             ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
             ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30,
             ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40,
-            ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50,
+            ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51,
             CURRENT_TIMESTAMP
         )
         ON CONFLICT(artifact_dir) DO UPDATE SET
@@ -661,6 +705,8 @@ pub(super) fn upsert_record(
             imported_owner_machine = excluded.imported_owner_machine,
             {GATE_TURN_INDEX_COLUMN} = excluded.{GATE_TURN_INDEX_COLUMN},
             lookup_session = excluded.lookup_session,
+            change_seq = CASE WHEN ?51 IS NULL
+                THEN agent_artifacts.change_seq ELSE ?51 END,
             indexed_at = CURRENT_TIMESTAMP
         "#,
         ),
@@ -715,12 +761,56 @@ pub(super) fn upsert_record(
             summary.imported_owner_machine,
             summary.gate_turn_id,
             summary.lookup_session,
+            change_seq,
         ],
     )
     .map_err(|e| e.to_string())?;
+    if let Some(change_seq) = change_seq {
+        record_artifact_change(conn, change_seq, &record.artifact_dir, false)?;
+    }
     upsert_output_variables_for_record(conn, projects_root, record)?;
     upsert_model_aliases_for_record(conn, projects_root, record)?;
     Ok(())
+}
+
+fn agent_artifact_content_changed(
+    conn: &Connection,
+    artifact_dir: &str,
+    status: &str,
+    hidden: bool,
+    signatures: &MarkerSignatures,
+    record_json: &str,
+) -> Result<bool, String> {
+    let unchanged = conn
+        .query_row(
+            "SELECT status IS ?2 AND hidden IS ?3 \
+                    AND agent_meta_sig IS ?4 AND done_sig IS ?5 \
+                    AND running_sig IS ?6 AND waiting_sig IS ?7 \
+                    AND pending_question_sig IS ?8 \
+                    AND workflow_state_sig IS ?9 AND plan_path_sig IS ?10 \
+                    AND prompt_steps_sig IS ?11 AND macros_sig IS ?12 \
+                    AND record_json IS ?13 \
+             FROM agent_artifacts WHERE artifact_dir = ?1",
+            params![
+                artifact_dir,
+                status,
+                hidden as i64,
+                signatures.agent_meta,
+                signatures.done,
+                signatures.running,
+                signatures.waiting,
+                signatures.pending_question,
+                signatures.workflow_state,
+                signatures.plan_path,
+                signatures.prompt_steps,
+                signatures.macros,
+                record_json,
+            ],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    Ok(!unchanged.unwrap_or(false))
 }
 
 pub(super) fn upsert_model_aliases_for_record(

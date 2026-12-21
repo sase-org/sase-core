@@ -4,6 +4,62 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn changes_since_binding_round_trips_its_cursor_wire() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let temp = tempfile::tempdir().unwrap();
+        let projects = temp.path().join("projects");
+        fs::create_dir_all(&projects).unwrap();
+        let index = temp.path().join("agent_artifact_index.sqlite");
+        sase_core::agent_scan::rebuild_agent_artifact_index(
+            &index,
+            &projects,
+            sase_core::agent_scan::AgentArtifactScanOptionsWire::default(),
+        )
+        .unwrap();
+        let epoch = sase_core::agent_scan::read_agent_artifact_index_meta(
+            &index,
+            "index_epoch",
+        )
+        .unwrap()
+        .unwrap();
+
+        let module = PyModule::new_bound(py, "agent_scan_cursor_test").unwrap();
+        register_agent_scan(&module).unwrap();
+        let schema_version = module
+            .getattr("changes_since_wire_schema_version")
+            .unwrap()
+            .call0()
+            .unwrap()
+            .extract::<u32>()
+            .unwrap();
+        assert_eq!(
+            schema_version,
+            sase_core::agent_scan::AGENT_ARTIFACT_INDEX_CHANGES_SINCE_WIRE_SCHEMA_VERSION
+        );
+
+        let result = module
+            .getattr("changes_since")
+            .unwrap()
+            .call1((
+                index.to_string_lossy().as_ref(),
+                epoch.as_str(),
+                0_u64,
+                257_u32,
+            ))
+            .unwrap();
+        let result = py_to_json_value(&result).unwrap();
+        assert_eq!(result["schema_version"], json!(schema_version));
+        assert_eq!(result["epoch"], json!(epoch));
+        assert_eq!(result["head"], json!(0));
+        assert_eq!(result["artifact_dirs"], json!([]));
+        assert_eq!(result["deleted_dirs"], json!([]));
+        assert_eq!(result["dismissed_changed"], json!(false));
+        assert_eq!(result["overflow"], json!(false));
+    });
+}
+
+#[test]
 fn scan_agent_artifacts_binding_preserves_canonical_and_legacy_capacity() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {

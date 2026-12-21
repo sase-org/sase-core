@@ -1,3 +1,4 @@
+use super::changes::{next_change_seq, record_dismissal_change};
 use super::index_wire::{
     AgentArtifactIndexUpdateWire, AGENT_ARTIFACT_INDEX_SCHEMA_VERSION,
 };
@@ -52,6 +53,8 @@ pub fn replace_agent_artifact_index_dismissed_agents_with_force(
         dismissed.iter().cloned().collect();
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     sql_statements += 1;
+    let current = load_dismissed_identity_set(&tx)?;
+    let changed = current != desired;
 
     let (rows_indexed, rows_deleted) = if force {
         let deleted = tx
@@ -61,7 +64,6 @@ pub fn replace_agent_artifact_index_dismissed_agents_with_force(
         sql_statements += insert_dismissed_identities(&tx, desired.iter())?;
         (desired.len() as u64, deleted)
     } else {
-        let current = load_dismissed_identity_set(&tx)?;
         sql_statements += 1;
         let removed: Vec<_> = current.difference(&desired).cloned().collect();
         let added: Vec<_> = desired.difference(&current).cloned().collect();
@@ -69,6 +71,11 @@ pub fn replace_agent_artifact_index_dismissed_agents_with_force(
         sql_statements += insert_dismissed_identities(&tx, added.iter())?;
         (desired.len() as u64, removed.len() as u64)
     };
+
+    if changed {
+        let seq = next_change_seq(&tx)?;
+        record_dismissal_change(&tx, seq)?;
+    }
 
     tx.commit().map_err(|e| e.to_string())?;
     sql_statements += 1;

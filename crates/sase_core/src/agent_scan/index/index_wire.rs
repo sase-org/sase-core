@@ -1,7 +1,10 @@
 use crate::agent_scan::wire::{AgentArtifactRecordShapeWire, UsedMacroWire};
 use serde::{Deserialize, Serialize};
 
-pub const AGENT_ARTIFACT_INDEX_SCHEMA_VERSION: u32 = 39;
+pub const AGENT_ARTIFACT_INDEX_SCHEMA_VERSION: u32 = 40;
+
+/// Wire schema for the content-change cursor query.
+pub const AGENT_ARTIFACT_INDEX_CHANGES_SINCE_WIRE_SCHEMA_VERSION: u32 = 1;
 
 /// Newest hidden terminal rows kept hot in the materialized SQLite view.
 ///
@@ -275,6 +278,18 @@ pub struct AgentArtifactIndexUpdateWire {
 pub struct AgentArtifactIndexProjectionWire {
     pub schema_version: i64,
     pub rows: Vec<Vec<serde_json::Value>>,
+}
+
+/// Exact content changes observed after one artifact-index cursor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentArtifactIndexChangesSinceWire {
+    pub schema_version: u32,
+    pub epoch: String,
+    pub head: u64,
+    pub artifact_dirs: Vec<String>,
+    pub deleted_dirs: Vec<String>,
+    pub dismissed_changed: bool,
+    pub overflow: bool,
 }
 
 /// One `agent_artifact_aliases` row.

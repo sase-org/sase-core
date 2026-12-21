@@ -54,6 +54,7 @@ pub(super) fn open_index_with_busy_timeout(
         );
         CREATE TABLE IF NOT EXISTS agent_artifacts (
             artifact_dir TEXT PRIMARY KEY,
+            change_seq INTEGER,
             projects_root TEXT NOT NULL,
             project_name TEXT NOT NULL,
             project_dir TEXT NOT NULL,
@@ -325,6 +326,10 @@ pub(super) fn open_index_with_busy_timeout(
     if prior_version.is_none_or(|v| v < 39) {
         migrate_held_monitor_projection_v39(&mut conn)?;
     }
+    if prior_version.is_none_or(|v| v < 40) {
+        ensure_agent_artifacts_column(&conn, "change_seq", "INTEGER")?;
+    }
+    super::changes::ensure_agent_artifact_index_cursor(&conn, prior_version)?;
     conn.execute_batch(&format!(
         "CREATE INDEX IF NOT EXISTS idx_agent_artifacts_agent_session \
          ON agent_artifacts(agent_session, timestamp); \

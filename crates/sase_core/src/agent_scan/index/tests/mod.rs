@@ -1,5 +1,6 @@
 mod agent_name_filter;
 mod agent_session_filter;
+mod change_cursor;
 mod checkpoint;
 mod clan_context;
 mod group_selection;

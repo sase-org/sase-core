@@ -27,7 +27,7 @@ pub use host_completion::{
     HostCompletionVerdictWire, HostCompletionWire,
 };
 pub use index::{
-    agent_artifact_index_status,
+    agent_artifact_index_status, changes_since,
     checkpoint_agent_artifact_index_wal_if_oversized,
     checkpoint_agent_artifact_index_wal_if_oversized_with_mode,
     delete_agent_artifact_alias, delete_agent_artifact_index_row,
@@ -50,7 +50,7 @@ pub use index::{
     AgentAliasHistoryQueryWire, AgentAliasHistoryWire, AgentAliasRunWire,
     AgentArtifactAliasWire, AgentArtifactCandidateFieldWire,
     AgentArtifactCandidateFilterWire, AgentArtifactGroupSelectionRequestWire,
-    AgentArtifactGroupSelectionResultWire,
+    AgentArtifactGroupSelectionResultWire, AgentArtifactIndexChangesSinceWire,
     AgentArtifactIndexDismissalReconcileWire, AgentArtifactIndexFreshnessWire,
     AgentArtifactIndexProjectionWire, AgentArtifactIndexQueryWire,
     AgentArtifactIndexStatusWire, AgentArtifactIndexUpdateWire,
@@ -62,6 +62,7 @@ pub use index::{
     AgentSessionDismissalLineageResultWire, NamedAgentObservationWire,
     NamedAgentSelectionHitWire, NamedAgentSelectionRequestWire,
     NamedAgentSelectionResultWire, AGENT_ALIAS_HISTORY_WIRE_SCHEMA_VERSION,
+    AGENT_ARTIFACT_INDEX_CHANGES_SINCE_WIRE_SCHEMA_VERSION,
     AGENT_ARTIFACT_INDEX_PROJECTION_BUSY_TIMEOUT,
     AGENT_ARTIFACT_INDEX_SCHEMA_VERSION,
     AGENT_ARTIFACT_INDEX_WAL_SIZE_LIMIT_BYTES,

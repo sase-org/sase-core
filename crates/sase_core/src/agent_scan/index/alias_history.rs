@@ -109,7 +109,11 @@ pub(super) fn refresh_alias_history_candidates(
         if let Some(refreshed) =
             scan_agent_artifact_dir(&projects_root, &artifact_dir, &options)
         {
-            let _ = upsert_record(conn, &projects_root, &refreshed);
+            if let Ok(tx) = conn.unchecked_transaction() {
+                if upsert_record(&tx, &projects_root, &refreshed).is_ok() {
+                    let _ = tx.commit();
+                }
+            }
         }
     }
     Ok(())

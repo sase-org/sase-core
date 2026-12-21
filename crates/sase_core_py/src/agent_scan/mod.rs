@@ -535,6 +535,30 @@ fn py_read_agent_artifact_index_schema_version(
     })
 }
 
+/// Read exact content changes from the agent artifact index without writing it.
+#[pyfunction]
+#[pyo3(name = "changes_since")]
+fn py_changes_since<'py>(
+    py: Python<'py>,
+    index_path: &str,
+    epoch: &str,
+    seq: u64,
+    limit: u32,
+) -> PyResult<PyObject> {
+    let index_path = PathBuf::from(index_path);
+    let changes = py
+        .allow_threads(|| {
+            sase_core::agent_scan::changes_since(&index_path, epoch, seq, limit)
+        })
+        .map_err(PyValueError::new_err)?;
+    serialize_to_py(py, &changes)
+}
+
+#[pyfunction(name = "changes_since_wire_schema_version")]
+fn py_changes_since_wire_schema_version() -> u32 {
+    sase_core::agent_scan::AGENT_ARTIFACT_INDEX_CHANGES_SINCE_WIRE_SCHEMA_VERSION
+}
+
 fn projection_error_to_pyerr(err: String) -> PyErr {
     if err.starts_with("unsupported agent_artifacts column")
         || err == "columns must not be empty"
@@ -1517,6 +1541,8 @@ pub(crate) fn register_agent_scan(m: &Bound<'_, PyModule>) -> PyResult<()> {
         py_read_agent_artifact_index_schema_version,
         m
     )?)?;
+    m.add_function(wrap_pyfunction!(py_changes_since, m)?)?;
+    m.add_function(wrap_pyfunction!(py_changes_since_wire_schema_version, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_load_agent_artifact_index_projection,
         m

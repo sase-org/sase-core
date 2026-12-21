@@ -8,6 +8,7 @@
 
 mod alias_history;
 mod candidates;
+mod changes;
 mod checkpoint;
 mod dismissal;
 mod group_selection;
@@ -39,6 +40,8 @@ pub use checkpoint::{
     AgentArtifactIndexWalCheckpointMode, AgentArtifactIndexWalCheckpointWire,
 };
 
+pub use changes::changes_since;
+
 pub use dismissal::{
     reconcile_agent_artifact_index_dismissed_agent_session_members,
     replace_agent_artifact_index_dismissed_agents,
@@ -50,10 +53,12 @@ pub use index_wire::{
     AgentAliasHistoryGroupWire, AgentAliasHistoryLimitWire,
     AgentAliasHistoryQueryWire, AgentAliasHistoryWire, AgentAliasRunWire,
     AgentArtifactAliasWire, AgentArtifactCandidateFieldWire,
-    AgentArtifactCandidateFilterWire, AgentArtifactIndexFreshnessWire,
-    AgentArtifactIndexProjectionWire, AgentArtifactIndexQueryWire,
-    AgentArtifactIndexStatusWire, AgentArtifactIndexUpdateWire,
-    AgentArtifactIndexVacuumWire, AGENT_ALIAS_HISTORY_WIRE_SCHEMA_VERSION,
+    AgentArtifactCandidateFilterWire, AgentArtifactIndexChangesSinceWire,
+    AgentArtifactIndexFreshnessWire, AgentArtifactIndexProjectionWire,
+    AgentArtifactIndexQueryWire, AgentArtifactIndexStatusWire,
+    AgentArtifactIndexUpdateWire, AgentArtifactIndexVacuumWire,
+    AGENT_ALIAS_HISTORY_WIRE_SCHEMA_VERSION,
+    AGENT_ARTIFACT_INDEX_CHANGES_SINCE_WIRE_SCHEMA_VERSION,
     AGENT_ARTIFACT_INDEX_SCHEMA_VERSION, DEFAULT_HIDDEN_TERMINAL_HOT_ROWS,
 };
 
