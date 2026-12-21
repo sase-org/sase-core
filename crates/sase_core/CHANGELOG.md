@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.14](https://github.com/sase-org/sase-core/compare/v0.46.13...v0.46.14) - 2026-12-21
+
+### Added
+
+- *(staged-handoff)* decide readopted monitor supersession
+- *(agent-scan)* add content change cursor to artifact index
+- *(git-object-sharing)* key disposable mirrors and decide LRU eviction
+- *(git-object-sharing)* add clone admission and lender safety policy
+- *(note-attachment)* classify mirror media and decide task import audiences
+- *(editor)* add analyze_sase_block catalog resolver
+- *(editor)* add scan_sase_block source walker
+- *(editor)* prioritize bead_id in Jinja assistance for SASE blocks
+- *(macro-catalog)* validate and retain task_dispatch metadata
+
+### Fixed
+
+- *(git-object-sharing)* reject unsafe and conflicting store identities
+- *(sase-core)* block scan payloads, call validation and override diagnostics
+- *(agent-scan)* validate host completion evidence
+
+### Other
+
+- *(artifact-ref)* update xxlarge alias fixtures
+
 ## [0.46.13](https://github.com/sase-org/sase-core/compare/v0.46.12...v0.46.13) - 2026-12-19
 
 ### Added
