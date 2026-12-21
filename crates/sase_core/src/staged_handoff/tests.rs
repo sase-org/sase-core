@@ -2,11 +2,11 @@ use serde_json::{json, Value as JsonValue};
 
 use super::{
     build_gate_staged_payload, evaluate_host_stage_admission,
-    evaluate_inactive_stage, evaluate_recovery_decision,
-    evaluate_stage_admission, evaluate_staged_monitor_membership,
-    evaluate_staged_owner_liveness, evaluate_staged_self_wait,
-    gate_staged_payload_schema_version, project_monitor_turn_state,
-    receipt_authorizes, receipt_transition_allowed,
+    evaluate_inactive_stage, evaluate_readopted_monitor_supersession,
+    evaluate_recovery_decision, evaluate_stage_admission,
+    evaluate_staged_monitor_membership, evaluate_staged_owner_liveness,
+    evaluate_staged_self_wait, gate_staged_payload_schema_version,
+    project_monitor_turn_state, receipt_authorizes, receipt_transition_allowed,
     recovery_adoption_lock_filename, recovery_context_wire_schema_version,
     staged_handoff_wire_schema_version,
     staged_monitor_launch_payload_schema_version, validate_gate_staged_payload,
@@ -15,10 +15,10 @@ use super::{
     InactiveStageDecisionRequestWire, InactiveStageEvidenceValidityWire,
     InactiveStageExecutionStateWire, InactiveStageOriginOutcomeWire,
     InactiveStageReceiptOutcomeWire, InactiveStageRecoveryStateWire,
-    StagedHandoffError, StagedMonitorMembershipRequestWire,
-    StagedOwnerLivenessRequestWire, StagedSelfWaitRequestWire,
-    GATE_STAGED_PAYLOAD_SCHEMA_VERSION, RECOVERY_CONTEXT_WIRE_SCHEMA_VERSION,
-    STAGED_HANDOFF_WIRE_SCHEMA_VERSION,
+    ReadoptedMonitorRequestWire, StagedHandoffError,
+    StagedMonitorMembershipRequestWire, StagedOwnerLivenessRequestWire,
+    StagedSelfWaitRequestWire, GATE_STAGED_PAYLOAD_SCHEMA_VERSION,
+    RECOVERY_CONTEXT_WIRE_SCHEMA_VERSION, STAGED_HANDOFF_WIRE_SCHEMA_VERSION,
 };
 
 const STAGED_ID: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -1454,4 +1454,294 @@ fn automatic_recovery_skips_holds_and_live_pending_delivery() {
         super::evaluate_recovery_decision(&facts).unwrap()["action"],
         "adopt"
     );
+}
+
+fn readopted_request() -> ReadoptedMonitorRequestWire {
+    use super::{
+        StagedHandoffReceiptWire, StagedHandoffWire, SuccessorWorkspaceWire,
+    };
+    use std::collections::BTreeMap;
+
+    let mut payload = BTreeMap::new();
+    payload.insert("monitor_id".to_string(), json!("qvdaxehx0rj2"));
+    payload.insert(
+        "member_artifacts_dir".to_string(),
+        json!("/tmp/artifacts/20261220183134"),
+    );
+    let mut starter = serde_json::Map::new();
+    starter.insert(
+        "artifacts_dir".to_string(),
+        json!("/tmp/artifacts/20261220171046"),
+    );
+    starter.insert("agent_id".to_string(), json!("sase-21s.3--1"));
+    payload.insert("starter".to_string(), json!(starter));
+    // The staged record also carries the launch payload's monitor_id at the
+    // top level; the outer handoff payload preserves it.
+    let stage = StagedHandoffWire {
+        schema_version: 1,
+        staged_id: STAGED_ID.to_string(),
+        kind: super::StagedHandoffKindWire::Monitor,
+        created_at: "2026-12-20T17:10:00Z".to_string(),
+        payload: payload
+            .into_iter()
+            .collect::<serde_json::Map<String, JsonValue>>(),
+        successor_workspace: SuccessorWorkspaceWire::Inherit,
+        carry_allowed: true,
+        dirty_obligations_at_stage: vec![],
+    };
+    let mut refs = serde_json::Map::new();
+    refs.insert("staged_id".to_string(), json!(STAGED_ID));
+    refs.insert("monitor_id".to_string(), json!("qvdaxehx0rj2"));
+    refs.insert(
+        "member_artifacts_dir".to_string(),
+        json!("/tmp/artifacts/20261220183134"),
+    );
+    let receipt = StagedHandoffReceiptWire {
+        staged_id: STAGED_ID.to_string(),
+        adopted_at: "2026-12-20T18:31:34Z".to_string(),
+        outcome: "adopted".to_string(),
+        reason: None,
+        refs,
+    };
+    ReadoptedMonitorRequestWire {
+        schema_version: 1,
+        starter_name: "sase-21s.3--1".to_string(),
+        starter_timestamp: "20261220171046".to_string(),
+        starter_project: "sase".to_string(),
+        starter_session: "sase-21s.3".to_string(),
+        starter_artifact_dir: "/tmp/artifacts/20261220171046".to_string(),
+        starter_parent_timestamp: Some("20261220170000".to_string()),
+        starter_finished_at: Some(1797787800.0),
+        starter_outcome: "failed".to_string(),
+        starter_has_done_marker: true,
+        starter_turn_kind: None,
+        starter_remote: false,
+        stage_record: stage,
+        receipt,
+        response_present: true,
+        response_partial: false,
+        monitor_id: "qvdaxehx0rj2".to_string(),
+        monitor_artifact_dir: "/tmp/artifacts/20261220183134".to_string(),
+        monitor_parent_timestamp: "20261220171046".to_string(),
+        monitor_project: "sase".to_string(),
+        monitor_session: "sase-21s.3".to_string(),
+        monitor_has_done_marker: true,
+        monitor_state: "completed".to_string(),
+        monitor_settled: true,
+        monitor_exit_code: Some(0),
+        monitor_next_action: None,
+        monitor_completion_ref: None,
+        monitor_followup_outcome: None,
+        monitor_followup_agent: None,
+        monitor_followup_error: None,
+        monitor_remote: false,
+    }
+}
+
+#[test]
+fn readopted_monitor_happy_path_supersedes() {
+    let decision = evaluate_readopted_monitor_supersession(readopted_request())
+        .expect("valid readopted proof must decide");
+    assert!(decision.supersede_starter);
+    assert_eq!(decision.reason, "readopted_monitor_completed");
+}
+
+type ReadoptedMutation =
+    (&'static str, Box<dyn Fn(&mut ReadoptedMonitorRequestWire)>);
+
+#[test]
+fn readopted_monitor_decision_table_fails_closed() {
+    // Each mutation removes one required proof; none may release the session.
+    let cases: Vec<ReadoptedMutation> = vec![
+        (
+            "starter_has_no_done_marker",
+            Box::new(|request| {
+                request.starter_has_done_marker = false;
+            }),
+        ),
+        (
+            "starter_outcome_not_failed",
+            Box::new(|request| {
+                request.starter_outcome = "completed".to_string();
+            }),
+        ),
+        (
+            "starter_is_not_an_agent_turn",
+            Box::new(|request| {
+                request.starter_turn_kind = Some("monitor".to_string());
+            }),
+        ),
+        (
+            "starter_finished_at_missing",
+            Box::new(|request| {
+                request.starter_finished_at = None;
+            }),
+        ),
+        (
+            "monitor_has_no_done_marker",
+            Box::new(|request| {
+                request.monitor_has_done_marker = false;
+            }),
+        ),
+        (
+            "monitor_not_parented_to_starter",
+            Box::new(|request| {
+                request.monitor_parent_timestamp = "20261220170000".to_string();
+            }),
+        ),
+        (
+            "session_mismatch",
+            Box::new(|request| {
+                request.monitor_session = "other".to_string();
+            }),
+        ),
+        (
+            "project_mismatch",
+            Box::new(|request| {
+                request.monitor_project = "other".to_string();
+            }),
+        ),
+        (
+            "monitor_state_not_completed",
+            Box::new(|request| {
+                request.monitor_state = "failed".to_string();
+            }),
+        ),
+        (
+            "monitor_not_settled",
+            Box::new(|request| {
+                request.monitor_settled = false;
+            }),
+        ),
+        (
+            "monitor_exit_not_zero",
+            Box::new(|request| {
+                request.monitor_exit_code = Some(1);
+            }),
+        ),
+        (
+            "monitor_next_action_owed",
+            Box::new(|request| {
+                request.monitor_next_action = Some("retry".to_string());
+            }),
+        ),
+        (
+            "monitor_completion_owed",
+            Box::new(|request| {
+                request.monitor_completion_ref = Some("ref".to_string());
+            }),
+        ),
+        (
+            "monitor_followup_present",
+            Box::new(|request| {
+                request.monitor_followup_outcome = Some("launched".to_string());
+            }),
+        ),
+        (
+            "monitor_followup_agent_present",
+            Box::new(|request| {
+                request.monitor_followup_agent =
+                    Some("sase-21s.3--2".to_string());
+            }),
+        ),
+        (
+            "monitor_followup_error_present",
+            Box::new(|request| {
+                request.monitor_followup_error = Some("boom".to_string());
+            }),
+        ),
+        (
+            "receipt_not_adopted",
+            Box::new(|request| {
+                request.receipt.outcome = "handoff_not_adopted".to_string();
+                request.receipt.reason = Some("commit failed".to_string());
+            }),
+        ),
+        (
+            "receipt_refs_monitor_mismatch",
+            Box::new(|request| {
+                request
+                    .receipt
+                    .refs
+                    .insert("monitor_id".to_string(), json!("other"));
+            }),
+        ),
+        (
+            "receipt_refs_member_dir_mismatch",
+            Box::new(|request| {
+                request.receipt.refs.insert(
+                    "member_artifacts_dir".to_string(),
+                    json!("/tmp/other"),
+                );
+            }),
+        ),
+        (
+            "stage_payload_monitor_mismatch",
+            Box::new(|request| {
+                request
+                    .stage_record
+                    .payload
+                    .insert("monitor_id".to_string(), json!("other"));
+            }),
+        ),
+        (
+            "stage_does_not_predate_failure",
+            Box::new(|request| {
+                request.stage_record.created_at =
+                    "2026-12-20T19:00:00Z".to_string();
+            }),
+        ),
+        (
+            "adoption_does_not_follow_failure",
+            Box::new(|request| {
+                request.receipt.adopted_at = "2026-12-20T17:00:00Z".to_string();
+            }),
+        ),
+        (
+            "stage_response_missing",
+            Box::new(|request| {
+                request.response_present = false;
+            }),
+        ),
+        (
+            "stage_response_partial",
+            Box::new(|request| {
+                request.response_partial = true;
+            }),
+        ),
+    ];
+    for (expected_reason, mutate) in cases {
+        let mut request = readopted_request();
+        mutate(&mut request);
+        let decision = evaluate_readopted_monitor_supersession(request)
+            .unwrap_or_else(|error| {
+                panic!("{expected_reason} must fail closed, not error: {error}")
+            });
+        assert!(
+            !decision.supersede_starter,
+            "{expected_reason} must not supersede"
+        );
+        assert_eq!(decision.reason, expected_reason);
+    }
+    // Terminal monitor states other than completed never supersede.
+    for state in ["failed", "timeout", "lost", "stopped"] {
+        let mut request = readopted_request();
+        request.monitor_state = state.to_string();
+        let decision = evaluate_readopted_monitor_supersession(request)
+            .expect("terminal state must decide");
+        assert!(!decision.supersede_starter, "{state} must not supersede");
+    }
+    // A held receipt never authorizes, even with otherwise valid proof.
+    let mut held = readopted_request();
+    held.receipt.outcome = "handoff_not_adopted".to_string();
+    held.receipt.reason = Some("commit failed".to_string());
+    let decision = evaluate_readopted_monitor_supersession(held)
+        .expect("held receipt must decide");
+    assert!(!decision.supersede_starter);
+    // A non-monitor stage kind fails closed through the existing record
+    // contract (gate payload validation rejects the monitor payload).
+    let mut wrong_kind = readopted_request();
+    wrong_kind.stage_record.kind = super::StagedHandoffKindWire::Gate;
+    evaluate_readopted_monitor_supersession(wrong_kind)
+        .expect_err("wrong stage kind must not validate");
 }

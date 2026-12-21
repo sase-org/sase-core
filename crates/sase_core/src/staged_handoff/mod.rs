@@ -8,6 +8,7 @@ pub mod gate;
 mod inactive_stage;
 mod monitor_launch;
 mod monitor_lifecycle;
+mod readopted_monitor;
 mod reconcile;
 pub mod recovery;
 mod validate;
@@ -39,6 +40,10 @@ pub use monitor_lifecycle::{
     StagedMonitorMembershipRequestWire, StagedMonitorMembershipWire,
     StagedOwnerLivenessDecisionWire, StagedOwnerLivenessRequestWire,
     StagedSelfWaitDecisionWire, StagedSelfWaitRequestWire,
+};
+pub use readopted_monitor::{
+    evaluate_readopted_monitor_supersession, ReadoptedMonitorDecisionWire,
+    ReadoptedMonitorRequestWire,
 };
 pub use reconcile::{
     staged_reconcile_page, StagedReconcileCursorWire,

@@ -9,6 +9,7 @@ use sase_core::staged_handoff::{
     build_gate_staged_payload as core_build_gate_payload,
     evaluate_host_stage_admission as core_evaluate_host_stage_admission,
     evaluate_inactive_stage as core_evaluate_inactive_stage,
+    evaluate_readopted_monitor_supersession as core_evaluate_readopted,
     evaluate_recovery_decision as core_evaluate_recovery,
     evaluate_stage_admission as core_evaluate_stage_admission,
     evaluate_staged_monitor_membership as core_evaluate_membership,
@@ -28,6 +29,7 @@ use sase_core::staged_handoff::{
     validate_staged_handoff_receipt as core_validate_receipt,
     validate_staged_monitor_launch_payload as core_validate_launch_payload,
     InactiveStageDecisionRequestWire as CoreInactiveStageRequest,
+    ReadoptedMonitorRequestWire as CoreReadoptedRequest,
     StagedMonitorMembershipRequestWire as CoreMembershipRequest,
     StagedOwnerLivenessRequestWire as CoreLivenessRequest,
     StagedSelfWaitRequestWire as CoreSelfWaitRequest,
@@ -224,6 +226,20 @@ fn py_evaluate_staged_self_wait<'py>(
     serialize_to_py(py, &decision)
 }
 
+/// Decide whether a readopted monitor supersedes its failed starter.
+#[pyfunction]
+#[pyo3(name = "evaluate_readopted_monitor_supersession")]
+fn py_evaluate_readopted_monitor_supersession<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request: CoreReadoptedRequest =
+        staged_decision_from_pydict(request, "readopted monitor")?;
+    let decision = core_evaluate_readopted(request)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    serialize_to_py(py, &decision)
+}
+
 /// Project a monitor turn state from durable monitor facts.
 ///
 /// A `staged` state with a truthy held flag projects as `held`; every
@@ -328,6 +344,10 @@ pub(crate) fn register_staged_handoff(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(py_evaluate_staged_owner_liveness, m)?)?;
     m.add_function(wrap_pyfunction!(py_evaluate_staged_self_wait, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        py_evaluate_readopted_monitor_supersession,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(py_project_monitor_turn_state, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_recovery_context_wire_schema_version,

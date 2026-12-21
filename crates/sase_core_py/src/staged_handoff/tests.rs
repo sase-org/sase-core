@@ -40,6 +40,7 @@ fn staged_handoff_bindings_are_registered() {
             "evaluate_staged_monitor_membership",
             "evaluate_staged_owner_liveness",
             "evaluate_staged_self_wait",
+            "evaluate_readopted_monitor_supersession",
             "project_monitor_turn_state",
             "recovery_context_wire_schema_version",
             "recovery_adoption_lock_filename",
@@ -399,6 +400,77 @@ fn membership_liveness_self_wait_bindings_decide() {
         assert_eq!(value["is_self_wait"], serde_json::json!(true));
     });
 }
+#[test]
+fn readopted_monitor_binding_round_trips() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let staged_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let stage = serde_json::json!({
+            "schema_version": 1,
+            "staged_id": staged_id,
+            "kind": "monitor",
+            "created_at": "2026-12-20T17:10:00Z",
+            "payload": {
+                "monitor_id": "qvdaxehx0rj2",
+                "member_artifacts_dir": "/tmp/artifacts/20261220183134",
+                "starter": {"artifacts_dir": "/tmp/artifacts/20261220171046"}
+            },
+            "successor_workspace": "inherit",
+            "carry_allowed": true,
+            "dirty_obligations_at_stage": []
+        });
+        let receipt = serde_json::json!({
+            "staged_id": staged_id,
+            "adopted_at": "2026-12-20T18:31:34Z",
+            "outcome": "adopted",
+            "refs": {
+                "staged_id": staged_id,
+                "monitor_id": "qvdaxehx0rj2",
+                "member_artifacts_dir": "/tmp/artifacts/20261220183134"
+            }
+        });
+        let request = serde_json::json!({
+            "schema_version": 1,
+            "starter_name": "sase-21s.3--1",
+            "starter_timestamp": "20261220171046",
+            "starter_project": "sase",
+            "starter_session": "sase-21s.3",
+            "starter_artifact_dir": "/tmp/artifacts/20261220171046",
+            "starter_parent_timestamp": "20261220170000",
+            "starter_finished_at": 1797787800.0,
+            "starter_outcome": "failed",
+            "starter_has_done_marker": true,
+            "starter_turn_kind": null,
+            "starter_remote": false,
+            "stage_record": stage,
+            "receipt": receipt,
+            "response_present": true,
+            "response_partial": false,
+            "monitor_id": "qvdaxehx0rj2",
+            "monitor_artifact_dir": "/tmp/artifacts/20261220183134",
+            "monitor_parent_timestamp": "20261220171046",
+            "monitor_project": "sase",
+            "monitor_session": "sase-21s.3",
+            "monitor_has_done_marker": true,
+            "monitor_state": "completed",
+            "monitor_settled": true,
+            "monitor_exit_code": 0,
+            "monitor_next_action": null,
+            "monitor_completion_ref": null,
+            "monitor_followup_outcome": null,
+            "monitor_followup_agent": null,
+            "monitor_followup_error": null,
+            "monitor_remote": false
+        });
+        let request = json_value_to_py(py, &request).unwrap();
+        let request = request.bind(py).downcast::<PyDict>().unwrap();
+        let result =
+            py_evaluate_readopted_monitor_supersession(py, request).unwrap();
+        let value = py_to_json_value(result.bind(py)).unwrap();
+        assert_eq!(value["supersede_starter"], serde_json::json!(true));
+    });
+}
+
 #[test]
 fn project_monitor_turn_state_binding_projects_held() {
     pyo3::prepare_freethreaded_python();
