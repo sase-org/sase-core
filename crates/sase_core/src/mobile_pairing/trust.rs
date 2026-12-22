@@ -1,5 +1,9 @@
 //! Pure ownership and mode policy for pairing store objects.
 
+use std::path::Path;
+
+use crate::command_line::shlex_quote;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ObjectKind {
     Directory,
@@ -47,6 +51,36 @@ pub(crate) fn trust_containing_directory(
         return Ok(());
     }
     Err("containing directory is owned by another account".to_string())
+}
+
+/// Whether SASE should tighten its own `mobile_gateway` directory.
+///
+/// Only a directory the effective user owns and another account can write
+/// qualifies. Everything else is left for [`trust_containing_directory`].
+pub(crate) fn gateway_directory_needs_tightening(
+    meta: ObjectMeta,
+    euid: u32,
+) -> bool {
+    meta.kind == ObjectKind::Directory
+        && meta.uid == euid
+        && meta.mode & (GROUP_WRITE | OTHER_WRITE) != 0
+}
+
+/// Name the refused containing directory, and how to fix it when the
+/// effective user owns it.
+pub(crate) fn describe_containing_refusal(
+    reason: &str,
+    path: &Path,
+    meta: ObjectMeta,
+    euid: u32,
+) -> String {
+    let mode = meta.mode & (STICKY | PERM_MASK);
+    let mut message = format!("{reason}: {} (mode {mode:04o})", path.display());
+    if meta.kind == ObjectKind::Directory && meta.uid == euid {
+        let quoted = shlex_quote(&path.to_string_lossy());
+        message.push_str(&format!("; to fix it, run: chmod go-w {quoted}"));
+    }
+    message
 }
 
 pub(crate) fn trust_protected_directory(
@@ -139,6 +173,53 @@ mod tests {
         let error =
             trust_containing_directory(dir(0, 0o777), 1000).unwrap_err();
         assert!(error.contains("sticky"));
+    }
+
+    #[test]
+    fn owner_loose_gateway_dir_needs_tightening() {
+        for mode in [0o775, 0o757, 0o777, 0o720, 0o702] {
+            assert!(
+                gateway_directory_needs_tightening(dir(1000, mode), 1000),
+                "mode {mode:o}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_gateway_objects_are_not_tightened() {
+        for mode in [0o700, 0o750, 0o755] {
+            assert!(
+                !gateway_directory_needs_tightening(dir(1000, mode), 1000),
+                "mode {mode:o}"
+            );
+        }
+        assert!(!gateway_directory_needs_tightening(dir(1001, 0o777), 1000));
+        assert!(!gateway_directory_needs_tightening(dir(0, 0o777), 1000));
+        assert!(!gateway_directory_needs_tightening(
+            file(1000, 0o666, 1),
+            1000
+        ));
+        for kind in [ObjectKind::Symlink, ObjectKind::Other] {
+            let meta = ObjectMeta {
+                kind,
+                ..dir(1000, 0o777)
+            };
+            assert!(!gateway_directory_needs_tightening(meta, 1000));
+        }
+    }
+
+    #[test]
+    fn refusal_names_path_and_mode_with_owner_only_hint() {
+        let path = Path::new("/home/me/my state");
+        assert_eq!(
+            describe_containing_refusal("loose", path, dir(1000, 0o775), 1000),
+            "loose: /home/me/my state (mode 0775); \
+             to fix it, run: chmod go-w '/home/me/my state'"
+        );
+        assert_eq!(
+            describe_containing_refusal("foreign", path, dir(0, 0o777), 1000),
+            "foreign: /home/me/my state (mode 0777)"
+        );
     }
 
     #[test]

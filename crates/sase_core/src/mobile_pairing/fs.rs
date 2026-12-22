@@ -52,6 +52,7 @@ mod unix {
 
     use super::super::error::MobilePairingError as Error;
     use super::super::trust::{
+        describe_containing_refusal, gateway_directory_needs_tightening,
         trust_containing_directory, trust_protected_directory,
         trust_protected_file, ObjectKind, ObjectMeta,
     };
@@ -85,6 +86,11 @@ mod unix {
         }
     }
 
+    /// Open the pairing directory, verifying every directory above it.
+    ///
+    /// With `create`, the owner is issuing a challenge, so SASE's own
+    /// `mobile_gateway` directory is tightened to `0700` when it is loose.
+    /// No other containing directory is ever changed.
     pub(crate) fn open_pairing_dir(
         state_root: &Path,
         create: bool,
@@ -95,15 +101,28 @@ mod unix {
             .ok_or_else(|| Error::unsafe_path("pairing path has no parent"))?;
         let existing = deepest_existing_ancestor(containing)?;
         let canonical = fs_canonicalize(&existing)?;
+        // When `mobile_gateway` is itself a symlink, its target resolves
+        // elsewhere and never equals this path, so it is verified but not
+        // repaired: SASE may not own what it points at.
+        let repairable_gateway = if create && existing == containing {
+            Some(fs_canonicalize(state_root)?.join(MOBILE_GATEWAY_DIR_NAME))
+        } else {
+            None
+        };
         let mut current = open_root()?;
-        verify_containing(current.as_raw_fd(), Path::new("/"))?;
+        let mut walked = PathBuf::from("/");
+        verify_containing(current.as_raw_fd(), &walked)?;
         for component in canonical.components() {
             match component {
                 Component::RootDir => continue,
                 Component::Normal(name) => {
                     let child = c_os(name)?;
                     current = openat_dir(current.as_raw_fd(), &child, false)?;
-                    verify_containing(current.as_raw_fd(), Path::new(name))?;
+                    walked.push(name);
+                    if repairable_gateway.as_ref() == Some(&walked) {
+                        tighten_gateway_dir(current.as_raw_fd(), &walked)?;
+                    }
+                    verify_containing(current.as_raw_fd(), &walked)?;
                 }
                 Component::CurDir
                 | Component::ParentDir
@@ -118,8 +137,14 @@ mod unix {
         if !remainder.is_empty() && !create {
             return Err(Error::MissingStore);
         }
-        for component in remainder {
-            current = open_or_create_containing(&current, &component)?;
+        // A non-empty remainder always ends with `mobile_gateway`.
+        if let Some((gateway, ancestors)) = remainder.split_last() {
+            for name in ancestors {
+                walked.push(OsStr::from_bytes(name.as_bytes()));
+                current = open_or_create_containing(&current, name, &walked)?;
+            }
+            walked.push(OsStr::from_bytes(gateway.as_bytes()));
+            current = open_or_create_gateway(&current, gateway, &walked)?;
         }
         let pairing_fd = if create {
             open_or_create_protected(&current, PAIRING_DIR_NAME)?
@@ -301,28 +326,52 @@ mod unix {
     fn open_or_create_containing(
         parent: &OwnedFd,
         name: &CString,
+        path: &Path,
+    ) -> Result<OwnedFd, Error> {
+        let fd = open_or_make_dir(parent, name, CONTAINING_MODE)?;
+        verify_containing(fd.as_raw_fd(), path)?;
+        Ok(fd)
+    }
+
+    /// Open or create `mobile_gateway` below a state root that did not have
+    /// one when the walk started. The gateway may create it in the meantime,
+    /// so an existing directory gets the same repair as in the walk.
+    fn open_or_create_gateway(
+        parent: &OwnedFd,
+        name: &CString,
+        path: &Path,
+    ) -> Result<OwnedFd, Error> {
+        let fd = open_or_make_dir(parent, name, PROTECTED_DIR_MODE)?;
+        tighten_gateway_dir(fd.as_raw_fd(), path)?;
+        verify_containing(fd.as_raw_fd(), path)?;
+        Ok(fd)
+    }
+
+    /// Open `name`, or create it with exactly `mode` when it is missing.
+    fn open_or_make_dir(
+        parent: &OwnedFd,
+        name: &CString,
+        mode: libc::mode_t,
     ) -> Result<OwnedFd, Error> {
         match openat_dir(parent.as_raw_fd(), name, false) {
-            Ok(fd) => {
-                verify_containing(
-                    fd.as_raw_fd(),
-                    Path::new(MOBILE_GATEWAY_DIR_NAME),
-                )?;
-                Ok(fd)
-            }
             Err(Error::MissingStore) => {
-                mkdirat(parent.as_raw_fd(), name, CONTAINING_MODE)?;
+                mkdirat(parent.as_raw_fd(), name, mode)?;
                 let fd = openat_dir(parent.as_raw_fd(), name, false)?;
-                fchmod_fd(fd.as_raw_fd(), CONTAINING_MODE)?;
+                fchmod_fd(fd.as_raw_fd(), mode)?;
                 fchown_current(fd.as_raw_fd())?;
-                verify_containing(
-                    fd.as_raw_fd(),
-                    Path::new(MOBILE_GATEWAY_DIR_NAME),
-                )?;
                 Ok(fd)
             }
-            Err(error) => Err(error),
+            opened => opened,
         }
+    }
+
+    /// Repair SASE's own gateway directory through its open descriptor.
+    fn tighten_gateway_dir(fd: libc::c_int, path: &Path) -> Result<(), Error> {
+        let meta = metadata_fd(fd, path)?;
+        if gateway_directory_needs_tightening(meta, euid()) {
+            fchmod_fd(fd, PROTECTED_DIR_MODE)?;
+        }
+        Ok(())
     }
 
     fn open_or_create_protected(
@@ -464,7 +513,12 @@ mod unix {
 
     fn verify_containing(fd: libc::c_int, path: &Path) -> Result<(), Error> {
         let meta = metadata_fd(fd, path)?;
-        trust_containing_directory(meta, euid()).map_err(Error::unsafe_path)
+        let euid = euid();
+        trust_containing_directory(meta, euid).map_err(|reason| {
+            Error::unsafe_path(describe_containing_refusal(
+                &reason, path, meta, euid,
+            ))
+        })
     }
 
     fn verify_protected_dir(fd: libc::c_int) -> Result<(), Error> {

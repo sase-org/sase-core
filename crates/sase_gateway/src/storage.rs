@@ -208,7 +208,7 @@ impl DeviceTokenStore {
         entry: AuditLogEntryWire,
     ) -> Result<(), StoreError> {
         let _guard = self.lock.lock().map_err(|_| StoreError::LockPoisoned)?;
-        fs::create_dir_all(self.state_dir.as_path()).map_err(StoreError::Io)?;
+        ensure_private_state_dir(&self.state_dir).map_err(StoreError::Io)?;
         let audit_path = self.state_dir.join(AUDIT_FILE);
         let mut file = OpenOptions::new()
             .create(true)
@@ -234,7 +234,7 @@ impl DeviceTokenStore {
         &self,
         file: &StoredDevicesFile,
     ) -> Result<(), StoreError> {
-        fs::create_dir_all(self.state_dir.as_path()).map_err(StoreError::Io)?;
+        ensure_private_state_dir(&self.state_dir).map_err(StoreError::Io)?;
         let path = self.state_dir.join(DEVICES_FILE);
         let temp_path = self.state_dir.join(format!(
             "{DEVICES_FILE}.{}.tmp",
@@ -262,7 +262,7 @@ impl DeviceTokenStore {
         &self,
         file: &StoredPushSubscriptionsFile,
     ) -> Result<(), StoreError> {
-        fs::create_dir_all(self.state_dir.as_path()).map_err(StoreError::Io)?;
+        ensure_private_state_dir(&self.state_dir).map_err(StoreError::Io)?;
         let path = self.state_dir.join(PUSH_SUBSCRIPTIONS_FILE);
         let temp_path = self.state_dir.join(format!(
             "{PUSH_SUBSCRIPTIONS_FILE}.{}.tmp",
@@ -273,6 +273,38 @@ impl DeviceTokenStore {
         fs::write(&temp_path, bytes).map_err(StoreError::Io)?;
         fs::rename(&temp_path, path).map_err(StoreError::Io)?;
         Ok(())
+    }
+}
+
+/// Create the gateway state directory owner-only, tightening an existing one.
+///
+/// Owner-local pairing refuses a state directory that another account can
+/// write, so the process umask must not decide its mode.
+fn ensure_private_state_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
+        // Best effort: the audit log drops write errors, so failing here would
+        // silently lose records. Pairing makes its own check and fails closed.
+        // A symlinked state directory is left alone, as pairing leaves it.
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.is_dir() && meta.permissions().mode() & 0o077 != 0 {
+                let _ = fs::set_permissions(
+                    path,
+                    fs::Permissions::from_mode(0o700),
+                );
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)
     }
 }
 
@@ -438,6 +470,94 @@ mod tests {
             fs::read_to_string(tmp.path().join(DEVICES_FILE)).unwrap();
         assert!(!devices.contains(&token));
         assert!(devices.contains("token_hash"));
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn audit_entry() -> AuditLogEntryWire {
+        AuditLogEntryWire {
+            schema_version: GATEWAY_WIRE_SCHEMA_VERSION,
+            timestamp: format_time(Utc::now()),
+            device_id: None,
+            endpoint: "/api/v1/agents".to_string(),
+            target_id: None,
+            outcome: "unauthorized".to_string(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_audit_under_permissive_umask_creates_private_dirs() {
+        const ROOT_VAR: &str = "GATEWAY_STORAGE_UMASK_ROOT";
+        let state_dir = |root: &Path| root.join("home").join("mobile_gateway");
+        if let Some(root) = std::env::var_os(ROOT_VAR) {
+            unsafe {
+                libc::umask(0);
+            }
+            DeviceTokenStore::new(state_dir(Path::new(&root)))
+                .append_audit(audit_entry())
+                .unwrap();
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(
+            std::env::current_exe().unwrap(),
+        )
+        .args([
+            "storage::tests::append_audit_under_permissive_umask_creates_private_dirs",
+            "--exact",
+        ])
+        .env(ROOT_VAR, tmp.path())
+        .status()
+        .expect("spawn umask child");
+        assert!(status.success(), "umask child failed: {status}");
+        let state_dir = state_dir(tmp.path());
+        assert!(state_dir.join(AUDIT_FILE).is_file());
+        assert_eq!(mode_of(&state_dir), 0o700);
+        assert_eq!(mode_of(state_dir.parent().unwrap()), 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_audit_tightens_loose_state_dir_and_writes_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("mobile_gateway");
+        fs::create_dir(&state_dir).unwrap();
+        set_mode(&state_dir, 0o775);
+        DeviceTokenStore::new(&state_dir)
+            .append_audit(audit_entry())
+            .unwrap();
+        assert_eq!(mode_of(&state_dir), 0o700);
+        let audit = fs::read_to_string(state_dir.join(AUDIT_FILE)).unwrap();
+        assert_eq!(audit.lines().count(), 1);
+        assert!(audit.contains("unauthorized"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_audit_leaves_symlinked_state_dir_target_mode_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("elsewhere");
+        fs::create_dir(&target).unwrap();
+        set_mode(&target, 0o775);
+        let state_dir = tmp.path().join("mobile_gateway");
+        std::os::unix::fs::symlink(&target, &state_dir).unwrap();
+        DeviceTokenStore::new(&state_dir)
+            .append_audit(audit_entry())
+            .unwrap();
+        assert_eq!(mode_of(&target), 0o775);
+        assert!(target.join(AUDIT_FILE).is_file());
     }
 
     #[test]

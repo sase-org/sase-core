@@ -63,6 +63,37 @@ fn pairing_paths(
     (pairing, store)
 }
 
+fn mode_of(path: &std::path::Path) -> u32 {
+    fs::metadata(path).unwrap().mode() & 0o777
+}
+
+/// A state root whose `mobile_gateway` directory already exists at `mode`.
+fn temp_state_with_gateway(
+    mode: u32,
+) -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = temp_state();
+    let gateway = tmp.path().join("mobile_gateway");
+    fs::create_dir(&gateway).unwrap();
+    chmod(&gateway, mode);
+    (tmp, gateway)
+}
+
+fn unsafe_issue_reason(state_root: &std::path::Path) -> String {
+    let error = issue_mobile_pairing_challenge(
+        &MobilePairingIssueRequestWire {
+            schema_version: MOBILE_PAIRING_WIRE_SCHEMA_VERSION,
+            host_label: None,
+            state_root: Some(state_root.to_string_lossy().into_owned()),
+        },
+        fixed_now(),
+    )
+    .expect_err("unsafe pairing path");
+    match error {
+        MobilePairingError::UnsafePath { reason } => reason,
+        other => panic!("expected an unsafe path error, got {other:?}"),
+    }
+}
+
 fn fixed_now() -> chrono::DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 5, 6, 15, 0, 0).unwrap()
 }
@@ -84,7 +115,7 @@ fn issue_then_consume_accepts_once() {
         .mode()
         & 0o777;
     assert_eq!(pairing_mode, 0o700);
-    assert_eq!(gateway_mode, 0o755);
+    assert_eq!(gateway_mode, 0o700);
     let stored = fs::read_to_string(&store_path).unwrap();
     assert!(!stored.contains(&issued.pairing_id));
     assert!(!stored.contains(&issued.code));
@@ -244,6 +275,109 @@ fn world_writable_containing_dir_is_rejected() {
     )
     .expect_err("world-writable containing dir");
     assert!(matches!(error, MobilePairingError::UnsafePath { .. }));
+}
+
+#[test]
+fn issue_tightens_owner_loose_gateway_dir() {
+    for mode in [0o775, 0o777] {
+        let (tmp, gateway) = temp_state_with_gateway(mode);
+        let now = fixed_now();
+        let issued = issue_at(tmp.path(), now);
+        assert_eq!(mode_of(&gateway), 0o700, "from mode {mode:o}");
+        assert_eq!(
+            consume_at(tmp.path(), &issued.pairing_id, &issued.code, now),
+            MobilePairingConsumeOutcome::Accepted
+        );
+    }
+}
+
+#[test]
+fn issue_tightens_gateway_dir_below_symlinked_state_root() {
+    let (tmp, gateway) = temp_state_with_gateway(0o775);
+    let links = temp_state();
+    let alias = links.path().join("alias");
+    std::os::unix::fs::symlink(tmp.path(), &alias).unwrap();
+    issue_at(&alias, fixed_now());
+    assert_eq!(mode_of(&gateway), 0o700);
+}
+
+#[test]
+fn issue_keeps_trusted_gateway_dir_mode() {
+    let (tmp, gateway) = temp_state_with_gateway(0o755);
+    issue_at(tmp.path(), fixed_now());
+    assert_eq!(mode_of(&gateway), 0o755);
+}
+
+#[test]
+fn loose_gateway_dir_with_loose_pairing_dir_is_rejected() {
+    let (tmp, gateway) = temp_state_with_gateway(0o775);
+    let pairing = gateway.join("pairing");
+    fs::create_dir(&pairing).unwrap();
+    chmod(&pairing, 0o775);
+    let reason = unsafe_issue_reason(tmp.path());
+    assert!(reason.contains("mode must be 0700"), "{reason}");
+    assert_eq!(mode_of(&pairing), 0o775);
+}
+
+#[test]
+fn loose_gateway_dir_with_symlinked_pairing_dir_is_rejected() {
+    let (tmp, gateway) = temp_state_with_gateway(0o775);
+    let target = tmp.path().join("elsewhere");
+    fs::create_dir(&target).unwrap();
+    chmod(&target, 0o700);
+    std::os::unix::fs::symlink(&target, gateway.join("pairing")).unwrap();
+    let reason = unsafe_issue_reason(tmp.path());
+    assert!(reason.contains("symlink"), "{reason}");
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+}
+
+#[test]
+fn symlinked_gateway_dir_target_is_not_tightened() {
+    let tmp = temp_state();
+    let target = tmp.path().join("elsewhere");
+    fs::create_dir(&target).unwrap();
+    chmod(&target, 0o775);
+    std::os::unix::fs::symlink(&target, tmp.path().join("mobile_gateway"))
+        .unwrap();
+    let reason = unsafe_issue_reason(tmp.path());
+    assert!(reason.contains("writable by another account"), "{reason}");
+    assert_eq!(mode_of(&target), 0o775);
+}
+
+#[test]
+fn loose_state_root_is_rejected_by_name_and_left_alone() {
+    let (tmp, gateway) = temp_state_with_gateway(0o775);
+    chmod(tmp.path(), 0o775);
+    let reason = unsafe_issue_reason(tmp.path());
+    // The walk reports the resolved path; `/tmp` is a symlink on macOS.
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let root = root.to_string_lossy();
+    assert!(reason.contains("writable by another account"), "{reason}");
+    assert!(reason.contains(&format!("{root} (mode 0775)")), "{reason}");
+    assert!(reason.contains(&format!("chmod go-w {root}")), "{reason}");
+    assert_eq!(mode_of(tmp.path()), 0o775);
+    assert_eq!(mode_of(&gateway), 0o775);
+}
+
+#[test]
+fn consume_does_not_tighten_loose_gateway_dir() {
+    let tmp = temp_state();
+    let now = fixed_now();
+    let issued = issue_at(tmp.path(), now);
+    let gateway = tmp.path().join("mobile_gateway");
+    chmod(&gateway, 0o775);
+    let error = consume_mobile_pairing_challenge(
+        &MobilePairingConsumeRequestWire {
+            schema_version: MOBILE_PAIRING_WIRE_SCHEMA_VERSION,
+            pairing_id: issued.pairing_id,
+            code: issued.code,
+            state_root: Some(tmp.path().to_string_lossy().into_owned()),
+        },
+        now,
+    )
+    .expect_err("consume below a loose gateway dir");
+    assert!(matches!(error, MobilePairingError::UnsafePath { .. }));
+    assert_eq!(mode_of(&gateway), 0o775);
 }
 
 #[test]
