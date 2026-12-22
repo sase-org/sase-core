@@ -933,6 +933,76 @@ fn cursor_in_prose_past_a_directive_has_no_context() {
     );
 }
 
+fn directive_kind(text: &str) -> Option<CompletionContextKind> {
+    let document = DocumentSnapshot::new(text);
+    let cursor = document.byte_offset_to_position(text.len()).unwrap();
+    detect_directive_context_at_position(&document, cursor)
+        .map(|context| context.kind)
+}
+
+#[test]
+fn every_caret_inside_a_colon_value_completes_the_whole_value() {
+    for (text, start, end) in [
+        ("%m:opal #p", 3, 7),
+        ("%model:opal #p", 7, 11),
+        ("%effort:high #p", 8, 12),
+        ("+demo %m:opal #p", 9, 13),
+        ("%m:\"a b\" #p", 3, 8),
+        ("%m:a, b #p", 3, 7),
+        ("\u{1F642} %m:opal #p", 6, 10),
+    ] {
+        for character in start..=end {
+            assert_replacement_range(text, character, start, end);
+        }
+        let document = DocumentSnapshot::new(text);
+        assert_eq!(
+            detect_directive_context_at_position(&document, pos(end + 1)),
+            None,
+            "{text} past its value"
+        );
+    }
+    // `]]` closes a text block only before an argument terminator or the end.
+    for character in 3..=10 {
+        assert_replacement_range("%m:[[a b]]", character, 3, 10);
+    }
+}
+
+#[test]
+fn a_percent_without_a_left_boundary_is_prose() {
+    for text in ["50%", "50%m", "x%m:", "x%m:op", "x%wait(", "a|%", "a,%"] {
+        assert_eq!(directive_kind(text), None, "{text}");
+    }
+    for text in ["%", " %", "(%", "[%", "{%", "\"%", "'%"] {
+        assert_eq!(
+            directive_kind(text),
+            Some(CompletionContextKind::DirectiveName),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn alternation_branches_open_directives_with_or_without_spaces() {
+    for text in ["%{a | %", "%{a|%", "%(a, %", "%(a,%", "%alt(a,%m"] {
+        assert_eq!(
+            directive_kind(text),
+            Some(CompletionContextKind::DirectiveName),
+            "{text}"
+        );
+    }
+    for text in ["%{%m:opal | %m:", "%{%m:opal|%m:", "%alt(%m:opal,%m:o"] {
+        assert_eq!(
+            directive_kind(text),
+            Some(CompletionContextKind::DirectiveArgument),
+            "{text}"
+        );
+    }
+    // The separator has to belong to an alternation still open at the caret.
+    for text in ["%{a | b}|%", "%(a, b),%", "%{a,%", "%(a|%"] {
+        assert_eq!(directive_kind(text), None, "{text}");
+    }
+}
+
 #[test]
 fn wait_paren_keywords_are_not_offered_in_colon_form() {
     let colon = classify("%wait:t", 7);

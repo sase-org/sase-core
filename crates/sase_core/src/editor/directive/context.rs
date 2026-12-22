@@ -1,3 +1,4 @@
+use super::super::alternation::{scan_alternations, AlternationFormWire};
 use super::super::token::DocumentSnapshot;
 use super::super::wire::{
     CompletionContext, CompletionContextKind, DirectiveClauseContext,
@@ -6,7 +7,8 @@ use super::super::wire::{
 };
 use super::candidate_lists::mixes_positional_and_keyword_clauses;
 use super::contract::{
-    canonical_directive_name, directive_allows_keywords, directive_metadata,
+    canonical_directive_name, directive_allows_keywords,
+    directive_left_boundary, directive_metadata,
 };
 use crate::macro_text_block::find_text_block_close_for_args_bytes;
 
@@ -96,8 +98,32 @@ pub fn detect_directive_context_at_position(
     })
 }
 
+/// Byte offset of the last `%` before the cursor when it can open a
+/// directive, so prose such as `50%` or `x%m:` never does.
+fn directive_percent(before: &str) -> Option<usize> {
+    let percent = before.rfind('%')?;
+    (directive_left_boundary(before, percent)
+        || starts_alternation_branch(&before[..percent]))
+    .then_some(percent)
+}
+
+/// Whether `head` ends at the separator of an alternation still open there.
+///
+/// Launch trims each branch and spaces a leading directive, so an unspaced
+/// branch (`%{%m:a|%m:b}`, `%(a,%m:b)`) is as valid as a spaced one.
+fn starts_alternation_branch(head: &str) -> bool {
+    let form = match head.as_bytes().last() {
+        Some(b'|') => AlternationFormWire::Brace,
+        Some(b',') => AlternationFormWire::Paren,
+        _ => return false,
+    };
+    scan_alternations(head)
+        .iter()
+        .any(|record| record.close.is_none() && record.form == form)
+}
+
 fn directive_name_token(before: &str) -> Option<(usize, &str)> {
-    let start = before.rfind('%')?;
+    let start = directive_percent(before)?;
     let token = &before[start..];
     if token == "%("
         || token == "%{"
@@ -124,7 +150,7 @@ fn directive_arg_context(
     cursor: usize,
 ) -> Option<DirectiveArgCompletionTarget> {
     let before = line.get(..cursor)?;
-    let percent = before.rfind('%')?;
+    let percent = directive_percent(before)?;
     let rest = &before[percent + 1..];
     let split = rest.find([':', '(', '{'])?;
     let name = &rest[..split];
@@ -156,6 +182,10 @@ fn colon_arg_context(
         return None;
     }
     let body_end = unterminated_body_end(line, body_start);
+    // Past the value, the caret belongs to whatever follows the directive.
+    if cursor > body_end {
+        return None;
+    }
     if mixes_positional_and_keyword_clauses(metadata) {
         return comma_clause_context(
             line,
@@ -170,7 +200,7 @@ fn colon_arg_context(
     Some(DirectiveArgCompletionTarget {
         directive_name: metadata.name,
         arg_start: body_start,
-        arg_end: body_end.max(cursor),
+        arg_end: body_end,
         kind: CompletionContextKind::DirectiveArgument,
         selected_values: Vec::new(),
         clause: DirectiveClauseContext {

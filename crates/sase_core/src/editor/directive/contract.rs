@@ -188,7 +188,7 @@ pub(crate) fn directive_argument_open_double_colon_at(
             || metadata.name == "clan")
 }
 
-fn directive_left_boundary(text: &str, percent_idx: usize) -> bool {
+pub(super) fn directive_left_boundary(text: &str, percent_idx: usize) -> bool {
     if percent_idx == 0 {
         return true;
     }

@@ -9,7 +9,7 @@ use sase_core::editor::{
 };
 
 pub(super) fn file_history() -> Vec<String> {
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(home) = sase_core::native::env::var_os("HOME") else {
         return Vec::new();
     };
     let path = PathBuf::from(home)

@@ -29,6 +29,39 @@ fn classifies_primary_completion_modes() {
     }
 }
 #[test]
+fn a_finished_directive_leaves_the_caret_to_the_next_token() {
+    let catalog = entries();
+    for directive in [
+        "%m:opal ",
+        "%model:opal ",
+        "%effort:high ",
+        "+demo %m:opal ",
+        "%m:\"a b\" ",
+    ] {
+        for lead in ["", "\u{1F642} "] {
+            let prefix = format!("{lead}{directive}");
+            let start = prefix.encode_utf16().count() as u32;
+            for (next, kind) in [
+                ("", CompletionContextKind::FileHistory),
+                ("#", CompletionContextKind::Macro),
+                ("#p", CompletionContextKind::Macro),
+                ("/", CompletionContextKind::SlashSkill),
+                ("%", CompletionContextKind::DirectiveName),
+            ] {
+                let text = format!("{prefix}{next}");
+                let end = start + next.len() as u32;
+                let document = DocumentSnapshot::new(text.as_str());
+                let context =
+                    classify_completion_context(&document, pos(end), &catalog)
+                        .unwrap_or_else(|| panic!("no context for {text}"));
+                assert_eq!(context.kind, kind, "{text}");
+                assert_eq!(context.replacement_range.start, pos(start));
+                assert_eq!(context.replacement_range.end, pos(end), "{text}");
+            }
+        }
+    }
+}
+#[test]
 fn placeholder_context_precedes_other_explicit_completion_modes() {
     let catalog = entries();
     let workflow_names = vec!["gh".to_string()];

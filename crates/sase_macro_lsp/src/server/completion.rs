@@ -269,6 +269,20 @@ impl MacroLspServer {
                 &vcs_catalog.workflow_names,
                 artifact_context,
             )?;
+        // A recipe client asks after every typed trigger, so prose such as
+        // `note:` or `fix (a` must not pop a fallback menu there. An explicit
+        // request, or one without a context, still gets the fallbacks.
+        if sase_block
+            && trigger
+                .is_some_and(|kind| kind != CompletionTriggerKind::INVOKED)
+            && matches!(
+                context.kind,
+                CompletionContextKind::FileHistory
+                    | CompletionContextKind::SnippetTrigger
+            )
+        {
+            return Some(empty_completion_response());
+        }
         if context.kind == CompletionContextKind::VcsProject {
             return Some(self.vcs_project_completion(
                 &context, &document, position, &config,

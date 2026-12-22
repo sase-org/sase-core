@@ -9,6 +9,7 @@ mod jinja;
 mod macro_lsp;
 mod model_completion;
 mod project_tags;
+mod recipe_completion;
 mod shortcuts;
 mod snippets;
 mod spacer;
