@@ -22,7 +22,14 @@ use super::read::active_blocker_ids;
 use super::wire::{IssueWire, StatusWire};
 
 /// Schema version stored in SQLite `PRAGMA user_version`.
-pub const APPROVED_LAUNCH_WIRE_SCHEMA_VERSION: u32 = 1;
+///
+/// Version 2 added `reservations.submit_phase`. An older binary refuses a
+/// newer journal, so it launches nothing.
+pub const APPROVED_LAUNCH_WIRE_SCHEMA_VERSION: u32 = 2;
+
+/// How long after `reserved_at` an interrupted launch may still be resumed.
+/// Both ends of `0..=RESUMABLE_SUBMIT_WINDOW_SECONDS` are resumable.
+pub const RESUMABLE_SUBMIT_WINDOW_SECONDS: i64 = 900;
 
 const JOURNAL_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -110,6 +117,35 @@ impl ReservationStateWire {
     }
 }
 
+/// How far a reservation got toward its proc submit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmitPhaseWire {
+    /// No submit was attempted for this reservation.
+    Preparing,
+    /// A submit of the recorded proc ID may have happened.
+    Submitting,
+}
+
+impl SubmitPhaseWire {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Preparing => "preparing",
+            Self::Submitting => "submitting",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, ApprovedLaunchError> {
+        match value {
+            "preparing" => Ok(Self::Preparing),
+            "submitting" => Ok(Self::Submitting),
+            _ => Err(ApprovedLaunchError::Corrupt(format!(
+                "unknown submit phase {value:?}"
+            ))),
+        }
+    }
+}
+
 /// Provenance for one approved bead launch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchGrantWire {
@@ -143,14 +179,21 @@ pub struct AdmissionConfigWire {
     pub report_max_age_seconds: u64,
 }
 
-/// One durable request reservation. A `reserved` record with unknown submit
-/// acknowledgement is intentionally sticky and cannot be submitted again.
+/// One durable request reservation. A `reserved` record whose submit may have
+/// happened is intentionally sticky and cannot be submitted again. Only one
+/// that is still `preparing` can be resumed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReservationWire {
     pub project: String,
     pub request_id: String,
     pub bead_id: String,
     pub state: ReservationStateWire,
+    /// Submit progress, meaningful while `state` is `reserved` and kept as
+    /// history afterwards. `None` means the row predates schema version 2, so
+    /// whether a submit happened is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_phase: Option<SubmitPhaseWire>,
+    /// The planned proc while `submitting`, the acknowledged one afterwards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proc_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -214,6 +257,8 @@ pub enum AdmissionVerdictWire {
 #[serde(rename_all = "snake_case")]
 pub enum AdmissionReasonCodeWire {
     Approved,
+    /// Admits an existing reservation whose submit was never attempted.
+    SubmitResumable,
     Paused,
     Revoked,
     Retired,
@@ -349,6 +394,11 @@ pub fn evaluate_admission(
             reservation.project == grant.project
                 && reservation.request_id == grant.request_id
         });
+        let resumable = !proof
+            && reservation.is_some_and(|reservation| {
+                reservation.bead_id == grant.bead_id
+                    && submit_is_resumable(reservation, now_unix)
+            });
         // Predicate 1: unknown or paused authority always holds.
         if input.paused {
             decisions.push(decision(
@@ -478,8 +528,9 @@ pub fn evaluate_admission(
             continue;
         }
 
-        // Predicate 7: New York local-day cap.
-        if input.daily_admitted >= input.config.daily_cap {
+        // Predicate 7: New York local-day cap. A resumable reservation
+        // already paid for its slot when it was created.
+        if !resumable && input.daily_admitted >= input.config.daily_cap {
             decisions.push(decision(
                 AdmissionVerdictWire::Hold,
                 AdmissionReasonCodeWire::DailyCap,
@@ -498,8 +549,18 @@ pub fn evaluate_admission(
             continue;
         }
 
-        // Predicate 9: an existing reservation is sticky until proof or a
-        // human release. It is never automatically submitted a second time.
+        // Predicate 9: a reservation that provably never reached its submit
+        // is admitted again for a bounded time. Any other reservation is
+        // sticky until proof or a human release, so an uncertain launch is
+        // never automatically submitted a second time.
+        if resumable {
+            decisions.push(decision(
+                AdmissionVerdictWire::Admit,
+                AdmissionReasonCodeWire::SubmitResumable,
+                "resuming interrupted launch".to_owned(),
+            ));
+            continue;
+        }
         if let Some(reservation) = reservation {
             if proof || reservation.state == ReservationStateWire::Launched {
                 decisions.push(decision(
@@ -548,6 +609,15 @@ pub fn evaluate_admission(
         ));
     }
     decisions
+}
+
+/// Whether no submit was attempted for this reservation and it is recent
+/// enough to resume. A future-dated reservation is not trusted.
+fn submit_is_resumable(reservation: &ReservationWire, now_unix: i64) -> bool {
+    let age = now_unix.saturating_sub(reservation.reserved_at);
+    reservation.state == ReservationStateWire::Reserved
+        && reservation.submit_phase == Some(SubmitPhaseWire::Preparing)
+        && (0..=RESUMABLE_SUBMIT_WINDOW_SECONDS).contains(&age)
 }
 
 /// Create a grant, returning the prior exact request on idempotent retry.
@@ -704,8 +774,9 @@ pub fn approved_launch_resume(
     set_paused(db_path, false, at_unix)
 }
 
-/// Reserve a grant before submitting work. The admitted counter increments
-/// exactly once in the same transaction as the reservation.
+/// Reserve a grant before preparing its submit. The admitted counter
+/// increments exactly once in the same transaction as the reservation, so a
+/// replay returns the existing row unchanged.
 pub fn approved_launch_reserve(
     db_path: &Path,
     project: &str,
@@ -727,9 +798,7 @@ pub fn approved_launch_reserve(
             request_id: request_id.to_owned(),
         });
     }
-    if grant.state != LaunchGrantStateWire::Granted
-        && grant.state != LaunchGrantStateWire::Admitted
-    {
+    if !grant_is_active(&grant) {
         return Err(ApprovedLaunchError::Transition(
             "only an active grant can be reserved".to_owned(),
         ));
@@ -744,21 +813,20 @@ pub fn approved_launch_reserve(
         tx.commit()?;
         return Ok(existing);
     }
-    let paused: bool = tx
-        .query_row(
-            "SELECT paused FROM pause_state WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(false);
-    if paused {
+    if query_paused(&tx)? {
         return Err(ApprovedLaunchError::Paused);
     }
     let day = new_york_day(reserved_at)?;
     tx.execute(
-        "INSERT INTO reservations(project, request_id, bead_id, state, proc_id, acked_at, reserved_at, admitted_day) VALUES (?1, ?2, ?3, 'reserved', NULL, NULL, ?4, ?5)",
-        params![project, request_id, bead_id, reserved_at, day],
+        "INSERT INTO reservations(project, request_id, bead_id, state, submit_phase, proc_id, acked_at, reserved_at, admitted_day) VALUES (?1, ?2, ?3, 'reserved', ?4, NULL, NULL, ?5, ?6)",
+        params![
+            project,
+            request_id,
+            bead_id,
+            SubmitPhaseWire::Preparing.as_str(),
+            reserved_at,
+            day
+        ],
     )?;
     tx.execute(
         "INSERT INTO daily_counts(day, count) VALUES (?1, 1) ON CONFLICT(day) DO UPDATE SET count = count + 1",
@@ -774,6 +842,7 @@ pub fn approved_launch_reserve(
         request_id: request_id.to_owned(),
         bead_id: bead_id.to_owned(),
         state: ReservationStateWire::Reserved,
+        submit_phase: Some(SubmitPhaseWire::Preparing),
         proc_id: None,
         acked_at: None,
         reserved_at,
@@ -781,8 +850,66 @@ pub fn approved_launch_reserve(
     })
 }
 
+/// Record durably that the submit of `proc_id` is about to be attempted.
+///
+/// Success authorizes that one submit, so the caller must submit nothing when
+/// this fails. From here on the reservation can no longer be resumed. An
+/// exact replay changes nothing, but it is still refused while paused.
+pub fn approved_launch_mark_submitting(
+    db_path: &Path,
+    project: &str,
+    request_id: &str,
+    proc_id: &str,
+) -> Result<ReservationWire, ApprovedLaunchError> {
+    validate_identity(proc_id, "proc_id")?;
+    let mut conn = open_journal(db_path)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut reservation = required_reservation(&tx, project, request_id)?;
+    if query_paused(&tx)? {
+        return Err(ApprovedLaunchError::Paused);
+    }
+    if query_grant(&tx, project, request_id)?
+        .is_none_or(|grant| !grant_is_active(&grant))
+    {
+        return Err(ApprovedLaunchError::Transition(
+            "only an active grant can be submitted".to_owned(),
+        ));
+    }
+    if reservation.state != ReservationStateWire::Reserved {
+        return Err(ApprovedLaunchError::Transition(format!(
+            "a {} reservation cannot start a submit",
+            reservation.state.as_str()
+        )));
+    }
+    match reservation.submit_phase {
+        Some(SubmitPhaseWire::Preparing) if reservation.proc_id.is_none() => {
+            reservation.submit_phase = Some(SubmitPhaseWire::Submitting);
+            reservation.proc_id = Some(proc_id.to_owned());
+            persist_reservation_state(&tx, &reservation)?;
+        }
+        Some(SubmitPhaseWire::Submitting)
+            if reservation.proc_id.as_deref() == Some(proc_id) => {}
+        Some(_) => {
+            return Err(ApprovedLaunchError::Transition(
+                "another submit is already recorded for the reservation"
+                    .to_owned(),
+            ));
+        }
+        None => {
+            return Err(ApprovedLaunchError::Transition(
+                "the reservation has no recorded submit phase".to_owned(),
+            ));
+        }
+    }
+    tx.commit()?;
+    Ok(reservation)
+}
+
 /// Record a known successful submit acknowledgement. A lost/unknown
 /// acknowledgement must leave the reservation in `reserved`.
+///
+/// A `preparing` reservation is acknowledged directly when an already active
+/// launch was reused. A `submitting` one accepts only its planned proc ID.
 pub fn approved_launch_mark_submitted(
     db_path: &Path,
     project: &str,
@@ -795,7 +922,12 @@ pub fn approved_launch_mark_submitted(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut reservation = required_reservation(&tx, project, request_id)?;
     match reservation.state {
-        ReservationStateWire::Reserved => {
+        ReservationStateWire::Reserved
+            if reservation
+                .proc_id
+                .as_deref()
+                .is_none_or(|planned| planned == proc_id) =>
+        {
             reservation.state = ReservationStateWire::Submitted;
             reservation.proc_id = Some(proc_id.to_owned());
             reservation.acked_at = Some(acked_at);
@@ -881,14 +1013,7 @@ pub fn approved_launch_status(
     db_path: &Path,
 ) -> Result<ApprovedLaunchStatusWire, ApprovedLaunchError> {
     let conn = open_journal(db_path)?;
-    let paused = conn
-        .query_row(
-            "SELECT paused FROM pause_state WHERE singleton = 1",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .optional()?
-        .unwrap_or(false);
+    let paused = query_paused(&conn)?;
     let grants = read_grants(&conn)?;
     let source_reports = read_source_reports(&conn)?;
     let reservations = read_reservations(&conn)?;
@@ -948,7 +1073,8 @@ fn open_journal(path: &Path) -> Result<Connection, ApprovedLaunchError> {
     if version > APPROVED_LAUNCH_WIRE_SCHEMA_VERSION {
         return Err(ApprovedLaunchError::UnsupportedSchema(version));
     }
-    if version == 0 {
+    if version < APPROVED_LAUNCH_WIRE_SCHEMA_VERSION {
+        // Another opener may migrate first, so recheck under the write lock.
         let tx =
             conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let locked_version: u32 =
@@ -956,7 +1082,7 @@ fn open_journal(path: &Path) -> Result<Connection, ApprovedLaunchError> {
         if locked_version > APPROVED_LAUNCH_WIRE_SCHEMA_VERSION {
             return Err(ApprovedLaunchError::UnsupportedSchema(locked_version));
         }
-        if locked_version == 0 {
+        if locked_version < 1 {
             tx.execute_batch(
                 "CREATE TABLE grants (
                 project TEXT NOT NULL,
@@ -996,10 +1122,20 @@ fn open_journal(path: &Path) -> Result<Connection, ApprovedLaunchError> {
              CREATE TABLE daily_counts (
                 day TEXT PRIMARY KEY,
                 count INTEGER NOT NULL CHECK (count >= 0)
-             );
-                 PRAGMA user_version = 1;",
+             );",
             )?;
         }
+        if locked_version < 2 {
+            // Existing rows keep NULL: whether they submitted is unknown.
+            tx.execute_batch(
+                "ALTER TABLE reservations ADD COLUMN submit_phase TEXT CHECK (submit_phase IN ('preparing','submitting'));",
+            )?;
+        }
+        tx.pragma_update(
+            None,
+            "user_version",
+            APPROVED_LAUNCH_WIRE_SCHEMA_VERSION,
+        )?;
         tx.commit()?;
     }
     Ok(conn)
@@ -1031,6 +1167,24 @@ fn new_york_day(unix_seconds: i64) -> Result<String, ApprovedLaunchError> {
         local.month(),
         local.day()
     ))
+}
+
+fn grant_is_active(grant: &LaunchGrantWire) -> bool {
+    matches!(
+        grant.state,
+        LaunchGrantStateWire::Granted | LaunchGrantStateWire::Admitted
+    )
+}
+
+fn query_paused(conn: &Connection) -> Result<bool, ApprovedLaunchError> {
+    let paused = conn
+        .query_row(
+            "SELECT paused FROM pause_state WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(paused.unwrap_or(false))
 }
 
 fn query_grant(
@@ -1066,7 +1220,7 @@ fn query_reservation(
     request_id: &str,
 ) -> Result<Option<ReservationWire>, ApprovedLaunchError> {
     conn.query_row(
-        "SELECT project, request_id, bead_id, state, proc_id, acked_at, reserved_at, admitted_day FROM reservations WHERE project = ?1 AND request_id = ?2",
+        "SELECT project, request_id, bead_id, state, proc_id, acked_at, reserved_at, admitted_day, submit_phase FROM reservations WHERE project = ?1 AND request_id = ?2",
         params![project, request_id],
         reservation_from_row,
     )
@@ -1108,11 +1262,17 @@ fn reservation_from_row(
     row: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<ReservationWire> {
     let state: String = row.get(3)?;
+    let submit_phase: Option<String> = row.get(8)?;
     Ok(ReservationWire {
         project: row.get(0)?,
         request_id: row.get(1)?,
         bead_id: row.get(2)?,
         state: ReservationStateWire::parse(&state)
+            .map_err(to_sql_conversion_error)?,
+        submit_phase: submit_phase
+            .as_deref()
+            .map(SubmitPhaseWire::parse)
+            .transpose()
             .map_err(to_sql_conversion_error)?,
         proc_id: row.get(4)?,
         acked_at: row.get(5)?,
@@ -1168,7 +1328,7 @@ fn read_reservations(
     conn: &Connection,
 ) -> Result<Vec<ReservationWire>, ApprovedLaunchError> {
     let mut statement = conn.prepare(
-        "SELECT project, request_id, bead_id, state, proc_id, acked_at, reserved_at, admitted_day FROM reservations ORDER BY reserved_at, rowid",
+        "SELECT project, request_id, bead_id, state, proc_id, acked_at, reserved_at, admitted_day, submit_phase FROM reservations ORDER BY reserved_at, rowid",
     )?;
     let rows = statement.query_map([], reservation_from_row)?;
     let result = rows.collect::<Result<Vec<_>, _>>()?;
@@ -1180,11 +1340,12 @@ fn persist_reservation_state(
     reservation: &ReservationWire,
 ) -> Result<(), ApprovedLaunchError> {
     tx.execute(
-        "UPDATE reservations SET state = ?3, proc_id = ?4, acked_at = ?5 WHERE project = ?1 AND request_id = ?2",
+        "UPDATE reservations SET state = ?3, submit_phase = ?4, proc_id = ?5, acked_at = ?6 WHERE project = ?1 AND request_id = ?2",
         params![
             reservation.project,
             reservation.request_id,
             reservation.state.as_str(),
+            reservation.submit_phase.map(SubmitPhaseWire::as_str),
             reservation.proc_id,
             reservation.acked_at,
         ],

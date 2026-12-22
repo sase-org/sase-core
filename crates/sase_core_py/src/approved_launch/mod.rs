@@ -12,6 +12,7 @@ use sase_core::bead::approved_launch::{
     approved_launch_grant as core_grant,
     approved_launch_mark_launched as core_mark_launched,
     approved_launch_mark_submitted as core_mark_submitted,
+    approved_launch_mark_submitting as core_mark_submitting,
     approved_launch_pause as core_pause,
     approved_launch_release as core_release,
     approved_launch_report_source as core_report_source,
@@ -177,6 +178,32 @@ fn py_approved_launch_reserve(
 }
 
 #[pyfunction]
+#[pyo3(name = "approved_launch_mark_submitting")]
+fn py_approved_launch_mark_submitting(
+    py: Python<'_>,
+    db_path: &str,
+    project: &str,
+    request_id: &str,
+    proc_id: &str,
+) -> PyResult<PyObject> {
+    let path = db_path.to_owned();
+    let project = project.to_owned();
+    let request_id = request_id.to_owned();
+    let proc_id = proc_id.to_owned();
+    let result = py
+        .allow_threads(|| {
+            core_mark_submitting(
+                Path::new(&path),
+                &project,
+                &request_id,
+                &proc_id,
+            )
+        })
+        .map_err(core_error)?;
+    serialize_to_py(py, &result)
+}
+
+#[pyfunction]
 #[pyo3(name = "approved_launch_mark_submitted")]
 fn py_approved_launch_mark_submitted(
     py: Python<'_>,
@@ -289,6 +316,10 @@ pub(crate) fn register_approved_launch(
         .add_function(wrap_pyfunction!(py_approved_launch_resume, module)?)?;
     module
         .add_function(wrap_pyfunction!(py_approved_launch_reserve, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        py_approved_launch_mark_submitting,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(
         py_approved_launch_mark_submitted,
         module

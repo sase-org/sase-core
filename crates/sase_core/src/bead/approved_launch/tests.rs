@@ -2,6 +2,8 @@ use super::*;
 use serde_json::json;
 use tempfile::tempdir;
 
+mod submit_phase;
+
 const NOW: i64 = 1_766_000_000;
 
 fn grant() -> LaunchGrantWire {
@@ -150,6 +152,7 @@ fn evaluator_uses_first_failing_predicate_in_order() {
         request_id: "request-1".to_owned(),
         bead_id: "sase-task-1".to_owned(),
         state: ReservationStateWire::Reserved,
+        submit_phase: None,
         proc_id: None,
         acked_at: None,
         reserved_at: NOW,
@@ -209,6 +212,7 @@ fn reservation(state: ReservationStateWire) -> ReservationWire {
         request_id: "request-1".to_owned(),
         bead_id: "sase-task-1".to_owned(),
         state,
+        submit_phase: Some(SubmitPhaseWire::Submitting),
         proc_id: Some("proc-1".to_owned()),
         acked_at: Some(NOW),
         reserved_at: NOW,
