@@ -193,6 +193,65 @@ pub struct UsageStatsPaceWire {
     pub cycle_burned_pp: f64,
 }
 
+/// Average burn over one period ending at the range end.
+///
+/// The measurements are `null` when no two readings cover the period.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageStatsBurnRateWire {
+    pub period_seconds: f64,
+    /// Time between the two readings the rate was measured from.
+    pub observed_seconds: Option<f64>,
+    /// Share of the whole allowance used between those readings.
+    pub burned_percent: Option<f64>,
+    pub percent_per_day: Option<f64>,
+    /// True when too little was burned to trust more than its magnitude.
+    pub coarse: bool,
+    /// Rate over the sustainable rate: at most 1 lasts until the reset.
+    pub budget_ratio: Option<f64>,
+}
+
+/// Verdict on whether a window's allowance lasts until its reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageStatsBurnState {
+    UsedUp,
+    Idle,
+    RunsOut,
+    Lasts,
+    Unknown,
+}
+
+/// Verdict and projection as of the query clock.
+///
+/// An idle window keeps its projection, which describes what happens if burn
+/// resumes at the basis rate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageStatsBurnOutlookWire {
+    pub state: UsageStatsBurnState,
+    /// Period whose rate the projection uses.
+    pub basis_period_seconds: Option<f64>,
+    /// Set only when the allowance empties before its reset.
+    pub projected_exhaustion_ts: Option<f64>,
+    pub projected_used_at_reset: Option<f64>,
+    pub reset_ts: Option<f64>,
+    pub idle_seconds: Option<f64>,
+}
+
+/// Burn rates over several periods plus the outlook they support.
+///
+/// A range that ended in the past has no outlook, sustainable rate, or ratios.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageStatsBurnWire {
+    /// Shortest period first; empty without enough raw history.
+    pub rates: Vec<UsageStatsBurnRateWire>,
+    /// What is left divided by the days until the reset.
+    pub sustainable_percent_per_day: Option<f64>,
+    pub outlook: Option<UsageStatsBurnOutlookWire>,
+}
+
 /// One forensic observation neighbour around the in-range low.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -252,6 +311,9 @@ pub struct UsageStatsWindowWire {
     pub snapshot_tail_newer: bool,
     pub range_stats: UsageStatsRangeStatsWire,
     pub pace: UsageStatsPaceWire,
+    /// `None` only when read from a core that predates burn rates.
+    #[serde(default)]
+    pub burn: Option<UsageStatsBurnWire>,
     pub low_neighbours: Vec<UsageStatsObservationPointWire>,
     pub bins: Vec<UsageStatsBinWire>,
     pub bin_variants: BTreeMap<String, UsageStatsBinVariantWire>,

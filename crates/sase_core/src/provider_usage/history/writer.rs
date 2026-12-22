@@ -545,6 +545,12 @@ fn insert_active_cycle(
                 excluded.peak_used_percent
             ),
             end_used_percent = excluded.end_used_percent,
+            burned_pp = MAX(
+                0,
+                usage_cycles.peak_used_percent
+                    - usage_cycles.start_used_percent,
+                excluded.peak_used_percent - usage_cycles.start_used_percent
+            ),
             expected_reset_ts = excluded.expected_reset_ts,
             first_exhausted_ts = COALESCE(
                 usage_cycles.first_exhausted_ts,
@@ -569,7 +575,7 @@ fn update_active_cycle(
     previous: &StoredSample,
     current: &StoredSample,
 ) -> Result<(), String> {
-    let burned = (current.used_percent - previous.used_percent).max(0.0);
+    let jump = (current.used_percent - previous.used_percent).max(0.0);
     let exhausted = if current.used_percent >= 100.0 {
         Some(current.observed_at)
     } else {
@@ -582,7 +588,10 @@ fn update_active_cycle(
                 sample_count = sample_count + 1,
                 peak_used_percent = MAX(peak_used_percent, ?2),
                 end_used_percent = ?2,
-                burned_pp = burned_pp + ?3,
+                burned_pp = MAX(
+                    0,
+                    MAX(peak_used_percent, ?2) - start_used_percent
+                ),
                 max_jump_pp = MAX(max_jump_pp, ?3),
                 expected_reset_ts = ?4,
                 first_exhausted_ts = COALESCE(first_exhausted_ts, ?5)
@@ -590,7 +599,7 @@ fn update_active_cycle(
             params![
                 current.observed_at,
                 current.used_percent,
-                burned,
+                jump,
                 current.resets_at,
                 exhausted,
                 series_id,

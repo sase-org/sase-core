@@ -4,6 +4,10 @@ use super::super::{
     remaining_percent_value, UsageIndicatorPeriodKind, UsageIndicatorScopeKind,
     UsagePublicWindowWire, UsageSource, UsageVendorState,
 };
+use super::burn::{
+    cumulative_burn, raw_range_burn, rollup_burn, rollup_crossed_reset,
+    rollup_dropped_early, window_burn, BurnClock, BurnPoint,
+};
 use super::classify::{
     classify_window_parts, nominal_period_duration, period_kind_enum,
     scope_wire_from_applicability, scope_wire_from_parts,
@@ -35,8 +39,8 @@ const STEP_CANDIDATES: [f64; 15] = [
     2_592_000.0,
 ];
 
-const RESET_TOLERANCE_SECONDS: f64 = 300.0;
-const EARLY_RESET_PP: f64 = 15.0;
+pub(super) const RESET_TOLERANCE_SECONDS: f64 = 300.0;
+pub(super) const EARLY_RESET_PP: f64 = 15.0;
 const SPIKE_PP: f64 = 25.0;
 const SPIKE_WINDOW_SECONDS: f64 = 15.0 * 60.0;
 const MIN_PACE_ELAPSED_SECONDS: f64 = 30.0 * 60.0;
@@ -85,11 +89,20 @@ pub(super) struct RollupRow {
 
 #[derive(Debug, Default)]
 pub(super) struct SeriesRangeInput {
-    pub prev_before_range: Option<SampleRow>,
+    /// Raw samples before the range, back to where the running peak began.
+    pub prior: Vec<SampleRow>,
+    /// First raw sample still retained for the series, in range or not.
+    pub raw_started_ts: Option<f64>,
     pub samples: Vec<SampleRow>,
     pub rollups: Vec<RollupRow>,
     pub active_cycle: Option<UsageStatsCycleWire>,
     pub active_cycle_last_sample: Option<SampleRow>,
+}
+
+impl SeriesRangeInput {
+    fn prev_before_range(&self) -> Option<&SampleRow> {
+        self.prior.last()
+    }
 }
 
 pub(super) struct WindowReduceInput<'a> {
@@ -106,6 +119,7 @@ pub(super) struct WindowReduceInput<'a> {
     pub effective_end_ts: f64,
     pub step_seconds: f64,
     pub bin_edges: &'a [(f64, f64)],
+    pub burn_clock: BurnClock,
 }
 
 pub(super) fn choose_step_seconds(start_ts: f64, end_ts: f64) -> f64 {
@@ -180,7 +194,7 @@ pub(super) fn reduce_window(
         latest_series.and_then(|(_, data)| {
             data.active_cycle_last_sample
                 .as_ref()
-                .or(data.prev_before_range.as_ref())
+                .or(data.prev_before_range())
         })
     });
 
@@ -248,6 +262,8 @@ pub(super) fn reduce_window(
 
     let mut bin_accs = vec![BinAcc::default(); input.bin_edges.len()];
     let mut burned_pp = 0.0_f64;
+    let mut burn_curves: Vec<Vec<BurnPoint>> =
+        Vec::with_capacity(input.series_list.len());
     let mut reset_count = 0_u64;
     let mut raw_cap_hits = 0_u64;
     let mut raw_anomalies = 0_u64;
@@ -275,54 +291,42 @@ pub(super) fn reduce_window(
             ) {
                 bin_accs[idx].push_rollup(rollup);
             }
-            if rollup.reset_count > 0 {
-                let in_hour_burn = (rollup.used_max - rollup.used_first)
-                    .max(0.0)
-                    + rollup.used_last
-                    + 100.0 * (rollup.reset_count.saturating_sub(1) as f64);
-                burned_pp += in_hour_burn;
-                if let Some(idx) = bin_index_for(
-                    rollup.bucket_ts,
-                    input.effective_start_ts,
-                    input.step_seconds,
-                    bin_accs.len(),
-                ) {
-                    bin_accs[idx].reset_count += rollup.reset_count;
-                }
-            } else if let Some(prev) = prev_rollup {
-                let crossed = prev.resets_at_last.is_some_and(|r| {
-                    prev.bucket_ts < r
-                        && r <= rollup.bucket_ts + 3_600.0
-                        && rollup.used_first < prev.used_last
+            // A reset between two hours is in neither hour's own count.
+            let crossed_between_hours = rollup.reset_count == 0
+                && prev_rollup.is_some_and(|prev| {
+                    rollup_crossed_reset(prev, rollup)
+                        || rollup_dropped_early(prev, rollup)
                 });
-                let early =
-                    rollup.used_first <= prev.used_last - EARLY_RESET_PP;
-                if crossed || early {
-                    burned_pp += rollup.used_first
-                        + (rollup.used_last - rollup.used_first).max(0.0);
-                    reset_count += 1;
-                    if let Some(idx) = bin_index_for(
-                        rollup.bucket_ts,
-                        input.effective_start_ts,
-                        input.step_seconds,
-                        bin_accs.len(),
-                    ) {
-                        bin_accs[idx].reset_count += 1;
-                    }
-                } else {
-                    burned_pp += (rollup.used_first - prev.used_last).max(0.0)
-                        + (rollup.used_max - rollup.used_first).max(0.0);
-                }
-            } else {
-                burned_pp += (rollup.used_max - rollup.used_first).max(0.0);
+            let hour_resets =
+                rollup.reset_count + u64::from(crossed_between_hours);
+            if let Some(idx) = bin_index_for(
+                rollup.bucket_ts,
+                input.effective_start_ts,
+                input.step_seconds,
+                bin_accs.len(),
+            ) {
+                bin_accs[idx].reset_count += hour_resets;
             }
-            reset_count += rollup.reset_count;
+            reset_count += hour_resets;
             update_peak(&mut peak_used, rollup.used_max, rollup.bucket_ts);
             update_last(&mut last_point, rollup.used_last, rollup.bucket_ts);
             prev_rollup = Some(rollup);
         }
 
-        let mut prev_raw: Option<&SampleRow> = data.prev_before_range.as_ref();
+        let (rollup_burned, rollup_seed) =
+            rollup_burn(series.series_id, &data.rollups);
+        let seed = rollup_seed.as_ref().filter(|_| data.prior.is_empty());
+        let curve =
+            cumulative_burn(seed, data.prior.iter().chain(&data.samples));
+        burned_pp += rollup_burned
+            + raw_range_burn(
+                &curve,
+                data.prior.len(),
+                input.effective_start_ts,
+            );
+        burn_curves.push(curve);
+
+        let mut prev_raw: Option<&SampleRow> = data.prev_before_range();
         for (idx_in_series, sample) in data.samples.iter().enumerate() {
             if let Some(bin_idx) = bin_index_for(
                 sample.observed_at,
@@ -346,18 +350,10 @@ pub(super) fn reduce_window(
 
             if idx_in_series == 0 && prev_raw.is_none() {
                 if let Some(rollup) = prev_rollup {
-                    let pseudo_prev = SampleRow {
-                        series_id: series.series_id,
-                        observed_at: rollup.bucket_ts,
-                        used_percent: rollup.used_last,
-                        resets_at: rollup.resets_at_last,
-                        period_start: None,
-                        duration_seconds: None,
-                        vendor_state: UsageVendorState::Allowed,
-                        source: UsageSource::Probe,
-                    };
-                    if detect_reset(&pseudo_prev, sample).is_some() {
-                        burned_pp += sample.used_percent;
+                    let crossed = rollup_seed.as_ref().is_some_and(|seed| {
+                        detect_reset(&seed.sample, sample).is_some()
+                    });
+                    if crossed {
                         reset_count += 1;
                         if let Some(bin_idx) = bin_index_for(
                             sample.observed_at,
@@ -367,9 +363,6 @@ pub(super) fn reduce_window(
                         ) {
                             bin_accs[bin_idx].reset_count += 1;
                         }
-                    } else {
-                        burned_pp +=
-                            (sample.used_percent - rollup.used_last).max(0.0);
                     }
                     if is_exhausted_sample(sample)
                         && rollup.exhausted_count == 0
@@ -381,7 +374,7 @@ pub(super) fn reduce_window(
                 }
             } else if let Some(prev) = prev_raw {
                 let crossing_entry =
-                    idx_in_series == 0 && data.prev_before_range.is_some();
+                    idx_in_series == 0 && !data.prior.is_empty();
                 if detect_reset(prev, sample).is_some() {
                     let reset_ts = prev
                         .resets_at
@@ -390,7 +383,6 @@ pub(super) fn reduce_window(
                         })
                         .unwrap_or(sample.observed_at);
                     if !crossing_entry || reset_ts >= input.effective_start_ts {
-                        burned_pp += sample.used_percent;
                         reset_count += 1;
                         if let Some(bin_idx) = bin_index_for(
                             sample.observed_at,
@@ -401,9 +393,6 @@ pub(super) fn reduce_window(
                             bin_accs[bin_idx].reset_count += 1;
                         }
                     }
-                } else {
-                    burned_pp +=
-                        (sample.used_percent - prev.used_percent).max(0.0);
                 }
                 if sample.used_percent - prev.used_percent >= SPIKE_PP
                     && sample.observed_at - prev.observed_at
@@ -507,6 +496,14 @@ pub(super) fn reduce_window(
         nominal_duration,
     );
 
+    let burn = window_burn(
+        input.series_list,
+        &burn_curves,
+        input.live,
+        duration_seconds,
+        input.burn_clock,
+    );
+
     let snapshot_tail_newer = input.live.is_some_and(|live| {
         latest_history_observed_at
             .is_none_or(|history_ts| live.observed_at > history_ts + 1e-6)
@@ -547,6 +544,7 @@ pub(super) fn reduce_window(
         snapshot_tail_newer,
         range_stats,
         pace,
+        burn: Some(burn),
         low_neighbours,
         bins,
         bin_variants,

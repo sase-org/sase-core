@@ -1,3 +1,4 @@
+mod burn;
 mod classify;
 mod compaction;
 mod query;
@@ -16,16 +17,19 @@ pub use schema::{
 pub use wire::{
     ProviderUsageStatsError, ProviderUsageStatsQueryRequestWire,
     ProviderUsageStatsQueryResponseWire, UsageStatsBinVariantWire,
-    UsageStatsBinWire, UsageStatsCoverageWire, UsageStatsCycleWire,
-    UsageStatsEventWire, UsageStatsObservationPointWire, UsageStatsPaceState,
-    UsageStatsPaceWire, UsageStatsProviderWire, UsageStatsRangeStatsWire,
-    UsageStatsRangeWire, UsageStatsWindowWire,
+    UsageStatsBinWire, UsageStatsBurnOutlookWire, UsageStatsBurnRateWire,
+    UsageStatsBurnState, UsageStatsBurnWire, UsageStatsCoverageWire,
+    UsageStatsCycleWire, UsageStatsEventWire, UsageStatsObservationPointWire,
+    UsageStatsPaceState, UsageStatsPaceWire, UsageStatsProviderWire,
+    UsageStatsRangeStatsWire, UsageStatsRangeWire, UsageStatsWindowWire,
     PROVIDER_USAGE_STATS_WIRE_SCHEMA_VERSION,
 };
 pub(crate) use writer::{
     persist_history_fail_open, HistoryCollector, HistoryEventKind,
 };
 
+#[cfg(test)]
+mod burn_tests;
 #[cfg(test)]
 mod query_tests;
 #[cfg(test)]

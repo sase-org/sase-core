@@ -25,7 +25,7 @@ const NOW: f64 = 1_800_000_000.0;
 const HOUR: f64 = 3_600.0;
 const DAY: f64 = 86_400.0;
 
-fn base_request(
+pub(super) fn base_request(
     start_ts: f64,
     end_ts: f64,
     now: f64,
@@ -45,7 +45,7 @@ fn base_request(
     }
 }
 
-fn make_window(
+pub(super) fn make_window(
     key: &str,
     used_percent: f64,
     observed_at: f64,

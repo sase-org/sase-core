@@ -15,6 +15,7 @@ use super::super::{
     UsagePublicWindowWire, UsageSource, UsageVendorState, MAX_KEY_LEN,
     MAX_PROVIDER_LEN, PROVIDER_USAGE_PUBLIC_SCHEMA_VERSION,
 };
+use super::burn::{burn_peak_restarts, cycle_burn, BurnClock};
 use super::reduce::{
     build_bin_grid, detect_reset, reduce_window, select_headline_window_key,
     sort_windows, RollupRow, SampleRow, SeriesMeta, SeriesRangeInput,
@@ -108,10 +109,10 @@ pub fn query_provider_usage_stats(
             &live_read.snapshot.providers,
             provider_filter.as_ref(),
             window_filter.as_ref(),
-            effective_start_ts,
             effective_end_ts,
             step_seconds,
             &bin_edges,
+            BurnClock::new(effective_start_ts, request.end_ts, now),
         );
         return Ok(ProviderUsageStatsQueryResponseWire {
             schema_version: PROVIDER_USAGE_STATS_WIRE_SCHEMA_VERSION,
@@ -209,6 +210,7 @@ pub fn query_provider_usage_stats(
     };
     let (step_seconds, bin_edges) =
         build_bin_grid(effective_start_ts, effective_end_ts);
+    let burn_clock = BurnClock::new(effective_start_ts, request.end_ts, now);
 
     let mut live_by_provider: BTreeMap<String, &UsagePublicProviderWire> =
         BTreeMap::new();
@@ -356,6 +358,7 @@ pub fn query_provider_usage_stats(
                 effective_end_ts,
                 step_seconds,
                 bin_edges: &bin_edges,
+                burn_clock,
             }));
         }
 
@@ -453,10 +456,10 @@ fn build_cold_start_providers(
     live_providers: &[UsagePublicProviderWire],
     provider_filter: Option<&BTreeSet<String>>,
     window_filter: Option<&BTreeSet<String>>,
-    effective_start_ts: f64,
     effective_end_ts: f64,
     step_seconds: f64,
     bin_edges: &[(f64, f64)],
+    burn_clock: BurnClock,
 ) -> Vec<UsageStatsProviderWire> {
     let mut providers = Vec::new();
     for live in live_providers {
@@ -478,10 +481,11 @@ fn build_cold_start_providers(
                 truncated_before_ts: None,
                 cycles: Vec::new(),
                 events: Vec::new(),
-                effective_start_ts,
+                effective_start_ts: burn_clock.start_ts,
                 effective_end_ts,
                 step_seconds,
                 bin_edges,
+                burn_clock,
             }));
         }
         sort_windows(&mut windows);
@@ -647,18 +651,13 @@ fn load_series_range_input(
     effective_start_ts: f64,
     effective_end_ts: f64,
 ) -> Result<SeriesRangeInput, ProviderUsageStatsError> {
-    let prev_before_range = conn
+    let prior = load_prior_samples(conn, series_id, effective_start_ts)?;
+    let raw_started_ts = conn
         .query_row(
-            "SELECT series_id, observed_at, used_percent, resets_at,
-                    period_start, duration_seconds, vendor_state, source
-             FROM usage_samples
-             WHERE series_id = ?1 AND observed_at < ?2
-             ORDER BY observed_at DESC
-             LIMIT 1",
-            params![series_id, effective_start_ts],
-            decode_sample_row,
+            "SELECT MIN(observed_at) FROM usage_samples WHERE series_id = ?1",
+            [series_id],
+            |row| row.get(0),
         )
-        .optional()
         .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
 
     let mut sample_stmt = conn
@@ -719,12 +718,51 @@ fn load_series_range_input(
         load_active_cycle_at_end(conn, series_id, effective_end_ts, &samples)?;
 
     Ok(SeriesRangeInput {
-        prev_before_range,
+        prior,
+        raw_started_ts,
         samples,
         rollups,
         active_cycle,
         active_cycle_last_sample,
     })
+}
+
+/// Load raw samples before the range, back to where the running peak began.
+///
+/// Stored cycle boundaries can be mere reset-time revisions, so a per-cycle
+/// maximum could miss the peak; only the samples themselves say where it began.
+fn load_prior_samples(
+    conn: &Connection,
+    series_id: i64,
+    effective_start_ts: f64,
+) -> Result<Vec<SampleRow>, ProviderUsageStatsError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT series_id, observed_at, used_percent, resets_at,
+                    period_start, duration_seconds, vendor_state, source
+             FROM usage_samples
+             WHERE series_id = ?1 AND observed_at < ?2
+             ORDER BY observed_at DESC",
+        )
+        .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
+    let rows = stmt
+        .query_map(params![series_id, effective_start_ts], decode_sample_row)
+        .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
+    let mut samples: Vec<SampleRow> = Vec::new();
+    for row in rows {
+        let older = row.map_err(|error| {
+            ProviderUsageStatsError::Sqlite(error.to_string())
+        })?;
+        if samples
+            .last()
+            .is_some_and(|newer| burn_peak_restarts(&older, newer))
+        {
+            break;
+        }
+        samples.push(older);
+    }
+    samples.reverse();
+    Ok(samples)
 }
 
 fn load_active_cycle_at_end(
@@ -811,7 +849,6 @@ fn reconstruct_cycle_up_to(
         return Ok((None, None));
     };
     let mut peak = first.used_percent;
-    let mut burned_pp = 0.0_f64;
     let mut max_jump_pp = 0.0_f64;
     let mut first_exhausted_ts =
         (first.used_percent >= 100.0).then_some(first.observed_at);
@@ -823,7 +860,6 @@ fn reconstruct_cycle_up_to(
         }
         sample_count += 1;
         let jump = (sample.used_percent - prev.used_percent).max(0.0);
-        burned_pp += jump;
         max_jump_pp = max_jump_pp.max(jump);
         peak = peak.max(sample.used_percent);
         if first_exhausted_ts.is_none() && sample.used_percent >= 100.0 {
@@ -842,7 +878,7 @@ fn reconstruct_cycle_up_to(
         start_used_percent: first.used_percent,
         peak_used_percent: peak,
         end_used_percent: last.used_percent,
-        burned_pp,
+        burned_pp: cycle_burn(first.used_percent, peak),
         first_exhausted_ts,
         max_jump_pp,
         reset_kind: "active".to_string(),
@@ -1008,6 +1044,8 @@ fn decode_sample_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SampleRow> {
 fn decode_cycle_row(
     row: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<UsageStatsCycleWire> {
+    let start_used_percent = row.get(6)?;
+    let peak_used_percent = row.get(7)?;
     Ok(UsageStatsCycleWire {
         cycle_start_ts: row.get(0)?,
         expected_reset_ts: row.get(1)?,
@@ -1015,10 +1053,11 @@ fn decode_cycle_row(
         first_observed_ts: row.get(3)?,
         last_observed_ts: row.get(4)?,
         sample_count: (row.get::<_, i64>(5)?).max(0) as u64,
-        start_used_percent: row.get(6)?,
-        peak_used_percent: row.get(7)?,
+        start_used_percent,
+        peak_used_percent,
         end_used_percent: row.get(8)?,
-        burned_pp: row.get(9)?,
+        // Rows written before burn followed the peak counted every flicker.
+        burned_pp: cycle_burn(start_used_percent, peak_used_percent),
         first_exhausted_ts: row.get(10)?,
         max_jump_pp: row.get(11)?,
         reset_kind: row.get(12)?,
