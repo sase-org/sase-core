@@ -237,6 +237,71 @@ fn status_bucket_binding_round_trips_canonical_text() {
 }
 
 #[test]
+fn aggregate_agent_group_status_binding_round_trips_reported_clan() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let binding = module.getattr("aggregate_agent_group_status").unwrap();
+        let call = |entries: serde_json::Value| {
+            let entries = json_value_to_py(py, &entries).unwrap();
+            binding
+                .call1((entries,))
+                .map(|value| py_to_json_value(&value).unwrap())
+        };
+
+        // The clan chip `[S1 R1 W2 D4]` with one custom gate label.
+        let mut entries = vec![
+            json!({"status": "RUNNING", "effective_bucket": "Running"}),
+            json!({"status": "WAITING", "effective_bucket": "Waiting"}),
+            json!({"status": "WAITING", "effective_bucket": "Waiting"}),
+            json!({
+                "status": "UPDATE SASE?",
+                "effective_bucket": "Stopped",
+                "live_monitor": false,
+            }),
+        ];
+        entries.extend(
+            [(); 4].map(
+                |()| json!({"status": "DONE", "effective_bucket": "Done"}),
+            ),
+        );
+        assert_eq!(
+            call(json!(entries)).unwrap(),
+            json!({
+                "status": "QUESTION",
+                "bucket": "Stopped",
+                "clan_source_index": 3,
+            })
+        );
+        assert_eq!(
+            call(json!([
+                {
+                    "status": "WAITING INPUT",
+                    "effective_bucket": "Running",
+                    "live_monitor": true,
+                },
+                {"status": "DONE", "effective_bucket": "Done"},
+            ]))
+            .unwrap(),
+            json!({
+                "status": "RUNNING",
+                "bucket": "Running",
+                "clan_source_index": 0,
+            })
+        );
+        assert_eq!(
+            call(json!([])).unwrap(),
+            json!({"status": null, "bucket": null, "clan_source_index": null})
+        );
+
+        let error = call(json!([{"status": "DONE"}, {}])).unwrap_err();
+        assert!(error.is_instance_of::<PyValueError>(py));
+        assert!(error.to_string().contains("entries[1]"), "{error}");
+    });
+}
+
+#[test]
 fn agent_publication_batch_binding_returns_plain_dict() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {

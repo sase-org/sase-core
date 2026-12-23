@@ -5,6 +5,7 @@
 //! here so other frontends can use the same backend surface.
 
 pub mod corpus;
+pub mod group_status;
 pub mod status;
 pub mod store;
 pub mod wire;
@@ -27,6 +28,10 @@ pub use corpus::{
     PreparedAgentArchiveCorpus,
 };
 
+pub use group_status::{
+    aggregate_agent_group_status, AgentGroupStatusEntryWire,
+    AgentGroupStatusWire,
+};
 pub use status::{archive_outcome_for_status, status_bucket_for_status};
 
 use std::collections::BTreeSet;

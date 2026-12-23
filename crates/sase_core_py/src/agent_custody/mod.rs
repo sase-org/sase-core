@@ -24,6 +24,7 @@ use pyo3::wrap_pyfunction;
 
 use std::sync::Arc;
 
+use sase_core::agent_archive::aggregate_agent_group_status as core_aggregate_agent_group_status;
 use sase_core::agent_archive::corpus::compile_agent_archive_corpus as core_compile_agent_archive_corpus;
 use sase_core::agent_archive::corpus::count_agent_archive_corpus as core_count_agent_archive_corpus;
 use sase_core::agent_archive::corpus::lookup_agent_archive_corpus as core_lookup_agent_archive_corpus;
@@ -36,6 +37,7 @@ use sase_core::agent_archive::corpus::AgentArchiveRowsRequestWire as CorpusRowsR
 use sase_core::agent_archive::corpus::AgentArchiveSummaryRequestWire as CorpusSummaryRequestWire;
 use sase_core::agent_archive::corpus::PreparedAgentArchiveCorpus;
 use sase_core::agent_archive::status_bucket_for_status as core_status_bucket_for_status;
+use sase_core::agent_archive::AgentGroupStatusEntryWire;
 
 /// Map canonical agent status text to its live status bucket.
 ///
@@ -47,6 +49,30 @@ fn py_status_bucket_for_status<'py>(
     canonical_status: &str,
 ) -> PyResult<PyObject> {
     serialize_to_py(py, core_status_bucket_for_status(canonical_status))
+}
+
+/// Aggregate one agent group's status and pick the member a clan mirrors.
+///
+/// `entries` is an ordered list of `AgentGroupStatusEntryWire` dicts with
+/// glyph-stripped status text. Returns an `AgentGroupStatusWire` dict.
+#[pyfunction]
+#[pyo3(name = "aggregate_agent_group_status")]
+fn py_aggregate_agent_group_status<'py>(
+    py: Python<'py>,
+    entries: &Bound<'_, PyList>,
+) -> PyResult<PyObject> {
+    let entries = entries
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            serde_json::from_value(py_to_json_value(&item)?).map_err(|e| {
+                PyValueError::new_err(format!(
+                    "entries[{idx}] is not a valid AgentGroupStatusEntryWire dict: {e}"
+                ))
+            })
+        })
+        .collect::<PyResult<Vec<AgentGroupStatusEntryWire>>>()?;
+    serialize_to_py(py, &core_aggregate_agent_group_status(&entries))
 }
 
 /// Replace dismissed identities in the persistent artifact index.
@@ -1223,6 +1249,7 @@ pub(crate) fn register_agent_custody(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(py_status_bucket_for_status, m)?)?;
+    m.add_function(wrap_pyfunction!(py_aggregate_agent_group_status, m)?)?;
     m.add_function(wrap_pyfunction!(py_query_agent_archive, m)?)?;
     m.add_function(wrap_pyfunction!(py_agent_archive_facet_counts, m)?)?;
     m.add_class::<PyAgentArchiveCorpusHandle>()?;
