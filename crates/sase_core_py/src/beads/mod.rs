@@ -13,6 +13,9 @@ use crate::json_bridge::{
 
 use pyo3::wrap_pyfunction;
 
+use sase_core::bead::events::BeadEventOriginWire;
+use sase_core::bead::mutation::with_mutation_origin;
+
 use sase_core::bead::epic_symbols::{
     assess_epic_symbol_freshness as core_assess_epic_symbol_freshness,
     parse_epic_symbol_entries as core_parse_epic_symbol_entries,
@@ -22,6 +25,7 @@ use sase_core::bead::epic_symbols::{
 mod artifact_refs;
 mod board;
 mod change_ledger;
+mod changes;
 mod fingerprint;
 mod read_model;
 mod recovery;
@@ -30,6 +34,7 @@ mod seal_watch;
 use artifact_refs::register_artifact_refs;
 use board::register_board;
 use change_ledger::register_change_ledger;
+use changes::register_changes;
 use fingerprint::register_fingerprint;
 use read_model::register_read_model;
 use recovery::register_recovery;
@@ -860,58 +865,60 @@ fn py_bead_create_wire_schema_version() -> u64 {
 
 #[pyfunction]
 #[pyo3(name = "bead_create")]
+#[pyo3(signature = (beads_dir, request, origin=None))]
 fn py_bead_create<'py>(
     py: Python<'py>,
     beads_dir: &str,
     request: &Bound<'py, PyDict>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
     let request = bead_create_request_from_pydict(request)?;
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| core_bead_create_issue(&beads_dir, request)),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_create_issue(&beads_dir, request)
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_update")]
+#[pyo3(signature = (beads_dir, issue_id, fields, origin=None))]
 fn py_bead_update<'py>(
     py: Python<'py>,
     beads_dir: &str,
     issue_id: &str,
     fields: &Bound<'py, PyDict>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
     let fields = bead_update_fields_from_pydict(fields)?;
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_update_issue(&beads_dir, issue_id, fields)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_update_issue(&beads_dir, issue_id, fields)
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_update_many")]
+#[pyo3(signature = (beads_dir, issue_ids, fields, origin=None))]
 fn py_bead_update_many<'py>(
     py: Python<'py>,
     beads_dir: &str,
     issue_ids: Vec<String>,
     fields: &Bound<'py, PyDict>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
     let fields = bead_update_fields_from_pydict(fields)?;
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_update_issues(&beads_dir, &issue_ids, fields)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_update_issues(&beads_dir, &issue_ids, fields)
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_append_note")]
-#[pyo3(signature = (beads_dir, issue_id, entry, author=None, now=None, attachments=None))]
+#[pyo3(signature = (beads_dir, issue_id, entry, author=None, now=None, attachments=None, origin=None))]
+// The argument list mirrors the exported Python binding signature; grouping it
+// locally would add a wrapper type the caller could not use directly.
+#[allow(clippy::too_many_arguments)]
 fn py_bead_append_note<'py>(
     py: Python<'py>,
     beads_dir: &str,
@@ -920,27 +927,25 @@ fn py_bead_append_note<'py>(
     author: Option<String>,
     now: Option<String>,
     attachments: Option<Bound<'py, PyList>>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
     let attachments = bead_note_attachments_from_py_list(attachments)?;
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_append_issue_note(
-                &beads_dir,
-                issue_id,
-                entry,
-                author,
-                now,
-                attachments,
-            )
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_append_issue_note(
+            &beads_dir,
+            issue_id,
+            entry,
+            author,
+            now,
+            attachments,
+        )
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_note_edit")]
-#[pyo3(signature = (beads_dir, issue_id, note_id, text, author=None, now=None, attachments=None))]
+#[pyo3(signature = (beads_dir, issue_id, note_id, text, author=None, now=None, attachments=None, origin=None))]
 // The argument list mirrors the exported Python binding signature; grouping it
 // locally would add a wrapper type the caller could not use directly.
 #[allow(clippy::too_many_arguments)]
@@ -953,28 +958,26 @@ fn py_bead_note_edit<'py>(
     author: Option<String>,
     now: Option<String>,
     attachments: Option<Bound<'py, PyList>>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
     let attachments = bead_note_attachments_from_py_list(attachments)?;
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_edit_issue_note(
-                &beads_dir,
-                issue_id,
-                note_id,
-                text,
-                author,
-                now,
-                attachments,
-            )
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_edit_issue_note(
+            &beads_dir,
+            issue_id,
+            note_id,
+            text,
+            author,
+            now,
+            attachments,
+        )
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_note_remove")]
-#[pyo3(signature = (beads_dir, issue_id, note_id, author=None, now=None))]
+#[pyo3(signature = (beads_dir, issue_id, note_id, author=None, now=None, origin=None))]
 fn py_bead_note_remove<'py>(
     py: Python<'py>,
     beads_dir: &str,
@@ -982,20 +985,16 @@ fn py_bead_note_remove<'py>(
     note_id: &str,
     author: Option<String>,
     now: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_remove_issue_note(
-                &beads_dir, issue_id, note_id, author, now,
-            )
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_remove_issue_note(&beads_dir, issue_id, note_id, author, now)
+    })
 }
 
 #[pyfunction]
-#[pyo3(name = "bead_plus_one", signature = (beads_dir, issue_id, reporter, note, refs=None, now=None, observed_since=None, note_attachments=None))]
+#[pyo3(name = "bead_plus_one", signature = (beads_dir, issue_id, reporter, note, refs=None, now=None, observed_since=None, note_attachments=None, origin=None))]
 // The argument list mirrors the exported Python binding signature; grouping it
 // locally would add a wrapper type the caller could not use directly.
 #[allow(clippy::too_many_arguments)]
@@ -1009,32 +1008,30 @@ fn py_bead_plus_one<'py>(
     now: Option<String>,
     observed_since: Option<String>,
     note_attachments: Option<Bound<'py, PyList>>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
     let refs = refs.unwrap_or_default();
     let note_attachments =
         bead_note_attachments_from_py_list(note_attachments)?;
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_add_task_plus_one(
-                &beads_dir,
-                issue_id,
-                reporter,
-                note,
-                &refs,
-                now,
-                observed_since,
-                note_attachments,
-            )
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_add_task_plus_one(
+            &beads_dir,
+            issue_id,
+            reporter,
+            note,
+            &refs,
+            now,
+            observed_since,
+            note_attachments,
+        )
+    })
 }
 
 #[pyfunction]
 #[pyo3(
     name = "bead_snooze",
-    signature = (beads_dir, issue_id, until, plus_ones=None, reason="", actor="", now=None)
+    signature = (beads_dir, issue_id, until, plus_ones=None, reason="", actor="", now=None, origin=None)
 )]
 // The argument list mirrors `snooze_task`'s signature exactly; bundling it
 // into a struct here would only move the same fields behind a wire type the
@@ -1049,22 +1046,20 @@ fn py_bead_snooze<'py>(
     reason: &str,
     actor: &str,
     now: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_snooze_task(
-                &beads_dir, issue_id, until, plus_ones, reason, actor, now,
-            )
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_snooze_task(
+            &beads_dir, issue_id, until, plus_ones, reason, actor, now,
+        )
+    })
 }
 
 #[pyfunction]
 #[pyo3(
     name = "bead_snooze_cancel",
-    signature = (beads_dir, issue_id, actor="", now=None)
+    signature = (beads_dir, issue_id, actor="", now=None, origin=None)
 )]
 fn py_bead_snooze_cancel<'py>(
     py: Python<'py>,
@@ -1072,21 +1067,22 @@ fn py_bead_snooze_cancel<'py>(
     issue_id: &str,
     actor: &str,
     now: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_cancel_task_snooze(&beads_dir, issue_id, actor, now)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_cancel_task_snooze(&beads_dir, issue_id, actor, now)
+    })
 }
 
 #[pyfunction]
 #[pyo3(
     name = "bead_claim_for_agent_launch",
-    signature = (beads_dir, bead_id, agent_name, now=None, submitted_at=None, run_id=None)
+    signature = (beads_dir, bead_id, agent_name, now=None, submitted_at=None, run_id=None, origin=None)
 )]
+// The argument list mirrors the exported Python binding signature; grouping it
+// locally would add a wrapper type the caller could not use directly.
+#[allow(clippy::too_many_arguments)]
 fn py_bead_claim_for_agent_launch<'py>(
     py: Python<'py>,
     beads_dir: &str,
@@ -1095,60 +1091,54 @@ fn py_bead_claim_for_agent_launch<'py>(
     now: Option<String>,
     submitted_at: Option<String>,
     run_id: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
     let launch = sase_core::bead::BeadLaunchClaimContextWire {
         submitted_at,
         run_id,
     };
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_claim_for_agent_launch(
-                &beads_dir, bead_id, agent_name, now, &launch,
-            )
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_claim_for_agent_launch(
+            &beads_dir, bead_id, agent_name, now, &launch,
+        )
+    })
 }
 
 #[pyfunction]
-#[pyo3(name = "bead_claim_for_agent_wait", signature = (beads_dir, bead_id, agent_name, now=None))]
+#[pyo3(name = "bead_claim_for_agent_wait", signature = (beads_dir, bead_id, agent_name, now=None, origin=None))]
 fn py_bead_claim_for_agent_wait<'py>(
     py: Python<'py>,
     beads_dir: &str,
     bead_id: &str,
     agent_name: &str,
     now: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_claim_for_agent_wait(&beads_dir, bead_id, agent_name, now)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_claim_for_agent_wait(&beads_dir, bead_id, agent_name, now)
+    })
 }
 
 #[pyfunction]
-#[pyo3(name = "bead_release_agent_claim", signature = (beads_dir, bead_id, agent_name, now=None))]
+#[pyo3(name = "bead_release_agent_claim", signature = (beads_dir, bead_id, agent_name, now=None, origin=None))]
 fn py_bead_release_agent_claim<'py>(
     py: Python<'py>,
     beads_dir: &str,
     bead_id: &str,
     agent_name: &str,
     now: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_release_agent_claim(&beads_dir, bead_id, agent_name, now)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_release_agent_claim(&beads_dir, bead_id, agent_name, now)
+    })
 }
 
 #[pyfunction]
-#[pyo3(name = "bead_preclaim_epic_work", signature = (beads_dir, epic_id, assignments, epic_agent_name=None, now=None))]
+#[pyo3(name = "bead_preclaim_epic_work", signature = (beads_dir, epic_id, assignments, epic_agent_name=None, now=None, origin=None))]
 fn py_bead_preclaim_epic_work<'py>(
     py: Python<'py>,
     beads_dir: &str,
@@ -1156,21 +1146,19 @@ fn py_bead_preclaim_epic_work<'py>(
     assignments: &Bound<'py, PyList>,
     epic_agent_name: Option<String>,
     now: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
     let assignments = bead_preclaim_assignments_from_py_list(assignments)?;
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_preclaim_epic_work_plan(
-                &beads_dir,
-                epic_id,
-                &assignments,
-                epic_agent_name,
-                now,
-            )
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_preclaim_epic_work_plan(
+            &beads_dir,
+            epic_id,
+            &assignments,
+            epic_agent_name,
+            now,
+        )
+    })
 }
 
 /// Reopen a bead. `author` is the open actor: it is recorded on every
@@ -1178,21 +1166,19 @@ fn py_bead_preclaim_epic_work<'py>(
 /// does. Reopening an already-open bead is a no-op (`changed` false).
 #[pyfunction]
 #[pyo3(name = "bead_open")]
-#[pyo3(signature = (beads_dir, issue_id, now=None, author=None))]
+#[pyo3(signature = (beads_dir, issue_id, now=None, author=None, origin=None))]
 fn py_bead_open<'py>(
     py: Python<'py>,
     beads_dir: &str,
     issue_id: &str,
     now: Option<String>,
     author: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_open_issue_with_actor(&beads_dir, issue_id, author, now)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_open_issue_with_actor(&beads_dir, issue_id, author, now)
+    })
 }
 
 /// Close beads. `author` is the close actor: it is recorded on the note
@@ -1209,8 +1195,7 @@ fn py_bead_open<'py>(
     note=None,
     author=None,
     note_attachments=None,
-    close_provenance=None,
-))]
+    close_provenance=None, origin=None))]
 #[allow(clippy::too_many_arguments)]
 fn py_bead_close<'py>(
     py: Python<'py>,
@@ -1224,6 +1209,7 @@ fn py_bead_close<'py>(
     author: Option<String>,
     note_attachments: Option<Bound<'py, PyList>>,
     close_provenance: Option<Bound<'py, PyDict>>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
     let resolution = resolution
@@ -1244,31 +1230,30 @@ fn py_bead_close<'py>(
             )
         })
         .transpose()?;
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_close_issues_with_provenance(
-                &beads_dir,
-                &issue_ids,
-                reason,
-                resolution,
-                force,
-                note,
-                author,
-                now,
-                note_attachments,
-                close_provenance,
-            )
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_close_issues_with_provenance(
+            &beads_dir,
+            &issue_ids,
+            reason,
+            resolution,
+            force,
+            note,
+            author,
+            now,
+            note_attachments,
+            close_provenance,
+        )
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_recover_failed_closes")]
+#[pyo3(signature = (beads_dir, request, origin=None))]
 fn py_bead_recover_failed_closes<'py>(
     py: Python<'py>,
     beads_dir: &str,
     request: &Bound<'py, PyDict>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let request = py_to_json_value(request)?;
     let request = serde_json::from_value::<BeadFailedCloseRecoveryRequestWire>(
@@ -1280,23 +1265,21 @@ fn py_bead_recover_failed_closes<'py>(
         ))
     })?;
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_recover_failed_closes(&beads_dir, request)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_recover_failed_closes(&beads_dir, request)
+    })
 }
 
 /// Record (or replace) a bead return on an open bead.
 #[pyfunction]
 #[pyo3(name = "bead_record_return")]
-#[pyo3(signature = (beads_dir, issue_id, request))]
+#[pyo3(signature = (beads_dir, issue_id, request, origin=None))]
 fn py_bead_record_return<'py>(
     py: Python<'py>,
     beads_dir: &str,
     issue_id: &str,
     request: &Bound<'py, PyDict>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let request = py_to_json_value(request.as_any())?;
     let request: BeadRecordReturnRequestWire =
@@ -1306,12 +1289,9 @@ fn py_bead_record_return<'py>(
             ))
         })?;
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_record_return(&beads_dir, issue_id, request)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_record_return(&beads_dir, issue_id, request)
+    })
 }
 
 fn parse_bead_resolution(value: &str) -> PyResult<BeadResolutionWire> {
@@ -1409,126 +1389,119 @@ fn py_bead_repair_event_store_manifest<'py>(
 
 #[pyfunction]
 #[pyo3(name = "bead_remove")]
+#[pyo3(signature = (beads_dir, issue_id, origin=None))]
 fn py_bead_remove<'py>(
     py: Python<'py>,
     beads_dir: &str,
     issue_id: &str,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| core_bead_remove_issue(&beads_dir, issue_id)),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_remove_issue(&beads_dir, issue_id)
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_remove_many")]
+#[pyo3(signature = (beads_dir, issue_ids, origin=None))]
 fn py_bead_remove_many<'py>(
     py: Python<'py>,
     beads_dir: &str,
     issue_ids: Vec<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| core_bead_remove_issues(&beads_dir, &issue_ids)),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_remove_issues(&beads_dir, &issue_ids)
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_set_link_projections")]
+#[pyo3(signature = (beads_dir, requests, origin=None))]
 fn py_bead_set_link_projections<'py>(
     py: Python<'py>,
     beads_dir: &str,
     requests: &Bound<'py, PyList>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
     let requests = bead_link_projection_requests_from_py_list(requests)?;
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_set_link_projections(&beads_dir, &requests)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_set_link_projections(&beads_dir, &requests)
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_dep_add")]
-#[pyo3(signature = (beads_dir, issue_id, depends_on_id, now=None))]
+#[pyo3(signature = (beads_dir, issue_id, depends_on_id, now=None, origin=None))]
 fn py_bead_dep_add<'py>(
     py: Python<'py>,
     beads_dir: &str,
     issue_id: &str,
     depends_on_id: &str,
     now: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_add_dependency(&beads_dir, issue_id, depends_on_id, now)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_add_dependency(&beads_dir, issue_id, depends_on_id, now)
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_dep_remove")]
-#[pyo3(signature = (beads_dir, issue_id, depends_on_ids, now=None))]
+#[pyo3(signature = (beads_dir, issue_id, depends_on_ids, now=None, origin=None))]
 fn py_bead_dep_remove<'py>(
     py: Python<'py>,
     beads_dir: &str,
     issue_id: &str,
     depends_on_ids: Vec<String>,
     now: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_remove_dependencies(
-                &beads_dir,
-                issue_id,
-                &depends_on_ids,
-                now,
-            )
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_remove_dependencies(
+            &beads_dir,
+            issue_id,
+            &depends_on_ids,
+            now,
+        )
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_mark_ready_to_work")]
-#[pyo3(signature = (beads_dir, epic_id, now=None))]
+#[pyo3(signature = (beads_dir, epic_id, now=None, origin=None))]
 fn py_bead_mark_ready_to_work<'py>(
     py: Python<'py>,
     beads_dir: &str,
     epic_id: &str,
     now: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_mark_ready_to_work(&beads_dir, epic_id, now)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_mark_ready_to_work(&beads_dir, epic_id, now)
+    })
 }
 
 #[pyfunction]
 #[pyo3(name = "bead_unmark_ready_to_work")]
-#[pyo3(signature = (beads_dir, epic_id, now=None))]
+#[pyo3(signature = (beads_dir, epic_id, now=None, origin=None))]
 fn py_bead_unmark_ready_to_work<'py>(
     py: Python<'py>,
     beads_dir: &str,
     epic_id: &str,
     now: Option<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_bead_unmark_ready_to_work(&beads_dir, epic_id, now)
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_bead_unmark_ready_to_work(&beads_dir, epic_id, now)
+    })
 }
 
 #[pyfunction]
@@ -1591,8 +1564,10 @@ fn py_bead_build_epic_work_plan_from_issues<'py>(
     write_beads_dir,
     cwd,
     relativize_design_paths,
-    plan_roots = Vec::new(),
-))]
+    plan_roots = Vec::new(), origin=None))]
+// The argument list mirrors the exported Python binding signature; grouping it
+// locally would add a wrapper type the caller could not use directly.
+#[allow(clippy::too_many_arguments)]
 fn py_bead_cli_execute<'py>(
     py: Python<'py>,
     argv: Vec<String>,
@@ -1601,24 +1576,22 @@ fn py_bead_cli_execute<'py>(
     cwd: &str,
     relativize_design_paths: bool,
     plan_roots: Vec<String>,
+    origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let read_beads_dirs = strings_to_paths(read_beads_dirs);
     let write_beads_dir = PathBuf::from(write_beads_dir);
     let cwd = PathBuf::from(cwd);
     let plan_roots = strings_to_paths(plan_roots);
-    bead_result_to_py(
-        py,
-        py.allow_threads(|| {
-            core_execute_bead_cli(
-                &argv,
-                &read_beads_dirs,
-                &write_beads_dir,
-                &cwd,
-                relativize_design_paths,
-                &plan_roots,
-            )
-        }),
-    )
+    bead_mutation_to_py(py, origin, || {
+        core_execute_bead_cli(
+            &argv,
+            &read_beads_dirs,
+            &write_beads_dir,
+            &cwd,
+            relativize_design_paths,
+            &plan_roots,
+        )
+    })
 }
 
 pub(crate) fn bead_result_to_py<'py, T>(
@@ -1633,6 +1606,33 @@ where
             PyValueError::new_err(format!("internal serialize error: {e}"))
         })?;
     json_value_to_py(py, &value)
+}
+
+/// Run one bead mutation, stamping `origin` on every event it writes.
+///
+/// `origin` is `human`, `agent`, `bridge` or `host`; `None` records no
+/// origin, as every caller did before origins existed.
+fn bead_mutation_to_py<'py, T>(
+    py: Python<'py>,
+    origin: Option<&str>,
+    mutate: impl FnOnce() -> Result<T, BeadError> + Send,
+) -> PyResult<PyObject>
+where
+    T: serde::Serialize + Send,
+{
+    let origin = origin.map(parse_bead_event_origin).transpose()?;
+    bead_result_to_py(
+        py,
+        py.allow_threads(|| with_mutation_origin(origin, mutate)),
+    )
+}
+
+fn parse_bead_event_origin(value: &str) -> PyResult<BeadEventOriginWire> {
+    serde_json::from_value(serde_json::Value::from(value)).map_err(|_| {
+        PyValueError::new_err(format!(
+            "invalid bead event origin: {value} (expected human, agent, bridge, or host)"
+        ))
+    })
 }
 
 fn bead_note_attachments_from_py_list(
@@ -1902,6 +1902,7 @@ pub(crate) fn register_beads(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_artifact_refs(m)?;
     register_board(m)?;
     register_change_ledger(m)?;
+    register_changes(m)?;
     register_fingerprint(m)?;
     register_target_probe(m)?;
     register_read_model(m)?;

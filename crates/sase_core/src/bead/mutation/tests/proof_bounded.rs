@@ -780,6 +780,7 @@ fn hand_append_note(
         event_id,
         timestamp: timestamp.to_string(),
         actor: "proof-agent".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::NoteAppended,
         issue_id: issue_id.to_string(),
         payload,

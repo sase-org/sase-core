@@ -8,6 +8,7 @@ mod dependencies;
 mod links;
 mod mutation_wire;
 mod notes_update;
+mod origin;
 mod plus_one_snooze;
 mod return_record;
 pub(crate) mod runner;
@@ -56,6 +57,7 @@ pub use notes_update::{
     append_issue_note, edit_issue_note, remove_issue_note, update_issue,
     update_issues,
 };
+pub use origin::with_mutation_origin;
 pub use plus_one_snooze::{add_task_plus_one, cancel_task_snooze, snooze_task};
 pub use return_record::record_bead_return;
 #[cfg(test)]

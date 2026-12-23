@@ -9,6 +9,7 @@ pub mod artifact_refs;
 pub mod attachments;
 pub mod board;
 pub mod change_ledger;
+pub mod changes;
 pub mod cli;
 pub mod config;
 pub mod epic_rearm;
@@ -75,9 +76,9 @@ pub use epic_symbols::{
 pub use events::{
     import_issues_to_event_streams, merge_bead_event_streams,
     merge_bead_event_streams_with_relocation, reduce_event_streams,
-    BeadEventOperationWire, BeadEventPayloadWire, BeadEventRecordWire,
-    BeadEventStoreManifestWire, BeadEventStreamMergeWire, BeadEventStreamWire,
-    BeadIdRelocationKindWire, BeadIdRelocationWire,
+    BeadEventOperationWire, BeadEventOriginWire, BeadEventPayloadWire,
+    BeadEventRecordWire, BeadEventStoreManifestWire, BeadEventStreamMergeWire,
+    BeadEventStreamWire, BeadIdRelocationKindWire, BeadIdRelocationWire,
     BeadIssueUpdateEventFieldsWire, BeadSnoozeWakeCauseWire,
     BEAD_EVENT_SCHEMA_VERSION,
 };
@@ -110,15 +111,15 @@ pub use mutation::{
     remove_dependencies, remove_issue, remove_issue_note, remove_issues,
     set_bead_link_projection, set_bead_link_projections, snooze_task,
     sync_is_clean, unmark_ready_to_work, update_issue, update_issues,
-    BeadCreateRequestWire, BeadFailedCloseRecoveryEntryWire,
-    BeadFailedCloseRecoveryRequestWire, BeadFailedCloseRecoveryResultWire,
-    BeadLaunchClaimContextWire, BeadLinkProjectionMissingHolderWire,
-    BeadLinkProjectionMissingKindWire, BeadLinkProjectionOutcomeWire,
-    BeadLinkProjectionRequestWire, BeadLinkProjectionStatusWire,
-    BeadMutationOutcomeWire, BeadPreclaimAssignmentWire,
-    BeadPreclaimRollbackWire, BeadRecordReturnRequestWire,
-    BeadUpdateFieldsWire, BEAD_CREATE_WIRE_SCHEMA_VERSION,
-    CLOSED_BEAD_LAUNCH_NOTE_PREFIX,
+    with_mutation_origin, BeadCreateRequestWire,
+    BeadFailedCloseRecoveryEntryWire, BeadFailedCloseRecoveryRequestWire,
+    BeadFailedCloseRecoveryResultWire, BeadLaunchClaimContextWire,
+    BeadLinkProjectionMissingHolderWire, BeadLinkProjectionMissingKindWire,
+    BeadLinkProjectionOutcomeWire, BeadLinkProjectionRequestWire,
+    BeadLinkProjectionStatusWire, BeadMutationOutcomeWire,
+    BeadPreclaimAssignmentWire, BeadPreclaimRollbackWire,
+    BeadRecordReturnRequestWire, BeadUpdateFieldsWire,
+    BEAD_CREATE_WIRE_SCHEMA_VERSION, CLOSED_BEAD_LAUNCH_NOTE_PREFIX,
 };
 pub use read::{
     active_blocker_ids, active_blocker_ids_for_store, blocked_issues,

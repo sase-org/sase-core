@@ -255,6 +255,7 @@ impl PendingEvent {
             event_id,
             timestamp: self.timestamp,
             actor: self.actor,
+            origin: None,
             operation: self.operation,
             issue_id: self.issue_id,
             payload: self.payload,

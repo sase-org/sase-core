@@ -324,6 +324,33 @@ fn update_fast_path_reports_changed_and_unchanged_rows_in_one_commit() {
 /// load: one load, one save, and zero read-path replays per command, even
 /// when the caller passes shorthand IDs.
 #[test]
+fn update_fast_path_records_the_acting_agent() {
+    let env = crate::native::env::TestEnvGuard::new();
+    env.set("SASE_AGENT_NAME", "worker");
+    let store = seed_issues(vec![task_issue(
+        "beads-1",
+        "First task",
+        "",
+        StatusWire::Open,
+        "2026-01-01T00:00:00Z",
+    )]);
+    let outcome = execute_bead_cli(
+        &["update", "beads-1", "--title", "Renamed"].map(str::to_string),
+        std::slice::from_ref(&store.beads_dir),
+        &store.beads_dir,
+        Path::new("/repo"),
+        false,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(outcome.exit_code, 0, "{}", outcome.stderr);
+
+    let (_manifest, streams) =
+        crate::bead::jsonl::read_event_store(&store.beads_dir).unwrap();
+    assert_eq!(streams[0].events.last().unwrap().actor, "worker");
+}
+
+#[test]
 fn mutating_handlers_read_the_store_once() {
     for (verb, argv) in [
         ("open", vec!["open", "2"]),

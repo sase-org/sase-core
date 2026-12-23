@@ -259,6 +259,7 @@ fn mutable_appends_mint_stable_content_hashed_event_ids() {
                 "2026-01-01T00:01:00Z",
                 "owner@example.com",
                 &epic.id,
+                None,
             )
             .unwrap();
         }

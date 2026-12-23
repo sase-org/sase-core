@@ -278,7 +278,7 @@ impl<'de> DeserializeSeed<'de> for TouchSequenceSeed<'_> {
     }
 }
 
-fn resolve_owner(
+pub(in crate::bead) fn resolve_owner(
     query: &BeadTouchMemberQueryWire,
 ) -> Option<AgentOwnerIdentity> {
     let owner = query.owner.as_ref()?;
@@ -291,7 +291,7 @@ fn resolve_owner(
 /// Member order is significant: exact globalized and local spellings win in
 /// list order before legacy bare-local recovery is attempted for the same
 /// member, exactly like the Python loader's ordered matcher list.
-fn match_member_index(
+pub(in crate::bead) fn match_member_index(
     actor: &str,
     query: &BeadTouchMemberQueryWire,
     owner: Option<&AgentOwnerIdentity>,

@@ -971,6 +971,7 @@ fn close_event(
         event_id: event_id.to_string(),
         timestamp: timestamp.to_string(),
         actor: "test".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::IssueClosed,
         issue_id: "beads-1".to_string(),
         payload: BeadEventPayloadWire::IssueClosed {

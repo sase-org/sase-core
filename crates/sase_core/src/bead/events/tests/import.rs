@@ -31,6 +31,7 @@ fn reference_event(
         event_id: event_id.to_string(),
         timestamp: "2026-01-01T00:01:00Z".to_string(),
         actor: "owner@example.com".to_string(),
+        origin: None,
         operation,
         issue_id: "sase-1".to_string(),
         payload,
@@ -121,6 +122,7 @@ fn link_event(
         event_id: event_id.to_string(),
         timestamp: "2026-01-01T00:01:00Z".to_string(),
         actor: "owner@example.com".to_string(),
+        origin: None,
         operation,
         issue_id: "sase-1".to_string(),
         payload,
@@ -278,6 +280,7 @@ fn inbound_link_provenance_projects_bead_as_target() {
         event_id: "inbound".to_string(),
         timestamp: "2026-01-02T00:00:00Z".to_string(),
         actor: "alice".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::LinkAdded,
         issue_id: issue.id.clone(),
         payload: BeadEventPayloadWire::LinkAdded {

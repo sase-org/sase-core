@@ -22,6 +22,7 @@ fn redundant_close_is_an_exact_no_op() {
         event_id: "first-close".to_string(),
         timestamp: "2026-01-01T00:01:00Z".to_string(),
         actor: "owner@example.com".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::IssueClosed,
         issue_id: "sase-1".to_string(),
         payload: BeadEventPayloadWire::IssueClosed {
@@ -61,6 +62,7 @@ fn note_append_validation_and_rendering_are_owned_by_the_event() {
         event_id: "note".to_string(),
         timestamp: "2026-01-01T00:01:00Z".to_string(),
         actor: "agent-1".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::NoteAppended,
         issue_id: "sase-1".to_string(),
         payload: BeadEventPayloadWire::NoteAppended {
@@ -104,6 +106,7 @@ fn note_edited_rewrites_text_and_stamps_editor() {
         event_id: "note".to_string(),
         timestamp: "2026-01-01T00:01:00Z".to_string(),
         actor: "agent-1".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::NoteAppended,
         issue_id: "sase-1".to_string(),
         payload: BeadEventPayloadWire::NoteAppended {
@@ -118,6 +121,7 @@ fn note_edited_rewrites_text_and_stamps_editor() {
         event_id: "edit".to_string(),
         timestamp: "2026-01-01T00:02:00Z".to_string(),
         actor: "agent-2".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::NoteEdited,
         issue_id: "sase-1".to_string(),
         payload: BeadEventPayloadWire::NoteEdited {
@@ -172,6 +176,7 @@ fn note_removed_retracts_the_record() {
         event_id: "note".to_string(),
         timestamp: "2026-01-01T00:01:00Z".to_string(),
         actor: "agent-1".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::NoteAppended,
         issue_id: "sase-1".to_string(),
         payload: BeadEventPayloadWire::NoteAppended {
@@ -186,6 +191,7 @@ fn note_removed_retracts_the_record() {
         event_id: "remove".to_string(),
         timestamp: "2026-01-01T00:02:00Z".to_string(),
         actor: "agent-2".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::NoteRemoved,
         issue_id: "sase-1".to_string(),
         payload: BeadEventPayloadWire::NoteRemoved {
@@ -421,6 +427,7 @@ fn ready_update(
         event_id: event_id.to_string(),
         timestamp: timestamp.to_string(),
         actor: "owner@example.com".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::IssueUpdated,
         issue_id: "sase-1".to_string(),
         payload: BeadEventPayloadWire::IssueUpdated {

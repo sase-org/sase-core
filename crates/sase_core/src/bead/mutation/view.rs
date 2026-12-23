@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
 
+use super::origin::current_mutation_origin;
 use super::shared::{
     commit_staged_write, load_mutation_stream, mint_stream_event,
     new_mutation_stream,
@@ -31,7 +32,8 @@ use super::store::MutableStore;
 use crate::artifact_link::BeadLinkDirectionWire;
 use crate::bead::config::{default_config, load_config, BeadConfigWire};
 use crate::bead::events::{
-    BeadEventOperationWire, BeadEventPayloadWire, BeadEventStreamWire,
+    BeadEventOperationWire, BeadEventOriginWire, BeadEventPayloadWire,
+    BeadEventStreamWire,
 };
 use crate::bead::jsonl::{
     event_store_present, event_streams_dir, read_event_store,
@@ -91,6 +93,8 @@ pub(crate) struct MutationView {
     overlay: BTreeMap<String, Option<IssueWire>>,
     memoized: RefCell<BTreeMap<String, IssueWire>>,
     durably_written: bool,
+    /// Stamped on every event this view mints.
+    origin: Option<BeadEventOriginWire>,
 }
 
 impl MutationView {
@@ -161,6 +165,7 @@ impl MutationView {
                     overlay: BTreeMap::new(),
                     memoized: RefCell::new(BTreeMap::new()),
                     durably_written: false,
+                    origin: current_mutation_origin(),
                 }))
             }
             Ok(false) => Ok(None),
@@ -190,6 +195,7 @@ impl MutationView {
             overlay: BTreeMap::new(),
             memoized: RefCell::new(BTreeMap::new()),
             durably_written: false,
+            origin: current_mutation_origin(),
         }
     }
 
@@ -216,6 +222,7 @@ impl MutationView {
             overlay: BTreeMap::new(),
             memoized: RefCell::new(BTreeMap::new()),
             durably_written: false,
+            origin: current_mutation_origin(),
         })
     }
 
@@ -311,6 +318,11 @@ impl MutationView {
         })
     }
 
+    /// The origin this view stamps on its events, if the caller gave one.
+    pub(crate) fn origin(&self) -> Option<BeadEventOriginWire> {
+        self.origin
+    }
+
     /// Mutable access to the store config (for example the create counter).
     pub(crate) fn config_mut(
         &mut self,
@@ -353,6 +365,7 @@ impl MutationView {
         actor: &str,
     ) -> Result<Option<String>, BeadError> {
         let stream_id = self.stream_id_for_issue(issue_id)?;
+        let origin = self.origin;
         match &self.backing {
             MutationViewBacking::Cached { .. } => {
                 if !self.staged_streams.contains_key(&stream_id) {
@@ -389,6 +402,7 @@ impl MutationView {
                     })?;
                 let event_id = mint_stream_event(
                     stream, operation, payload, timestamp, actor, issue_id,
+                    origin,
                 )?;
                 Ok(Some(event_id))
             }
@@ -401,6 +415,7 @@ impl MutationView {
                 let stream = store.streams.stream_mut(&stream_id)?;
                 let event_id = mint_stream_event(
                     stream, operation, payload, timestamp, actor, issue_id,
+                    origin,
                 )?;
                 Ok(Some(event_id))
             }

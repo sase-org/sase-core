@@ -78,7 +78,7 @@ pub(super) fn handle_update(
     if args.is_empty() {
         return Ok(defer());
     }
-    let Some((raw_ids, fields)) = parse_update_args(args) else {
+    let Some((raw_ids, mut fields)) = parse_update_args(args) else {
         return Ok(defer());
     };
     if raw_ids.is_empty() {
@@ -87,6 +87,7 @@ pub(super) fn handle_update(
     if fields == BeadUpdateFieldsWire::default() {
         return Ok(error("No fields to update.\n".to_string()));
     }
+    fields.actor = close_note_author();
 
     // Raw IDs go straight into the mutation: resolution and the
     // pre-mutation snapshot happen inside its single locked load, so this

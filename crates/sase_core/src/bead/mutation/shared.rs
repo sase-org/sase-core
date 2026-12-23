@@ -12,6 +12,7 @@ use crate::bead::config::save_config;
 use crate::bead::config::BeadConfigWire;
 use crate::bead::events::mint_bead_event_id;
 use crate::bead::events::BeadEventOperationWire;
+use crate::bead::events::BeadEventOriginWire;
 use crate::bead::events::BeadEventPayloadWire;
 use crate::bead::events::BeadEventRecordWire;
 use crate::bead::events::BeadEventStreamWire;
@@ -27,10 +28,11 @@ use crate::bead::wire::IssueWire;
 /// Mint one event onto a loaded stream, preserving historical bytes.
 ///
 /// The ordinal is the stream's next position, and the event ID binds the
-/// stream, ordinal, timestamp, actor, operation, issue, and payload. This
-/// is the single minting helper for every mutation: both the cached and
-/// the replay backing mint through `MutationView::stage_event`, which
-/// calls this helper, so ordinals and event IDs match byte for byte.
+/// stream, ordinal, timestamp, actor, operation, issue, and payload. The
+/// origin is recorded beside them but never enters the ID. This is the
+/// single minting helper for every mutation: both the cached and the
+/// replay backing mint through `MutationView::stage_event`, which calls
+/// this helper, so ordinals and event IDs match byte for byte.
 pub(crate) fn mint_stream_event(
     stream: &mut BeadEventStreamWire,
     operation: BeadEventOperationWire,
@@ -38,6 +40,7 @@ pub(crate) fn mint_stream_event(
     timestamp: &str,
     actor: &str,
     issue_id: &str,
+    origin: Option<BeadEventOriginWire>,
 ) -> Result<String, BeadError> {
     let ordinal = stream.events.len() + 1;
     let event_id = mint_bead_event_id(
@@ -54,6 +57,7 @@ pub(crate) fn mint_stream_event(
         event_id,
         timestamp: timestamp.to_string(),
         actor: actor.to_string(),
+        origin,
         operation,
         issue_id: issue_id.to_string(),
         payload,

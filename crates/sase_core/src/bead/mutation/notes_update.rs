@@ -180,6 +180,14 @@ fn run_update(
 
     let event_fields = event_fields_from_update_fields(&fields)?;
     let now = fields.now.clone().unwrap_or_else(now_utc);
+    // An event with an origin must name its real writer: change tracking
+    // matches it against the reading agent. The creator stays the fallback
+    // only for callers that stamp no origin.
+    let acting = match fields.actor.as_deref().map(str::trim) {
+        Some(actor) if !actor.is_empty() => Some(actor.to_string()),
+        _ if view.origin().is_some() => Some(view.config()?.owner.clone()),
+        _ => None,
+    };
 
     let mut planned: Vec<(IssueWire, bool)> = Vec::new();
     let mut unchanged_ids = Vec::new();
@@ -281,7 +289,7 @@ fn run_update(
                 fields: event_fields.clone(),
             },
             &issue.updated_at,
-            &issue.created_by,
+            acting.as_deref().unwrap_or(&issue.created_by),
         )?
         else {
             return Ok(MutationStep::NeedsReplay);
@@ -299,7 +307,7 @@ fn run_update(
                     BeadEventOperationWire::IssueOpened,
                     BeadEventPayloadWire::IssueOpened,
                     &ancestor.updated_at,
-                    &ancestor.created_by,
+                    acting.as_deref().unwrap_or(&ancestor.created_by),
                 )?
                 else {
                     return Ok(MutationStep::NeedsReplay);

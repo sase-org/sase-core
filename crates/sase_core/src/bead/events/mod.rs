@@ -35,8 +35,8 @@ pub(super) use reduction::{
 };
 pub(super) use wire::canonical_bead_source_ref;
 pub use wire::{
-    BeadEventOperationWire, BeadEventPayloadWire, BeadEventRecordWire,
-    BeadEventStoreManifestWire, BeadEventStreamWire,
+    BeadEventOperationWire, BeadEventOriginWire, BeadEventPayloadWire,
+    BeadEventRecordWire, BeadEventStoreManifestWire, BeadEventStreamWire,
     BeadIssueUpdateEventFieldsWire, BeadSnoozeWakeCauseWire,
     BEAD_EVENT_SCHEMA_VERSION,
 };

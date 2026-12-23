@@ -89,9 +89,50 @@ pub struct BeadEventRecordWire {
     pub event_id: String,
     pub timestamp: String,
     pub actor: String,
+    /// What kind of writer made this change. Absent on every event written
+    /// before origins existed; readers infer one with
+    /// [`crate::bead::changes`]. Not part of the event ID, so adding it
+    /// changed no existing ID.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_event_origin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub origin: Option<BeadEventOriginWire>,
     pub operation: BeadEventOperationWire,
     pub issue_id: String,
     pub payload: BeadEventPayloadWire,
+}
+
+/// What kind of writer made a change, independent of the actor's name.
+///
+/// The caller decides this: core only records it. An event the host writes
+/// on an agent's behalf is `Host` even though its actor may name the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeadEventOriginWire {
+    /// A person, including a gate action that applies a person's answer.
+    Human,
+    /// An agent, acting for itself.
+    Agent,
+    /// An outside system relaying a change, such as a task-app sync.
+    Bridge,
+    /// SASE's own bookkeeping: finalizers, claims, link upkeep, repairs.
+    Host,
+}
+
+/// Read an origin, treating a value this version does not know as absent.
+///
+/// The origin only annotates an event. Failing here would make the whole
+/// store unreadable to older versions the day a new origin is added.
+fn deserialize_event_origin<'de, D>(
+    deserializer: D,
+) -> Result<Option<BeadEventOriginWire>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 impl BeadEventRecordWire {

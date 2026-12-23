@@ -37,6 +37,7 @@ fn plus_one_event(event_id: &str, reporter: &str) -> BeadEventRecordWire {
         event_id: event_id.to_string(),
         timestamp: evidence.timestamp.clone(),
         actor: reporter.to_string(),
+        origin: None,
         operation: BeadEventOperationWire::TaskPlusOneRecorded,
         issue_id: "sase-task".to_string(),
         payload: BeadEventPayloadWire::TaskPlusOneRecorded { evidence },
@@ -141,6 +142,7 @@ fn issue_removed_event(
         event_id,
         timestamp: timestamp.to_string(),
         actor: actor.to_string(),
+        origin: None,
         operation: BeadEventOperationWire::IssueRemoved,
         issue_id: issue_id.to_string(),
         payload,
@@ -673,6 +675,7 @@ fn note_event(
         event_id: event_id.to_string(),
         timestamp: timestamp.to_string(),
         actor: "owner@example.com".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::NoteAppended,
         issue_id: "sase-165".to_string(),
         payload: BeadEventPayloadWire::NoteAppended {
@@ -809,4 +812,63 @@ fn conflicting_shared_order_prefers_upstream() {
 
     let merged = merge_bead_event_streams(&base, &ours, &theirs).unwrap();
     assert_eq!(&merged.events[..theirs.events.len()], &theirs.events);
+}
+
+#[test]
+fn merging_and_relocating_keep_each_events_origin() {
+    let created = |title: &str, origin| {
+        let mut issue = task_issue();
+        issue.title = title.to_string();
+        let mut event = PendingEvent::created(&issue)
+            .into_record("sase-task", 1)
+            .unwrap();
+        event.origin = origin;
+        event
+    };
+    let stream = |events| BeadEventStreamWire {
+        stream_id: "sase-task".to_string(),
+        root_issue_id: "sase-task".to_string(),
+        events,
+    };
+    let base = stream(vec![created("Task", None)]);
+    let mut ours = base.clone();
+    ours.events.push(BeadEventRecordWire {
+        origin: Some(BeadEventOriginWire::Agent),
+        ..plus_one_event("ours", "agent-a")
+    });
+    let mut theirs = base.clone();
+    theirs.events.push(BeadEventRecordWire {
+        origin: Some(BeadEventOriginWire::Bridge),
+        ..plus_one_event("theirs", "agent-b")
+    });
+    let merged = merge_bead_event_streams(&base, &ours, &theirs).unwrap();
+    assert_eq!(
+        merged
+            .events
+            .iter()
+            .map(|event| (event.event_id.as_str(), event.origin))
+            .skip(1)
+            .collect::<Vec<_>>(),
+        [
+            ("ours", Some(BeadEventOriginWire::Agent)),
+            ("theirs", Some(BeadEventOriginWire::Bridge)),
+        ]
+    );
+
+    // Two clones minted the same ID: the local bead moves, origin intact.
+    let outcome = merge_bead_event_streams_with_relocation(
+        &stream(Vec::new()),
+        &stream(vec![created("Mine", Some(BeadEventOriginWire::Human))]),
+        &stream(vec![created("Theirs", Some(BeadEventOriginWire::Host))]),
+        Some("sase-moved"),
+    )
+    .unwrap();
+    assert_eq!(
+        outcome.relocated.unwrap().events[0].origin,
+        Some(BeadEventOriginWire::Human)
+    );
+    assert_eq!(
+        outcome.merged.events[0].origin,
+        Some(BeadEventOriginWire::Host)
+    );
 }

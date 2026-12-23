@@ -158,6 +158,11 @@ pub struct BeadUpdateFieldsWire {
     pub is_ready_to_work: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_type_fields: Option<BTreeMap<String, String>>,
+    /// Who is making the edit. Absent (every released client) records the
+    /// bead's creator, as updates always have; a caller that stamps an
+    /// origin gets the store owner instead, exactly as close and open do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
     #[serde(default)]
     pub now: Option<String>,
 }

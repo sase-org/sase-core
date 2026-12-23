@@ -1087,6 +1087,7 @@ mod tests {
                 event_id: format!("{id}:1"),
                 timestamp: "2026-01-01T00:00:00Z".to_string(),
                 actor: "test".to_string(),
+                origin: None,
                 operation: BeadEventOperationWire::IssueCreated,
                 issue_id: id.to_string(),
                 payload: BeadEventPayloadWire::IssueCreated { issue },
@@ -1302,6 +1303,7 @@ mod tests {
             event_id: format!("{}:{event_number}", stream.stream_id),
             timestamp: timestamp.to_string(),
             actor: "test".to_string(),
+            origin: None,
             operation: BeadEventOperationWire::NoteAppended,
             issue_id: stream.stream_id.clone(),
             payload: BeadEventPayloadWire::NoteAppended {
@@ -1591,6 +1593,7 @@ mod tests {
             event_id: "sase-lg:2".to_string(),
             timestamp: "2026-01-02T00:00:00Z".to_string(),
             actor: "test".to_string(),
+            origin: None,
             operation: BeadEventOperationWire::NoteAppended,
             issue_id: "sase-lg".to_string(),
             payload: BeadEventPayloadWire::NoteAppended {

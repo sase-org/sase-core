@@ -170,6 +170,7 @@ fn issue_closed_without_closed_by_round_trips_byte_identically() {
         event_id: "e-1".to_string(),
         timestamp: "2026-01-01T00:00:00Z".to_string(),
         actor: "creator-agent".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::IssueClosed,
         issue_id: "sase-1".to_string(),
         payload,
@@ -184,6 +185,7 @@ fn issue_closed_rejects_a_blank_closed_by() {
         event_id: "e-1".to_string(),
         timestamp: "2026-01-01T00:00:00Z".to_string(),
         actor: "closer-agent".to_string(),
+        origin: None,
         operation: BeadEventOperationWire::IssueClosed,
         issue_id: "sase-1".to_string(),
         payload: BeadEventPayloadWire::IssueClosed {
@@ -238,4 +240,38 @@ fn issue_created_events_carry_the_phase_commit_opt_out_and_default_old_ones() {
     assert!(!issue.expect_commit);
     let reencoded = serde_json::to_value(&issue).unwrap();
     assert_eq!(reencoded["expect_commit"], serde_json::json!(false));
+}
+
+#[test]
+fn an_origin_is_omitted_when_absent_and_ignored_when_unknown() {
+    let stamped = serde_json::json!({
+        "schema_version": BEAD_EVENT_SCHEMA_VERSION,
+        "event_id": "sase-1:000002:issue_opened:sase-1:hash",
+        "timestamp": "2026-01-02T00:00:00Z",
+        "actor": "owner@example.com",
+        "origin": "human",
+        "operation": "issue_opened",
+        "issue_id": "sase-1",
+        "payload": {"kind": "issue_opened"},
+    });
+    let event: BeadEventRecordWire =
+        serde_json::from_value(stamped.clone()).unwrap();
+    assert_eq!(event.origin, Some(BeadEventOriginWire::Human));
+    assert_eq!(serde_json::to_value(&event).unwrap(), stamped);
+
+    let mut unstamped = stamped.clone();
+    unstamped.as_object_mut().unwrap().remove("origin");
+    let event: BeadEventRecordWire =
+        serde_json::from_value(unstamped.clone()).unwrap();
+    assert_eq!(event.origin, None);
+    assert_eq!(serde_json::to_value(&event).unwrap(), unstamped);
+
+    // A later version's origin must not make the store unreadable here.
+    for unknown in [serde_json::json!("satellite"), serde_json::json!(7)] {
+        let mut later = stamped.clone();
+        later["origin"] = unknown;
+        let event: BeadEventRecordWire = serde_json::from_value(later).unwrap();
+        assert_eq!(event.origin, None);
+        event.validate().unwrap();
+    }
 }

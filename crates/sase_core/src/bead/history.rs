@@ -56,17 +56,25 @@ pub fn bead_history(
     beads_dir: &Path,
     issue_id: &str,
 ) -> Result<BeadHistoryWire, BeadError> {
-    // Lineage lane first: the target lineage's stream files replay exactly
-    // like the full store when the closure proves complete, at a fraction
-    // of the parse cost. Anything unproven reads every stream instead.
+    history_from_streams(&read_issue_streams(beads_dir, issue_id)?, issue_id)
+}
+
+/// Read the streams needed to replay one bead.
+///
+/// Lineage lane first: the target lineage's stream files replay exactly
+/// like the full store when the closure proves complete, at a fraction
+/// of the parse cost. Anything unproven reads every stream instead.
+pub(in crate::bead) fn read_issue_streams(
+    beads_dir: &Path,
+    issue_id: &str,
+) -> Result<Vec<BeadEventStreamWire>, BeadError> {
     if let Some(files) =
         super::read_model::lineage_history_streams(beads_dir, issue_id)?
     {
-        let streams = read_lineage_streams(&files)?;
-        return history_from_streams(&streams, issue_id);
+        return read_lineage_streams(&files);
     }
     let (_manifest, streams) = read_event_store(beads_dir)?;
-    history_from_streams(&streams, issue_id)
+    Ok(streams)
 }
 
 /// Parse one history lane's stream files with the full read's semantics:
@@ -421,6 +429,7 @@ mod tests {
             event_id: event_id.to_string(),
             timestamp: timestamp.to_string(),
             actor: "agent".to_string(),
+            origin: None,
             operation,
             issue_id: issue_id.to_string(),
             payload,

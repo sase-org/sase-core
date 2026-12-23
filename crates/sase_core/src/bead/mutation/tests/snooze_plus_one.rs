@@ -396,6 +396,7 @@ fn a_store_bricked_by_a_close_over_a_snooze_loads_again() {
         "2026-01-02T00:00:00Z",
         "owner",
         &task_id,
+        None,
     )
     .unwrap();
     write_event_store(&beads_dir, store.streams.all()).unwrap();
@@ -426,6 +427,7 @@ fn an_invalid_derived_state_leaves_the_event_streams_untouched() {
         "2026-01-02T00:00:00Z",
         "owner",
         &task_id,
+        None,
     )
     .unwrap();
     // A non-snoozed issue that still carries snooze metadata: the derived

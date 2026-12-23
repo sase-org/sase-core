@@ -505,6 +505,7 @@ fn bead_mutation_bindings_preserve_changed_and_epic_preclaim() {
             Some("2026-01-01T00:02:00Z".to_string()),
             None,
             None,
+            None,
         )
         .unwrap();
         assert!(py_to_json_value(first.bind(py)).unwrap()["changed"]
@@ -519,6 +520,7 @@ fn bead_mutation_bindings_preserve_changed_and_epic_preclaim() {
             Some("2026-01-01T00:03:00Z".to_string()),
             None,
             None,
+            None,
         )
         .unwrap();
         let repeated = py_to_json_value(repeated.bind(py)).unwrap();
@@ -531,6 +533,7 @@ fn bead_mutation_bindings_preserve_changed_and_epic_preclaim() {
             &phase.id,
             "worker",
             Some("2026-01-01T00:04:00Z".to_string()),
+            None,
         )
         .unwrap();
         let retained = py_to_json_value(retained.bind(py)).unwrap();
@@ -546,7 +549,8 @@ fn bead_mutation_bindings_preserve_changed_and_epic_preclaim() {
         )
         .unwrap();
         let fields = fields.bind(py).downcast::<PyDict>().unwrap();
-        let unchanged = py_bead_update(py, path, &phase.id, fields).unwrap();
+        let unchanged =
+            py_bead_update(py, path, &phase.id, fields, None).unwrap();
         assert!(!py_to_json_value(unchanged.bind(py)).unwrap()["changed"]
             .as_bool()
             .unwrap());
@@ -567,6 +571,7 @@ fn bead_mutation_bindings_preserve_changed_and_epic_preclaim() {
             &assignments,
             Some("land".to_string()),
             Some("2026-01-01T00:06:00Z".to_string()),
+            None,
         )
         .unwrap();
         let preclaimed = py_to_json_value(preclaimed.bind(py)).unwrap();
@@ -642,6 +647,7 @@ fn bead_claim_for_agent_launch_attaches_or_refuses_closed_beads() {
             Some("2026-01-01T00:05:00Z".to_string()),
             Some("2026-01-01T00:04:00Z".to_string()),
             Some("20260101_000400".to_string()),
+            None,
         )
         .unwrap();
         let attached = py_to_json_value(attached.bind(py)).unwrap();
@@ -664,6 +670,7 @@ fn bead_claim_for_agent_launch_attaches_or_refuses_closed_beads() {
             Some("2026-01-01T00:06:00Z".to_string()),
             Some("2026-01-01T00:02:30Z".to_string()),
             Some("20260101_000230".to_string()),
+            None,
         )
         .unwrap_err();
         let message = queued.to_string();
@@ -725,7 +732,8 @@ fn bead_update_binding_preserves_resolution_presence_semantics() {
         )
         .unwrap();
         let omitted = omitted.bind(py).downcast::<PyDict>().unwrap();
-        let result = py_bead_update(py, path, &issue.id, omitted).unwrap();
+        let result =
+            py_bead_update(py, path, &issue.id, omitted, None).unwrap();
         let result = py_to_json_value(result.bind(py)).unwrap();
         assert_eq!(result["issue"]["resolution"], json!("done"));
 
@@ -738,7 +746,7 @@ fn bead_update_binding_preserves_resolution_presence_semantics() {
         )
         .unwrap();
         let clear = clear.bind(py).downcast::<PyDict>().unwrap();
-        let result = py_bead_update(py, path, &issue.id, clear).unwrap();
+        let result = py_bead_update(py, path, &issue.id, clear, None).unwrap();
         let result = py_to_json_value(result.bind(py)).unwrap();
         assert!(result["issue"].get("resolution").is_none());
 
@@ -751,7 +759,7 @@ fn bead_update_binding_preserves_resolution_presence_semantics() {
         )
         .unwrap();
         let set = set.bind(py).downcast::<PyDict>().unwrap();
-        let result = py_bead_update(py, path, &issue.id, set).unwrap();
+        let result = py_bead_update(py, path, &issue.id, set, None).unwrap();
         let result = py_to_json_value(result.bind(py)).unwrap();
         assert_eq!(result["issue"]["resolution"], json!("superseded"));
     });
@@ -813,6 +821,7 @@ fn bead_update_many_binding_applies_batch_and_reports_unchanged() {
             path,
             vec![first.id.clone(), second.id.clone()],
             fields,
+            None,
         )
         .unwrap();
         let first_call = py_to_json_value(first_call.bind(py)).unwrap();
@@ -830,6 +839,7 @@ fn bead_update_many_binding_applies_batch_and_reports_unchanged() {
             path,
             vec![first.id.clone(), second.id.clone()],
             fields,
+            None,
         )
         .unwrap();
         let repeat_call = py_to_json_value(repeat_call.bind(py)).unwrap();
@@ -872,6 +882,7 @@ fn bead_plus_one_binding_exports_structured_atomic_result() {
             "reproduced",
             Some(vec!["research:202608/repro.md".to_string()]),
             Some("2026-01-02T00:00:00Z".to_string()),
+            None,
             None,
             None,
         )
@@ -931,6 +942,7 @@ fn bead_note_edit_and_remove_bindings_round_trip() {
             Some("agent-2".to_string()),
             Some("2026-01-01T00:02:00Z".to_string()),
             None,
+            None,
         )
         .unwrap();
         let edited = py_to_json_value(edited.bind(py)).unwrap();
@@ -944,6 +956,7 @@ fn bead_note_edit_and_remove_bindings_round_trip() {
             &note_id,
             Some("agent-2".to_string()),
             Some("2026-01-01T00:03:00Z".to_string()),
+            None,
         )
         .unwrap();
         let removed = py_to_json_value(removed.bind(py)).unwrap();
@@ -958,6 +971,7 @@ fn bead_note_edit_and_remove_bindings_round_trip() {
             &issue.id,
             &note_id,
             "too late",
+            None,
             None,
             None,
             None,
@@ -1014,6 +1028,7 @@ fn bead_snooze_bindings_round_trip_the_whole_lifecycle() {
             "waiting on upstream",
             "owner",
             Some("2026-01-01T00:02:00Z".to_string()),
+            None,
         )
         .unwrap();
         let snoozed = py_to_json_value(snoozed.bind(py)).unwrap();
@@ -1027,6 +1042,7 @@ fn bead_snooze_bindings_round_trip_the_whole_lifecycle() {
             &task.id,
             "owner",
             Some("2026-01-02T00:00:00Z".to_string()),
+            None,
         )
         .unwrap();
         let canceled = py_to_json_value(canceled.bind(py)).unwrap();
@@ -1671,6 +1687,7 @@ fn bead_remove_many_binding_is_exported_and_removes_multiple_roots() {
             py,
             beads_dir.to_str().unwrap(),
             vec!["beads-2".to_string(), "beads-1".to_string()],
+            None,
         )
         .unwrap();
         let value = py_to_json_value(result.bind(py)).unwrap();
@@ -1782,7 +1799,8 @@ fn bead_create_binding_round_trips_task_type_and_fields() {
         .unwrap();
         let request = request.bind(py).downcast::<PyDict>().unwrap();
         let created =
-            py_bead_create(py, beads_dir.to_str().unwrap(), request).unwrap();
+            py_bead_create(py, beads_dir.to_str().unwrap(), request, None)
+                .unwrap();
         let value = py_to_json_value(created.bind(py)).unwrap();
         assert_eq!(value["issue"]["task_type"], "flake");
         assert_eq!(
@@ -1808,7 +1826,7 @@ fn bead_create_binding_round_trips_the_phase_commit_opt_out() {
         let create = |request: serde_json::Value| {
             let request = json_value_to_py(py, &request).unwrap();
             let request = request.bind(py).downcast::<PyDict>().unwrap();
-            py_bead_create(py, path, request)
+            py_bead_create(py, path, request, None)
                 .map(|created| py_to_json_value(created.bind(py)).unwrap())
         };
         let epic = create(json!({
@@ -1887,7 +1905,8 @@ fn bead_create_binding_round_trips_delegated_parent_close_stamp() {
         .unwrap();
         let request = request.bind(py).downcast::<PyDict>().unwrap();
         let created =
-            py_bead_create(py, beads_dir.to_str().unwrap(), request).unwrap();
+            py_bead_create(py, beads_dir.to_str().unwrap(), request, None)
+                .unwrap();
         let value = py_to_json_value(created.bind(py)).unwrap();
         assert_eq!(value["issue"]["close_on_delegated_child"], json!(true));
 
@@ -1902,7 +1921,8 @@ fn bead_create_binding_round_trips_delegated_parent_close_stamp() {
         )
         .unwrap();
         let fields = fields.bind(py).downcast::<PyDict>().unwrap();
-        py_bead_update(py, beads_dir.to_str().unwrap(), id, fields).unwrap();
+        py_bead_update(py, beads_dir.to_str().unwrap(), id, fields, None)
+            .unwrap();
         let shown = py_bead_show(py, beads_dir.to_str().unwrap(), id).unwrap();
         let shown = py_to_json_value(shown.bind(py)).unwrap();
         assert_eq!(shown["close_on_delegated_child"], json!(true));
@@ -1932,7 +1952,7 @@ fn bead_create_binding_round_trips_creation_reason() {
         )
         .unwrap();
         let request = request.bind(py).downcast::<PyDict>().unwrap();
-        let created = py_bead_create(py, path, request).unwrap();
+        let created = py_bead_create(py, path, request, None).unwrap();
         let value = py_to_json_value(created.bind(py)).unwrap();
         assert_eq!(
             value["issue"]["creation_reason"],
@@ -1959,7 +1979,7 @@ fn bead_create_binding_round_trips_creation_reason() {
         )
         .unwrap();
         let legacy = legacy.bind(py).downcast::<PyDict>().unwrap();
-        let created = py_bead_create(py, path, legacy).unwrap();
+        let created = py_bead_create(py, path, legacy, None).unwrap();
         let value = py_to_json_value(created.bind(py)).unwrap();
         assert!(value["issue"].get("creation_reason").is_none());
 
@@ -1976,7 +1996,7 @@ fn bead_create_binding_round_trips_creation_reason() {
             )
             .unwrap();
             let bad = bad.bind(py).downcast::<PyDict>().unwrap();
-            let error = py_bead_create(py, path, bad).unwrap_err();
+            let error = py_bead_create(py, path, bad, None).unwrap_err();
             assert!(
                 error.to_string().contains("cannot be empty or blank"),
                 "{error}"
@@ -1993,7 +2013,7 @@ fn bead_create_binding_round_trips_creation_reason() {
         )
         .unwrap();
         let bad = bad.bind(py).downcast::<PyDict>().unwrap();
-        let error = py_bead_create(py, path, bad).unwrap_err();
+        let error = py_bead_create(py, path, bad, None).unwrap_err();
         assert!(error.to_string().contains("at most"), "{error}");
     });
 }
@@ -2073,6 +2093,7 @@ fn bead_set_link_projections_binding_is_registered_and_projects_batch() {
             py,
             beads_dir.to_str().unwrap(),
             &requests,
+            None,
         )
         .unwrap();
         let value = py_to_json_value(result.bind(py)).unwrap();
@@ -2108,8 +2129,9 @@ fn bead_set_link_projections_binding_rejects_invalid_request_dicts() {
     Python::with_gil(|py| {
         let requests = PyList::empty_bound(py);
         append_json(py, &requests, json!("not-a-dict"));
-        let error = py_bead_set_link_projections(py, "/tmp/beads", &requests)
-            .unwrap_err();
+        let error =
+            py_bead_set_link_projections(py, "/tmp/beads", &requests, None)
+                .unwrap_err();
         assert!(error.is_instance_of::<PyValueError>(py));
         assert!(error.to_string().contains(
             "requests[0] is not a valid BeadLinkProjectionRequestWire dict"
@@ -2128,8 +2150,9 @@ fn bead_set_link_projections_binding_rejects_invalid_request_dicts() {
                 "operation_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             }),
         );
-        let error = py_bead_set_link_projections(py, "/tmp/beads", &requests)
-            .unwrap_err();
+        let error =
+            py_bead_set_link_projections(py, "/tmp/beads", &requests, None)
+                .unwrap_err();
         assert!(error.is_instance_of::<PyValueError>(py));
         let message = error.to_string();
         assert!(
@@ -2185,6 +2208,7 @@ fn bead_set_link_projections_binding_surfaces_core_validation() {
             py,
             beads_dir.to_str().unwrap(),
             &requests,
+            None,
         )
         .unwrap_err();
         assert!(error.is_instance_of::<PyValueError>(py));
@@ -2360,6 +2384,7 @@ fn bead_close_binding_stamps_the_supplied_author_on_the_close_event() {
             Some("worker".to_string()),
             None,
             None,
+            None,
         )
         .unwrap();
     });
@@ -2432,6 +2457,7 @@ fn failed_close_recovery_binding_round_trips_provenance_and_failure_facts() {
             Some("worker.agent".to_string()),
             None,
             Some(close_provenance),
+            None,
         )
         .unwrap();
         let close = py_to_json_value(close.bind(py)).unwrap();
@@ -2460,6 +2486,7 @@ fn failed_close_recovery_binding_round_trips_provenance_and_failure_facts() {
             py,
             beads_dir.to_str().unwrap(),
             &request,
+            None,
         )
         .unwrap();
         let recovered = py_to_json_value(recovered.bind(py)).unwrap();
@@ -2530,6 +2557,7 @@ fn bead_attachment_bindings_round_trip() {
             Some("agent-1".to_string()),
             Some("2026-01-01T00:01:00Z".to_string()),
             Some(attachments),
+            None,
         )
         .unwrap();
         let noted = py_to_json_value(noted.bind(py)).unwrap();
@@ -2618,6 +2646,7 @@ fn bead_record_return_binding_round_trips_and_validates() {
             beads_dir.to_str().unwrap(),
             &phase.id,
             &request,
+            None,
         )
         .unwrap();
         let recorded = py_to_json_value(recorded.bind(py)).unwrap();
@@ -2645,6 +2674,7 @@ fn bead_record_return_binding_round_trips_and_validates() {
             beads_dir.to_str().unwrap(),
             &phase.id,
             &bad,
+            None,
         )
         .unwrap_err();
         assert!(error.to_string().contains("exactly one of evidence"));
@@ -2695,7 +2725,8 @@ fn bead_update_binding_exposes_close_requires_return_prefix() {
         )
         .unwrap();
         let fields = fields.bind(py).downcast::<PyDict>().unwrap();
-        let error = py_bead_update(py, path, &phase.id, fields).unwrap_err();
+        let error =
+            py_bead_update(py, path, &phase.id, fields, None).unwrap_err();
         let text = error.to_string();
         assert!(
             text.contains("close_requires_return"),
@@ -2758,6 +2789,7 @@ fn bead_active_blocker_ids_binding_reports_open_closed_and_missing_targets() {
             Some("owner".to_string()),
             None,
             None,
+            None,
         )
         .unwrap();
 
@@ -2814,7 +2846,7 @@ fn bead_create_binding_round_trips_initial_attachments() {
         )
         .unwrap();
         let request = request.bind(py).downcast::<PyDict>().unwrap();
-        let created = py_bead_create(py, path, request).unwrap();
+        let created = py_bead_create(py, path, request, None).unwrap();
         let value = py_to_json_value(created.bind(py)).unwrap();
         assert_eq!(
             value["issue"]["notes"][0]["attachments"][0]["name"],
@@ -2839,7 +2871,7 @@ fn bead_create_binding_round_trips_initial_attachments() {
         )
         .unwrap();
         let bad = bad.bind(py).downcast::<PyDict>().unwrap();
-        let error = py_bead_create(py, path, bad).unwrap_err();
+        let error = py_bead_create(py, path, bad, None).unwrap_err();
         assert!(error.to_string().contains("require note text"), "{error}");
 
         // A released client omits the field and keeps the legacy behavior.
@@ -2853,7 +2885,7 @@ fn bead_create_binding_round_trips_initial_attachments() {
         )
         .unwrap();
         let legacy = legacy.bind(py).downcast::<PyDict>().unwrap();
-        let created = py_bead_create(py, path, legacy).unwrap();
+        let created = py_bead_create(py, path, legacy, None).unwrap();
         let value = py_to_json_value(created.bind(py)).unwrap();
         let notes = value["issue"]
             .get("notes")
