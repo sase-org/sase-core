@@ -21,6 +21,9 @@ use super::reduce::{
     sort_windows, RollupRow, SampleRow, SeriesMeta, SeriesRangeInput,
     WindowReduceInput,
 };
+use super::retraction::{
+    rejoin_split_cycles, Retraction, StandingReadings, RETRACTION_SECONDS,
+};
 use super::schema::{
     provider_usage_history_path, read_meta_f64, read_meta_u32, BUSY_TIMEOUT,
     PROVIDER_USAGE_HISTORY_SCHEMA_VERSION,
@@ -172,17 +175,18 @@ pub fn query_provider_usage_stats(
     let global_history_started_ts =
         load_global_earliest_ts(&conn)?.or(meta_earliest_ts);
 
-    let filtered_series: Vec<SeriesMeta> = all_series
+    let (filtered_series, unselected_series): (Vec<_>, Vec<_>) = all_series
         .into_iter()
         .filter(|series| {
             provider_filter
                 .as_ref()
                 .is_none_or(|set| set.contains(&series.provider))
-                && window_filter
-                    .as_ref()
-                    .is_none_or(|set| set.contains(&series.window_key))
         })
-        .collect();
+        .partition(|series| {
+            window_filter
+                .as_ref()
+                .is_none_or(|set| set.contains(&series.window_key))
+        });
 
     let mut window_earliest_map: BTreeMap<(String, String), f64> =
         BTreeMap::new();
@@ -227,13 +231,25 @@ pub fn query_provider_usage_stats(
         String,
         BTreeMap<String, Vec<(SeriesMeta, SeriesRangeInput)>>,
     > = BTreeMap::new();
-    for series in filtered_series {
-        let range_input = load_series_range_input(
+    let mut retractions: Vec<Retraction> = Vec::new();
+    // Provider events cover every window, selected or not.
+    for series in &unselected_series {
+        let (_, retracted) = load_standing_samples(
             &conn,
             series.series_id,
             effective_start_ts,
             effective_end_ts,
         )?;
+        retractions.extend(retracted);
+    }
+    for series in filtered_series {
+        let (range_input, retracted) = load_series_range_input(
+            &conn,
+            series.series_id,
+            effective_start_ts,
+            effective_end_ts,
+        )?;
+        retractions.extend(retracted);
         let provider = series.provider.clone();
         let window_key = series.window_key.clone();
         series_by_provider_window
@@ -276,6 +292,7 @@ pub fn query_provider_usage_stats(
             &provider_name,
             effective_start_ts,
             effective_end_ts,
+            &retractions,
         )?;
         let mut live_windows_map: BTreeMap<String, &UsagePublicWindowWire> =
             BTreeMap::new();
@@ -306,12 +323,7 @@ pub fn query_provider_usage_stats(
             let has_in_range_events = events
                 .iter()
                 .any(|event| event.window_key.as_deref() == Some(window_key));
-            let cycles = load_window_cycles(
-                &conn,
-                series_list,
-                effective_start_ts,
-                effective_end_ts,
-            )?;
+            let cycles = window_cycles(series_list);
             let has_in_range_cycles = !cycles.is_empty();
             if has_in_range_data || has_in_range_events || has_in_range_cycles {
                 has_any_window_history = true;
@@ -645,39 +657,25 @@ fn load_series_earliest_ts(
     .map(Option::flatten)
 }
 
+/// Load one series' range, and the runs in it that the provider took back.
 fn load_series_range_input(
     conn: &Connection,
     series_id: i64,
     effective_start_ts: f64,
     effective_end_ts: f64,
-) -> Result<SeriesRangeInput, ProviderUsageStatsError> {
-    let prior = load_prior_samples(conn, series_id, effective_start_ts)?;
+) -> Result<(SeriesRangeInput, Vec<Retraction>), ProviderUsageStatsError> {
+    let (mut standing, retractions) = load_standing_samples(
+        conn,
+        series_id,
+        effective_start_ts,
+        effective_end_ts,
+    )?;
     let raw_started_ts = conn
         .query_row(
             "SELECT MIN(observed_at) FROM usage_samples WHERE series_id = ?1",
             [series_id],
             |row| row.get(0),
         )
-        .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
-
-    let mut sample_stmt = conn
-        .prepare(
-            "SELECT series_id, observed_at, used_percent, resets_at,
-                    period_start, duration_seconds, vendor_state, source
-             FROM usage_samples
-             WHERE series_id = ?1
-               AND observed_at >= ?2
-               AND observed_at < ?3
-             ORDER BY observed_at ASC",
-        )
-        .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
-    let samples = sample_stmt
-        .query_map(
-            params![series_id, effective_start_ts, effective_end_ts],
-            decode_sample_row,
-        )
-        .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?
-        .collect::<Result<Vec<_>, _>>()
         .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
 
     let mut rollup_stmt = conn
@@ -714,28 +712,54 @@ fn load_series_range_input(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
 
-    let (active_cycle, active_cycle_last_sample) =
-        load_active_cycle_at_end(conn, series_id, effective_end_ts, &samples)?;
+    let mut cycles = Vec::new();
+    let mut active_cycle = None;
+    let mut active_cycle_last_sample = None;
+    for stored in rejoin_split_cycles(
+        load_stored_cycles(conn, series_id, effective_end_ts)?,
+        &standing,
+    ) {
+        if stored.first_observed_ts >= effective_end_ts {
+            continue;
+        }
+        (active_cycle, active_cycle_last_sample) = if stored.last_observed_ts
+            < effective_end_ts
+        {
+            (Some(stored), standing.last().cloned())
+        } else {
+            reconstruct_cycle_up_to(conn, series_id, &stored, effective_end_ts)?
+        };
+        cycles.extend(active_cycle.clone().filter(|cycle| {
+            cycle.actual_reset_ts.unwrap_or(cycle.last_observed_ts)
+                >= effective_start_ts
+        }));
+    }
 
-    Ok(SeriesRangeInput {
-        prior,
+    let samples = standing.split_off(
+        standing.partition_point(|s| s.observed_at < effective_start_ts),
+    );
+    let input = SeriesRangeInput {
+        prior: standing,
         raw_started_ts,
         samples,
         rollups,
+        cycles,
         active_cycle,
         active_cycle_last_sample,
-    })
+    };
+    Ok((input, retractions))
 }
 
-/// Load raw samples before the range, back to where the running peak began.
+/// Read one series' samples before `end_ts` back until `is_enough`.
 ///
-/// Stored cycle boundaries can be mere reset-time revisions, so a per-cycle
-/// maximum could miss the peak; only the samples themselves say where it began.
-fn load_prior_samples(
+/// Every raw sample a query uses comes through here, so that none of them is a
+/// reading the provider took back. The samples returned run oldest first.
+fn read_standing_samples(
     conn: &Connection,
     series_id: i64,
-    effective_start_ts: f64,
-) -> Result<Vec<SampleRow>, ProviderUsageStatsError> {
+    end_ts: f64,
+    mut is_enough: impl FnMut(&[SampleRow]) -> bool,
+) -> Result<(Vec<SampleRow>, Vec<Retraction>), ProviderUsageStatsError> {
     let mut stmt = conn
         .prepare(
             "SELECT series_id, observed_at, used_percent, resets_at,
@@ -745,75 +769,90 @@ fn load_prior_samples(
              ORDER BY observed_at DESC",
         )
         .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
+    // A run may begin inside the range and be taken back just after it.
     let rows = stmt
-        .query_map(params![series_id, effective_start_ts], decode_sample_row)
+        .query_map(
+            params![series_id, end_ts + RETRACTION_SECONDS],
+            decode_sample_row,
+        )
         .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
-    let mut samples: Vec<SampleRow> = Vec::new();
+    let mut readings = StandingReadings::default();
     for row in rows {
-        let older = row.map_err(|error| {
+        readings.push_older(row.map_err(|error| {
             ProviderUsageStatsError::Sqlite(error.to_string())
-        })?;
-        if samples
-            .last()
-            .is_some_and(|newer| burn_peak_restarts(&older, newer))
-        {
+        })?);
+        if is_enough(readings.newest_first()) {
             break;
         }
-        samples.push(older);
     }
-    samples.reverse();
-    Ok(samples)
+    let (mut standing, retractions) = readings.into_oldest_first();
+    standing.truncate(standing.partition_point(|s| s.observed_at < end_ts));
+    Ok((standing, retractions))
 }
 
-fn load_active_cycle_at_end(
+/// Load samples through the range end, back to where the running peak began.
+///
+/// Stored cycle boundaries can be mere reset-time revisions, so a per-cycle
+/// maximum could miss the peak; only the samples themselves say where it began.
+fn load_standing_samples(
+    conn: &Connection,
+    series_id: i64,
+    effective_start_ts: f64,
+    effective_end_ts: f64,
+) -> Result<(Vec<SampleRow>, Vec<Retraction>), ProviderUsageStatsError> {
+    let mut peak_began: Option<f64> = None;
+    let (mut standing, retractions) = read_standing_samples(
+        conn,
+        series_id,
+        effective_end_ts,
+        |newest_first| {
+            let [.., newer, older] = newest_first else {
+                return false;
+            };
+            // Dropping a run can remove the reading where the peak seemed to
+            // begin, which leaves the reading after the run to judge again.
+            if peak_began.is_none_or(|ts| ts <= newer.observed_at) {
+                peak_began = (newer.observed_at < effective_start_ts
+                    && burn_peak_restarts(older, newer))
+                .then_some(newer.observed_at);
+            }
+            // Until the readings span a whole run, it may still be dropped.
+            peak_began
+                .is_some_and(|ts| ts - older.observed_at >= RETRACTION_SECONDS)
+        },
+    )?;
+    if let Some(ts) = peak_began {
+        standing.drain(..standing.partition_point(|s| s.observed_at < ts));
+    }
+    Ok((standing, retractions))
+}
+
+/// Load stored cycles oldest first, including one that a run at the range end
+/// may have split just after it.
+fn load_stored_cycles(
     conn: &Connection,
     series_id: i64,
     effective_end_ts: f64,
-    in_range_samples: &[SampleRow],
-) -> Result<
-    (Option<UsageStatsCycleWire>, Option<SampleRow>),
-    ProviderUsageStatsError,
-> {
-    let latest_cycle = conn
-        .query_row(
+) -> Result<Vec<UsageStatsCycleWire>, ProviderUsageStatsError> {
+    let mut stmt = conn
+        .prepare(
             "SELECT cycle_start_ts, expected_reset_ts, actual_reset_ts,
                     first_observed_ts, last_observed_ts, sample_count,
                     start_used_percent, peak_used_percent, end_used_percent,
                     burned_pp, first_exhausted_ts, max_jump_pp, reset_kind
              FROM usage_cycles
              WHERE series_id = ?1 AND first_observed_ts < ?2
-             ORDER BY cycle_start_ts DESC
-             LIMIT 1",
-            params![series_id, effective_end_ts],
+             ORDER BY cycle_start_ts ASC",
+        )
+        .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
+    let rows = stmt
+        .query_map(
+            params![series_id, effective_end_ts + RETRACTION_SECONDS],
             decode_cycle_row,
         )
-        .optional()
         .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
-
-    let Some(cycle) = latest_cycle else {
-        return Ok((None, None));
-    };
-
-    if cycle.last_observed_ts < effective_end_ts {
-        let last_sample = in_range_samples.last().cloned().or_else(|| {
-            conn.query_row(
-                "SELECT series_id, observed_at, used_percent, resets_at,
-                            period_start, duration_seconds, vendor_state, source
-                     FROM usage_samples
-                     WHERE series_id = ?1 AND observed_at < ?2
-                     ORDER BY observed_at DESC
-                     LIMIT 1",
-                params![series_id, effective_end_ts],
-                decode_sample_row,
-            )
-            .optional()
-            .ok()
-            .flatten()
-        });
-        return Ok((Some(cycle), last_sample));
-    }
-
-    reconstruct_cycle_up_to(conn, series_id, &cycle, effective_end_ts)
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))
 }
 
 fn reconstruct_cycle_up_to(
@@ -825,25 +864,18 @@ fn reconstruct_cycle_up_to(
     (Option<UsageStatsCycleWire>, Option<SampleRow>),
     ProviderUsageStatsError,
 > {
-    let mut stmt = conn
-        .prepare(
-            "SELECT series_id, observed_at, used_percent, resets_at,
-                    period_start, duration_seconds, vendor_state, source
-             FROM usage_samples
-             WHERE series_id = ?1
-               AND observed_at >= ?2
-               AND observed_at < ?3
-             ORDER BY observed_at ASC",
-        )
-        .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
-    let rows = stmt
-        .query_map(
-            params![series_id, base_cycle.first_observed_ts, effective_end_ts],
-            decode_sample_row,
-        )
-        .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
+    let cycle_began = base_cycle.first_observed_ts;
+    let (mut rows, _) = read_standing_samples(
+        conn,
+        series_id,
+        effective_end_ts,
+        |newest_first| {
+            newest_first
+                .last()
+                .is_some_and(|oldest| oldest.observed_at < cycle_began)
+        },
+    )?;
+    rows.drain(..rows.partition_point(|s| s.observed_at < cycle_began));
 
     let Some(first) = rows.first() else {
         return Ok((None, None));
@@ -886,85 +918,32 @@ fn reconstruct_cycle_up_to(
     Ok((Some(cycle), Some(last)))
 }
 
-fn load_window_cycles(
-    conn: &Connection,
+fn window_cycles(
     series_list: &[(SeriesMeta, SeriesRangeInput)],
-    effective_start_ts: f64,
-    effective_end_ts: f64,
-) -> Result<Vec<UsageStatsCycleWire>, ProviderUsageStatsError> {
-    let mut cycles = Vec::new();
-    for (series, data) in series_list {
-        let mut stmt = conn
-            .prepare(
-                "SELECT cycle_start_ts, expected_reset_ts, actual_reset_ts,
-                        first_observed_ts, last_observed_ts, sample_count,
-                        start_used_percent, peak_used_percent, end_used_percent,
-                        burned_pp, first_exhausted_ts, max_jump_pp, reset_kind
-                 FROM usage_cycles
-                 WHERE series_id = ?1
-                   AND first_observed_ts < ?2
-                   AND COALESCE(actual_reset_ts, last_observed_ts) >= ?3
-                 ORDER BY cycle_start_ts DESC",
-            )
-            .map_err(|error| {
-                ProviderUsageStatsError::Sqlite(error.to_string())
-            })?;
-        let rows = stmt
-            .query_map(
-                params![series.series_id, effective_end_ts, effective_start_ts],
-                decode_cycle_row,
-            )
-            .map_err(|error| {
-                ProviderUsageStatsError::Sqlite(error.to_string())
-            })?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| {
-                ProviderUsageStatsError::Sqlite(error.to_string())
-            })?;
-        for cycle in rows {
-            if cycle.last_observed_ts >= effective_end_ts {
-                if let Some(reconstructed) = data
-                    .active_cycle
-                    .as_ref()
-                    .filter(|active| {
-                        (active.cycle_start_ts - cycle.cycle_start_ts).abs()
-                            < 1e-6
-                    })
-                    .cloned()
-                {
-                    cycles.push(reconstructed);
-                } else if let (Some(reconstructed), _) =
-                    reconstruct_cycle_up_to(
-                        conn,
-                        series.series_id,
-                        &cycle,
-                        effective_end_ts,
-                    )?
-                {
-                    cycles.push(reconstructed);
-                }
-            } else {
-                cycles.push(cycle);
-            }
-        }
-    }
+) -> Vec<UsageStatsCycleWire> {
+    let mut cycles: Vec<UsageStatsCycleWire> = series_list
+        .iter()
+        .flat_map(|(_, data)| data.cycles.iter().cloned())
+        .collect();
     cycles.sort_by(|a, b| {
         b.cycle_start_ts
             .total_cmp(&a.cycle_start_ts)
             .then_with(|| b.first_observed_ts.total_cmp(&a.first_observed_ts))
     });
-    Ok(cycles)
+    cycles
 }
 
+/// Load a provider's events, minus those only a retracted run explains.
 fn load_provider_events(
     conn: &Connection,
     provider: &str,
     effective_start_ts: f64,
     effective_end_ts: f64,
+    retractions: &[Retraction],
 ) -> Result<Vec<UsageStatsEventWire>, ProviderUsageStatsError> {
     let mut stmt = conn
         .prepare(
-            "SELECT ts, kind, window_key, detail
+            "SELECT ts, kind, window_key, detail, series_id
              FROM usage_events
              WHERE provider = ?1 AND ts >= ?2 AND ts < ?3
              ORDER BY ts ASC, event_id ASC",
@@ -974,17 +953,31 @@ fn load_provider_events(
         .query_map(
             params![provider, effective_start_ts, effective_end_ts],
             |row| {
-                Ok(UsageStatsEventWire {
+                let event = UsageStatsEventWire {
                     ts: row.get(0)?,
                     kind: row.get(1)?,
                     window_key: row.get(2)?,
                     detail: row.get(3)?,
-                })
+                };
+                Ok((event, row.get::<_, Option<i64>>(4)?))
             },
         )
         .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|error| ProviderUsageStatsError::Sqlite(error.to_string()))
+    let mut events = Vec::new();
+    for row in rows {
+        let (event, series_id) = row.map_err(|error| {
+            ProviderUsageStatsError::Sqlite(error.to_string())
+        })?;
+        let retracted = series_id.is_some_and(|series_id| {
+            retractions.iter().any(|retraction| {
+                retraction.explains_event(series_id, event.ts, &event.kind)
+            })
+        });
+        if !retracted {
+            events.push(event);
+        }
+    }
+    Ok(events)
 }
 
 fn load_providers_with_events(
@@ -1028,7 +1021,9 @@ fn provider_has_events_in_range(
     Ok(found.is_some())
 }
 
-fn decode_sample_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SampleRow> {
+pub(super) fn decode_sample_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<SampleRow> {
     Ok(SampleRow {
         series_id: row.get(0)?,
         observed_at: row.get(1)?,

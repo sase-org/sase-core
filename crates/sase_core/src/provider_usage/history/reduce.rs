@@ -87,6 +87,7 @@ pub(super) struct RollupRow {
     pub rejected_count: u64,
 }
 
+/// What one series contributes to a range, without retracted readings.
 #[derive(Debug, Default)]
 pub(super) struct SeriesRangeInput {
     /// Raw samples before the range, back to where the running peak began.
@@ -95,6 +96,8 @@ pub(super) struct SeriesRangeInput {
     pub raw_started_ts: Option<f64>,
     pub samples: Vec<SampleRow>,
     pub rollups: Vec<RollupRow>,
+    /// Reset cycles that overlap the range, oldest first.
+    pub cycles: Vec<UsageStatsCycleWire>,
     pub active_cycle: Option<UsageStatsCycleWire>,
     pub active_cycle_last_sample: Option<SampleRow>,
 }
@@ -394,10 +397,7 @@ pub(super) fn reduce_window(
                         }
                     }
                 }
-                if sample.used_percent - prev.used_percent >= SPIKE_PP
-                    && sample.observed_at - prev.observed_at
-                        <= SPIKE_WINDOW_SECONDS
-                {
+                if is_spike(prev, sample) {
                     raw_anomalies += 1;
                 }
                 if is_exhausted_sample(sample) && !is_exhausted_sample(prev) {
@@ -809,6 +809,11 @@ fn update_last(last: &mut Option<(f64, f64)>, used_percent: f64, ts: f64) {
 fn is_exhausted_sample(sample: &SampleRow) -> bool {
     sample.used_percent >= 100.0
         || sample.vendor_state == UsageVendorState::Rejected
+}
+
+pub(super) fn is_spike(prev: &SampleRow, curr: &SampleRow) -> bool {
+    curr.used_percent - prev.used_percent >= SPIKE_PP
+        && curr.observed_at - prev.observed_at <= SPIKE_WINDOW_SECONDS
 }
 
 pub(super) fn detect_reset(

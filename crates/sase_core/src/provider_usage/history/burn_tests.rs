@@ -25,9 +25,9 @@ const NOW: f64 = 1_800_000_000.0;
 const MINUTE: f64 = 60.0;
 const HOUR: f64 = 3_600.0;
 const DAY: f64 = 86_400.0;
-const WEEKLY: &str = "included_weekly";
+pub(super) const WEEKLY: &str = "included_weekly";
 
-fn reading(at: f64, used: f64, resets_at: Option<f64>) -> SampleRow {
+pub(super) fn reading(at: f64, used: f64, resets_at: Option<f64>) -> SampleRow {
     SampleRow {
         series_id: 1,
         observed_at: at,
@@ -60,7 +60,7 @@ fn steady_burn(used: &[f64]) -> f64 {
     burn_of(&samples)
 }
 
-fn record(
+pub(super) fn record(
     home: &Path,
     generation: u64,
     at: f64,
@@ -116,7 +116,7 @@ fn record_weekly(home: &Path, resets_at: Option<f64>, readings: &[(f64, f64)]) {
     }
 }
 
-fn query(
+pub(super) fn query(
     home: &Path,
     start_ts: f64,
     end_ts: f64,
@@ -126,7 +126,7 @@ fn query(
         .expect("usage stats query")
 }
 
-fn only_window(
+pub(super) fn only_window(
     response: ProviderUsageStatsQueryResponseWire,
 ) -> UsageStatsWindowWire {
     let mut windows = response.providers.into_iter().next().unwrap().windows;
@@ -144,7 +144,10 @@ fn burn_for(home: &Path, range: f64) -> UsageStatsBurnWire {
         .expect("burn is always reported")
 }
 
-fn rate(burn: &UsageStatsBurnWire, period: f64) -> &UsageStatsBurnRateWire {
+pub(super) fn rate(
+    burn: &UsageStatsBurnWire,
+    period: f64,
+) -> &UsageStatsBurnRateWire {
     burn.rates
         .iter()
         .find(|rate| (rate.period_seconds - period).abs() < 1e-6)
@@ -155,7 +158,7 @@ fn periods(burn: &UsageStatsBurnWire) -> Vec<f64> {
     burn.rates.iter().map(|rate| rate.period_seconds).collect()
 }
 
-fn assert_close(actual: Option<f64>, expected: f64) {
+pub(super) fn assert_close(actual: Option<f64>, expected: f64) {
     let actual = actual.expect("a measured value");
     assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
 }

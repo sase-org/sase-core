@@ -3,6 +3,7 @@ mod classify;
 mod compaction;
 mod query;
 mod reduce;
+mod retraction;
 mod schema;
 mod wire;
 mod writer;
@@ -32,5 +33,7 @@ pub(crate) use writer::{
 mod burn_tests;
 #[cfg(test)]
 mod query_tests;
+#[cfg(test)]
+mod retraction_tests;
 #[cfg(test)]
 mod tests;

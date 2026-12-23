@@ -1,3 +1,7 @@
+use super::super::UsageVendorState;
+use super::query::decode_sample_row;
+use super::reduce::{detect_reset, SampleRow};
+use super::retraction::{drop_retracted, Retraction, RETRACTION_SECONDS};
 use super::schema::{
     open_history_store, provider_usage_history_path, read_meta_f64,
     store_bytes, write_meta, COMPACT_MIN_INTERVAL_SECONDS,
@@ -8,9 +12,6 @@ use rusqlite::TransactionBehavior;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::BTreeMap;
 use std::path::Path;
-
-const RESET_TOLERANCE_SECONDS: f64 = 300.0;
-const EARLY_RESET_PP: f64 = 15.0;
 
 pub fn prune_provider_usage_history(
     sase_home: &Path,
@@ -75,16 +76,6 @@ pub(super) fn compact_open_store(
 }
 
 #[derive(Debug, Clone)]
-struct FoldSample {
-    series_id: i64,
-    observed_at: f64,
-    used_percent: f64,
-    resets_at: Option<f64>,
-    period_start: Option<f64>,
-    vendor_state: i64,
-}
-
-#[derive(Debug, Clone)]
 struct RollupAcc {
     sample_count: i64,
     used_min: f64,
@@ -103,36 +94,125 @@ fn fold_raw_samples(
     retention_days: u32,
 ) -> Result<(), String> {
     let cutoff = now - f64::from(retention_days) * 86_400.0;
+    let mut grouped: BTreeMap<(i64, i64), RollupAcc> = BTreeMap::new();
+    for series_id in load_series_before(tx, cutoff)? {
+        let (standing, retractions) =
+            drop_retracted(load_samples_to_fold(tx, series_id, cutoff)?);
+        // This pass discards the reading that exposes these runs, so nothing
+        // could recognize what is left of them later.
+        for retraction in &retractions {
+            if retraction.previous.observed_at < cutoff {
+                forget_retraction(tx, retraction)?;
+            }
+        }
+        let expired = standing.partition_point(|s| s.observed_at < cutoff);
+        fold_series(&standing[..expired], &mut grouped);
+    }
+    for ((series_id, bucket), acc) in grouped {
+        upsert_rollup(tx, series_id, bucket as f64, &acc)?;
+    }
+    tx.execute("DELETE FROM usage_samples WHERE observed_at < ?1", [cutoff])
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn load_series_before(
+    tx: &Transaction<'_>,
+    cutoff: f64,
+) -> Result<Vec<i64>, String> {
     let mut stmt = tx
         .prepare(
-            "SELECT series_id, observed_at, used_percent, resets_at,
-                    period_start, vendor_state
-             FROM usage_samples
-             WHERE observed_at < ?1
-             ORDER BY series_id, observed_at",
+            "SELECT DISTINCT series_id FROM usage_samples
+             WHERE observed_at < ?1",
         )
         .map_err(|error| error.to_string())?;
     let rows = stmt
-        .query_map([cutoff], |row| {
-            Ok(FoldSample {
-                series_id: row.get(0)?,
-                observed_at: row.get(1)?,
-                used_percent: row.get(2)?,
-                resets_at: row.get(3)?,
-                period_start: row.get(4)?,
-                vendor_state: row.get(5)?,
-            })
-        })
+        .query_map([cutoff], |row| row.get(0))
         .map_err(|error| error.to_string())?;
-    let mut grouped: BTreeMap<(i64, i64), RollupAcc> = BTreeMap::new();
-    let mut previous: Option<FoldSample> = None;
-    for row in rows {
-        let sample = row.map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
+/// Load one series' expired samples in time order, plus the newer ones that
+/// show whether a run beginning at the cutoff was taken back.
+fn load_samples_to_fold(
+    tx: &Transaction<'_>,
+    series_id: i64,
+    cutoff: f64,
+) -> Result<Vec<SampleRow>, String> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT series_id, observed_at, used_percent, resets_at,
+                    period_start, duration_seconds, vendor_state, source
+             FROM usage_samples
+             WHERE series_id = ?1
+               AND observed_at <= ?3 + COALESCE(
+                   (SELECT MIN(observed_at) FROM usage_samples
+                    WHERE series_id = ?1 AND observed_at >= ?2),
+                   ?2
+               )
+             ORDER BY observed_at ASC",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = stmt
+        .query_map(
+            params![series_id, cutoff, RETRACTION_SECONDS],
+            decode_sample_row,
+        )
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
+/// Delete a retracted run and the events the writer derived from it.
+fn forget_retraction(
+    tx: &Transaction<'_>,
+    retraction: &Retraction,
+) -> Result<(), String> {
+    let series_id = retraction.previous.series_id;
+    let after = retraction.previous.observed_at;
+    let returned = retraction.returned.observed_at;
+    tx.execute(
+        "DELETE FROM usage_samples
+         WHERE series_id = ?1 AND observed_at > ?2 AND observed_at < ?3",
+        params![series_id, after, returned],
+    )
+    .map_err(|error| error.to_string())?;
+    let mut stmt = tx
+        .prepare(
+            "SELECT event_id, ts, kind FROM usage_events
+             WHERE series_id = ?1 AND ts > ?2 AND ts <= ?3",
+        )
+        .map_err(|error| error.to_string())?;
+    let events = stmt
+        .query_map(params![series_id, after, returned], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<(i64, f64, String)>, _>>()
+        .map_err(|error| error.to_string())?;
+    for (event_id, ts, kind) in events {
+        if retraction.explains_event(series_id, ts, &kind) {
+            tx.execute(
+                "DELETE FROM usage_events WHERE event_id = ?1",
+                [event_id],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Fold one series' samples, in time order, into its hourly rollups.
+fn fold_series(
+    samples: &[SampleRow],
+    grouped: &mut BTreeMap<(i64, i64), RollupAcc>,
+) {
+    let mut previous: Option<&SampleRow> = None;
+    for sample in samples {
         let bucket = hour_bucket(sample.observed_at);
-        let reset = previous
-            .as_ref()
-            .filter(|prev| prev.series_id == sample.series_id)
-            .is_some_and(|prev| sample_is_reset(prev, &sample));
+        let reset =
+            previous.is_some_and(|prev| detect_reset(prev, sample).is_some());
         let entry =
             grouped
                 .entry((sample.series_id, bucket))
@@ -163,18 +243,11 @@ fn fold_raw_samples(
         if sample.used_percent >= 100.0 {
             entry.exhausted_count += 1;
         }
-        if sample.vendor_state == 2 {
+        if sample.vendor_state == UsageVendorState::Rejected {
             entry.rejected_count += 1;
         }
         previous = Some(sample);
     }
-    drop(stmt);
-    for ((series_id, bucket), acc) in grouped {
-        upsert_rollup(tx, series_id, bucket as f64, &acc)?;
-    }
-    tx.execute("DELETE FROM usage_samples WHERE observed_at < ?1", [cutoff])
-        .map_err(|error| error.to_string())?;
-    Ok(())
 }
 
 fn upsert_rollup(
@@ -354,26 +427,4 @@ fn evict_oldest_batch(
 fn hour_bucket(observed_at: f64) -> i64 {
     let seconds = observed_at.floor() as i64;
     seconds - seconds.rem_euclid(HOUR_SECONDS as i64)
-}
-
-fn sample_is_reset(previous: &FoldSample, current: &FoldSample) -> bool {
-    let resets_jump = match (previous.resets_at, current.resets_at) {
-        (Some(prev), Some(curr)) => curr - prev > RESET_TOLERANCE_SECONDS,
-        _ => false,
-    };
-    let period_jump = match (previous.period_start, current.period_start) {
-        (Some(prev), Some(curr)) => curr - prev > RESET_TOLERANCE_SECONDS,
-        _ => false,
-    };
-    let crossed = match previous.resets_at {
-        Some(reset) => {
-            previous.observed_at < reset
-                && reset <= current.observed_at
-                && current.used_percent < previous.used_percent
-        }
-        None => false,
-    };
-    let early = current.used_percent <= previous.used_percent - EARLY_RESET_PP
-        && !crossed;
-    crossed || resets_jump || early || period_jump
 }
