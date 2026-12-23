@@ -104,6 +104,12 @@ pub const BEAD_RETURN_NO_EVIDENCE_MAX_CHARS: usize = 160;
 /// Error code for a `done` close refused for a missing return.
 pub const BEAD_CLOSE_REQUIRES_RETURN_CODE: &str = "close_requires_return";
 
+/// Error code for a `done` close refused for a missing answer receipt.
+pub const BEAD_CLOSE_REQUIRES_ANSWER_CODE: &str = "close_requires_answer";
+
+const BEAD_ANSWER_DIGEST_PREFIX: &str = "sha256:";
+const BEAD_ANSWER_DIGEST_HEX_CHARS: usize = 64;
+
 fn default_bead_return_schema_version() -> u64 {
     BEAD_RETURN_WIRE_SCHEMA_VERSION
 }
@@ -153,6 +159,10 @@ pub struct BeadReturnWire {
     pub evidence: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_evidence: Option<String>,
+    /// Answer receipt: the `sha256:` digest of an answer kept somewhere
+    /// else. It proves the answer exists and never holds its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_digest: Option<String>,
     #[serde(
         default = "empty_string",
         deserialize_with = "deserialize_string_default_empty"
@@ -168,6 +178,19 @@ pub struct BeadReturnWire {
 }
 
 impl BeadReturnWire {
+    /// Keep the receipt of the return this one replaces, unless this one
+    /// carries its own. A later return (a land agent's, for example) must
+    /// not erase the proof that an answer was written.
+    pub(crate) fn keep_answer_from(
+        &mut self,
+        previous: Option<&BeadReturnWire>,
+    ) {
+        if self.answer_digest.is_none() {
+            self.answer_digest =
+                previous.and_then(|record| record.answer_digest.clone());
+        }
+    }
+
     pub fn validate(&self) -> Result<(), BeadError> {
         if self.schema_version != BEAD_RETURN_WIRE_SCHEMA_VERSION {
             return Err(BeadError::validation(format!(
@@ -239,6 +262,9 @@ impl BeadReturnWire {
                 )));
             }
         }
+        if let Some(digest) = &self.answer_digest {
+            validate_bead_answer_digest(digest)?;
+        }
         if self.recorded_by.trim().is_empty() {
             return Err(BeadError::validation(
                 "bead return recorded_by cannot be empty or blank",
@@ -291,6 +317,49 @@ pub fn validate_bead_return_ref(value: &str) -> Result<(), BeadError> {
         )));
     }
     Ok(())
+}
+
+/// Validate an answer receipt: `sha256:` plus 64 lowercase hex digits.
+///
+/// The exact shape is what keeps an answer's text out of the bead, so the
+/// error does not repeat the refused value.
+fn validate_bead_answer_digest(value: &str) -> Result<(), BeadError> {
+    let is_digest =
+        value
+            .strip_prefix(BEAD_ANSWER_DIGEST_PREFIX)
+            .is_some_and(|hex| {
+                hex.len() == BEAD_ANSWER_DIGEST_HEX_CHARS
+                    && hex.bytes().all(|byte| {
+                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                    })
+            });
+    if is_digest {
+        return Ok(());
+    }
+    Err(BeadError::validation(format!(
+        "bead return answer_digest must be {BEAD_ANSWER_DIGEST_PREFIX} followed by {BEAD_ANSWER_DIGEST_HEX_CHARS} lowercase hex digits; send a digest of the answer, never its text"
+    )))
+}
+
+/// Teaching error for a `done` close refused for a missing answer receipt.
+///
+/// Core does not know where answers live, so it points at the command the
+/// bead's creator put in the description.
+pub fn close_requires_answer_error(bead_id: &str) -> BeadError {
+    BeadError {
+        kind: BEAD_CLOSE_REQUIRES_ANSWER_CODE.to_string(),
+        message: format!(
+            "cannot done-close {bead_id} without an answer: {}",
+            missing_answer_remedy(bead_id)
+        ),
+    }
+}
+
+/// How to give a bead the answer it requires, or say there is none.
+pub(crate) fn missing_answer_remedy(bead_id: &str) -> String {
+    format!(
+        "run the answer command in its description (`sase bead read {bead_id} -r \"<why>\"`), or if you could not find an answer, record that with `sase bead return {bead_id} --outcome partial|declined --summary <text> --verify <text> [--evidence <ref> ... | --no-evidence <reason>]`"
+    )
 }
 
 /// Teaching error for a `done` close refused for a missing return.
@@ -1288,6 +1357,11 @@ pub struct IssueWire {
     /// at create. Immutable after create; every close path enforces it.
     #[serde(default = "false_value", skip_serializing_if = "is_false")]
     pub close_requires_return: bool,
+    /// Close-policy stamp set by the bead's creator: true when a `done`
+    /// close needs an answer receipt, or a return that says there is no
+    /// answer. Immutable after create; every close path enforces it.
+    #[serde(default = "false_value", skip_serializing_if = "is_false")]
+    pub close_requires_answer: bool,
     /// Opt-in for closing this task when its delegated plan children settle.
     /// Immutable after create; absent on historical beads.
     #[serde(default = "false_value", skip_serializing_if = "is_false")]
@@ -1417,6 +1491,8 @@ struct IssueWireRaw {
     #[serde(default = "false_value")]
     pub close_requires_return: bool,
     #[serde(default = "false_value")]
+    pub close_requires_answer: bool,
+    #[serde(default = "false_value")]
     pub close_on_delegated_child: bool,
     #[serde(default)]
     pub dependencies: Vec<DependencyWire>,
@@ -1476,6 +1552,7 @@ impl<'de> Deserialize<'de> for IssueWire {
             creation_reason: raw.creation_reason,
             return_record: raw.return_record,
             close_requires_return: raw.close_requires_return,
+            close_requires_answer: raw.close_requires_answer,
             close_on_delegated_child: raw.close_on_delegated_child,
             dependencies: raw.dependencies,
         })
@@ -1734,6 +1811,7 @@ mod tests {
             creation_reason: String::new(),
             return_record: None,
             close_requires_return: false,
+            close_requires_answer: false,
             close_on_delegated_child: false,
             dependencies: vec![],
         }

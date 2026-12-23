@@ -13,6 +13,7 @@ use super::wire::{
     BeadActionStatusFactWire, BeadActionWire, BeadCommitMethodWire,
     BeadRepositoryScopeWire, FinalizerBeadDecisionWire,
     BEAD_ACTION_CODE_ASSIGNMENT_MISMATCH, BEAD_ACTION_CODE_CLOSE_ON_PROPOSAL,
+    BEAD_ACTION_CODE_CLOSE_REQUIRES_ANSWER,
     BEAD_ACTION_CODE_CLOSE_REQUIRES_PRIMARY,
     BEAD_ACTION_CODE_CLOSE_REQUIRES_RETURN,
     BEAD_ACTION_CODE_CLOSE_WITHOUT_BEAD, BEAD_ACTION_CODE_INELIGIBLE_STATUS,
@@ -21,6 +22,7 @@ use super::wire::{
     BEAD_ACTION_CODE_UNSUPPORTED_SCHEMA, BEAD_ACTION_USAGE,
     BEAD_ACTION_WIRE_SCHEMA_VERSION,
 };
+use crate::bead::wire::close_requires_answer_error;
 use crate::finalizer::wire::{FinalizerAssignedBeadWire, FinalizerContextWire};
 
 fn validate_schema(actual: u64) -> Result<(), BeadActionError> {
@@ -127,6 +129,14 @@ fn decide_close(
         return Err(BeadActionError::new(
             BEAD_ACTION_CODE_CLOSE_REQUIRES_PRIMARY,
             "only the owning primary repository may close the assigned bead",
+        ));
+    }
+    // Same order as the bead store's own gate: the answer command records a
+    // return, so a missing answer is the more useful thing to report.
+    if request.answer_required && !request.answer_present {
+        return Err(BeadActionError::new(
+            BEAD_ACTION_CODE_CLOSE_REQUIRES_ANSWER,
+            close_requires_answer_error(&bead_id).message,
         ));
     }
     if request.return_required && !request.return_present {
@@ -330,6 +340,8 @@ fn bead_action_request_for_decision(
         legacy_do_not_close_bead: decision.legacy_do_not_close_bead,
         return_required: decision.return_required,
         return_present: decision.return_present,
+        answer_required: decision.answer_required,
+        answer_present: decision.answer_present,
     }
 }
 

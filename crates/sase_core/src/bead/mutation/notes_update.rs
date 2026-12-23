@@ -1,3 +1,4 @@
+use super::close_gate::done_close_gap;
 use super::close_remove::reject_unclosed_descendants_in_batch;
 use super::mutation_wire::BeadMutationOutcomeWire;
 use super::mutation_wire::BeadUpdateFieldsWire;
@@ -12,7 +13,6 @@ use crate::bead::events::clear_snooze_record;
 use crate::bead::events::BeadEventOperationWire;
 use crate::bead::events::BeadEventPayloadWire;
 use crate::bead::events::BeadIssueUpdateEventFieldsWire;
-use crate::bead::wire::close_requires_return_error;
 use crate::bead::wire::BeadError;
 use crate::bead::wire::BeadReopenCauseWire;
 use crate::bead::wire::BeadResolutionWire;
@@ -204,7 +204,9 @@ fn run_update(
         issue.updated_at = now.clone();
         issue.validate()?;
         if is_new_done_close(current, &issue) {
-            return Err(close_requires_return_error(&issue.id));
+            if let Some(gap) = done_close_gap(&issue) {
+                return Err(gap.error(&issue.id));
+            }
         }
         resulting_issues.push(issue.clone());
         planned.push((issue, was_closed));
@@ -364,19 +366,12 @@ fn is_done_resolution(resolution: Option<&BeadResolutionWire>) -> bool {
 
 /// Whether an update turns its row into a new `done` close.
 ///
-/// Mirrors the ordinary close path's condition (`done` plus the stamp and
-/// no return), scoped to rows that newly need it: a fresh close, or a
-/// resolution change that turns an exempt close into a `done` close.
+/// Scopes [`done_close_gap`] to the rows that newly need it: a fresh close,
+/// or a resolution change that turns an exempt close into a `done` close.
 /// Same-state repeats, `canceled`/`superseded` closes, and edits to an
 /// already-`done` row without a return stay untouched.
 fn is_new_done_close(current: &IssueWire, candidate: &IssueWire) -> bool {
     if candidate.status != StatusWire::Closed {
-        return false;
-    }
-    if !candidate.close_requires_return {
-        return false;
-    }
-    if candidate.return_record.is_some() {
         return false;
     }
     if !is_done_resolution(candidate.resolution.as_ref()) {

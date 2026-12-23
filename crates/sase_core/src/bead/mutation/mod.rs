@@ -1,6 +1,7 @@
 //! Bead store mutations backed by JSONL persistence.
 
 mod claims;
+mod close_gate;
 mod close_remove;
 mod completion_recovery;
 mod create;

@@ -149,6 +149,7 @@ pub(super) fn phase_issue(
         creation_reason: String::new(),
         return_record: None,
         close_requires_return: false,
+        close_requires_answer: false,
         close_on_delegated_child: false,
         dependencies: Vec::new(),
     }

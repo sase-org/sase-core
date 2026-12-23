@@ -12,7 +12,8 @@ use super::super::mutation::{
 };
 use super::super::read::read_store_issues;
 use super::super::wire::{
-    BeadError, IssueTypeWire, StatusWire, BEAD_CLOSE_REQUIRES_RETURN_CODE,
+    BeadError, IssueTypeWire, StatusWire, BEAD_CLOSE_REQUIRES_ANSWER_CODE,
+    BEAD_CLOSE_REQUIRES_RETURN_CODE,
 };
 use super::dispatch::{
     defer, error, mutation_summary, success, success_with_mutation,
@@ -148,11 +149,18 @@ pub(super) fn handle_update(
         Err(err) if err.kind == "not_found" || err.kind == "ambiguous" => {
             Ok(issue_ids_resolution_outcome(err))
         }
-        Err(err) if err.kind == BEAD_CLOSE_REQUIRES_RETURN_CODE => {
+        Err(err) if is_done_close_refusal(&err) => {
             Ok(usage_error(format!("Error: {}\n", err.message)))
         }
         Err(err) => Err(err),
     }
+}
+
+/// A `done` close refused for something its bead still lacks: the caller
+/// has a step to take, so it is a usage error rather than a store fault.
+fn is_done_close_refusal(err: &BeadError) -> bool {
+    err.kind == BEAD_CLOSE_REQUIRES_RETURN_CODE
+        || err.kind == BEAD_CLOSE_REQUIRES_ANSWER_CODE
 }
 
 pub(super) fn handle_close(
@@ -216,7 +224,7 @@ pub(super) fn handle_close(
         Err(err) if err.kind == "not_found" || err.kind == "ambiguous" => {
             Ok(issue_ids_resolution_outcome(err))
         }
-        Err(err) if err.kind == BEAD_CLOSE_REQUIRES_RETURN_CODE => {
+        Err(err) if is_done_close_refusal(&err) => {
             Ok(usage_error(format!("Error: {}\n", err.message)))
         }
         Err(err) => Err(err),

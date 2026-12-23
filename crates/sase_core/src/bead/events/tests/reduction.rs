@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 
 use crate::bead::wire::{
-    notes_text, parse_legacy_note_blob, BeadResolutionWire, IssueTypeWire,
-    IssueWire,
+    notes_text, parse_legacy_note_blob, BeadResolutionWire,
+    BeadReturnOutcomeWire, BeadReturnWire, IssueTypeWire, IssueWire,
+    BEAD_RETURN_WIRE_SCHEMA_VERSION,
 };
 
 use super::super::import::PendingEvent;
@@ -51,6 +52,47 @@ fn redundant_close_is_an_exact_no_op() {
     apply_event(&mut issues, &redundant_close).unwrap();
 
     assert_eq!(issues["sase-1"], first_projection);
+}
+
+#[test]
+fn a_receiptless_return_event_keeps_the_earlier_receipt() {
+    let digest = format!("sha256:{}", "1".repeat(64));
+    let returned =
+        |timestamp: &str, answer_digest: Option<String>| BeadEventRecordWire {
+            schema_version: BEAD_EVENT_SCHEMA_VERSION,
+            event_id: format!("return-{timestamp}"),
+            timestamp: timestamp.to_string(),
+            actor: "worker".to_string(),
+            origin: None,
+            operation: BeadEventOperationWire::ReturnRecorded,
+            issue_id: "sase-1".to_string(),
+            payload: BeadEventPayloadWire::ReturnRecorded {
+                return_record: BeadReturnWire {
+                    schema_version: BEAD_RETURN_WIRE_SCHEMA_VERSION,
+                    outcome: BeadReturnOutcomeWire::Done,
+                    summary: format!("Return at {timestamp}"),
+                    verify: "Read the answer".to_string(),
+                    evidence: Vec::new(),
+                    no_evidence: Some("reason".to_string()),
+                    answer_digest,
+                    recorded_by: "worker".to_string(),
+                    recorded_at: timestamp.to_string(),
+                    run: None,
+                },
+            },
+        };
+    let mut issues =
+        BTreeMap::from([("sase-1".to_string(), issue_with_refs(Vec::new()))]);
+    // A machine that never saw the first return, or an older core, writes
+    // the second one without the receipt.
+    let answered = returned("2026-01-01T00:01:00Z", Some(digest.clone()));
+    let later = returned("2026-01-01T00:02:00Z", None);
+    apply_event(&mut issues, &answered).unwrap();
+    apply_event(&mut issues, &later).unwrap();
+
+    let kept = issues["sase-1"].return_record.as_ref().unwrap();
+    assert_eq!(kept.summary, "Return at 2026-01-01T00:02:00Z");
+    assert_eq!(kept.answer_digest.as_deref(), Some(digest.as_str()));
 }
 
 #[test]

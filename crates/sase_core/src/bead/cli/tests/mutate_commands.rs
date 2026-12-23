@@ -446,6 +446,40 @@ fn dep_rm_reads_the_store_once() {
 }
 
 #[test]
+fn close_and_update_without_answer_are_usage_errors() {
+    let mut question = phase_issue(
+        "beads-1.1",
+        "Question",
+        "",
+        StatusWire::InProgress,
+        "2026-01-01T00:01:00Z",
+    );
+    question.close_requires_answer = true;
+    let store = seed_issues(vec![
+        plan_issue(
+            "beads-1",
+            "Plan",
+            "",
+            StatusWire::Open,
+            "2026-01-01T00:00:00Z",
+        ),
+        question,
+    ]);
+    for args in [
+        ["close", "beads-1.1"].as_slice(),
+        ["update", "beads-1.1", "-s", "closed"].as_slice(),
+    ] {
+        let outcome = execute_search(&store.beads_dir, args);
+        assert_eq!(outcome.exit_code, 2, "{args:?}");
+        assert!(outcome.stdout.is_empty());
+        assert!(outcome.stderr.starts_with(
+            "Error: cannot done-close beads-1.1 without an answer: "
+        ));
+        assert!(outcome.mutation_summary.is_none());
+    }
+}
+
+#[test]
 fn close_and_update_without_return_are_usage_errors() {
     use std::fs;
     let mut stamped = phase_issue(

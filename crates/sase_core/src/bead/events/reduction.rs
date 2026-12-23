@@ -637,7 +637,12 @@ pub(in crate::bead) fn apply_event(
         }
         BeadEventPayloadWire::ReturnRecorded { return_record } => {
             let issue = existing_issue_mut(issues, &event.issue_id)?;
-            issue.return_record = Some(return_record.clone());
+            // Writers already carry an earlier receipt forward. Repeating it
+            // here covers returns recorded apart and merged later, and
+            // returns recorded by a core that predates receipts.
+            let mut return_record = return_record.clone();
+            return_record.keep_answer_from(issue.return_record.as_ref());
+            issue.return_record = Some(return_record);
             issue.updated_at = event.timestamp.clone();
         }
     }

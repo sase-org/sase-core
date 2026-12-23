@@ -21,6 +21,8 @@ fn request(
         legacy_do_not_close_bead: false,
         return_required: false,
         return_present: false,
+        answer_required: false,
+        answer_present: false,
     }
 }
 
@@ -77,6 +79,8 @@ fn decision(
         legacy_do_not_close_bead: false,
         return_required: false,
         return_present: false,
+        answer_required: false,
+        answer_present: false,
     }
 }
 
@@ -478,6 +482,42 @@ fn close_with_required_return_absent_is_refused_with_teaching_message() {
     let plain = request(Some("sase-zq.1"), Some(BeadActionWire::Close));
     let decision = decide_bead_action(&plain).unwrap();
     assert_eq!(decision.disposition, BeadActionDispositionWire::Close);
+}
+
+#[test]
+fn close_with_required_answer_absent_is_refused_before_the_commit() {
+    let mut input = request(Some("sase-zq.1"), Some(BeadActionWire::Close));
+    input.return_required = true;
+    input.return_present = true;
+    input.answer_required = true;
+    let error = decide_bead_action(&input).unwrap_err();
+    assert_eq!(
+        error.code,
+        super::wire::BEAD_ACTION_CODE_CLOSE_REQUIRES_ANSWER
+    );
+    assert!(error
+        .message
+        .contains("cannot done-close sase-zq.1 without an answer"));
+
+    let mut missing = decision("repo:primary", Some(BeadActionWire::Close));
+    missing.answer_required = true;
+    let error =
+        validate_finalizer_bead_decision(&context(Some(assigned())), &missing)
+            .unwrap_err();
+    assert_eq!(
+        error.code,
+        super::wire::BEAD_ACTION_CODE_CLOSE_REQUIRES_ANSWER
+    );
+
+    input.answer_present = true;
+    let decision = decide_bead_action(&input).unwrap();
+    assert_eq!(decision.disposition, BeadActionDispositionWire::Close);
+
+    // An older core denies unknown fields, so unset facts stay off the wire.
+    let plain = request(Some("sase-zq.1"), Some(BeadActionWire::Close));
+    let value = serde_json::to_value(&plain).unwrap();
+    assert!(value.get("answer_required").is_none());
+    assert!(value.get("answer_present").is_none());
 }
 
 #[test]

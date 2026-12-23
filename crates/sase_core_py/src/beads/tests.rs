@@ -2682,6 +2682,77 @@ fn bead_record_return_binding_round_trips_and_validates() {
 }
 
 #[test]
+fn bead_bindings_carry_the_answer_requirement_and_receipt() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempfile::tempdir().unwrap();
+    core_bead_init_store(temp.path(), "beads", "sase", "owner").unwrap();
+    let beads_dir = temp.path().join("beads");
+    let path = beads_dir.to_str().unwrap();
+    let digest = format!("sha256:{}", "a".repeat(64));
+
+    Python::with_gil(|py| {
+        let dict = |value: JsonValue| {
+            json_value_to_py(py, &value)
+                .unwrap()
+                .into_bound(py)
+                .downcast_into::<PyDict>()
+                .unwrap()
+        };
+        let created = py_bead_create(
+            py,
+            path,
+            &dict(json!({
+                "title": "Question",
+                "issue_type": "task",
+                "size": "small",
+                "task_type": "bug",
+                "close_requires_answer": true,
+                "now": "2026-01-01T00:00:00Z"
+            })),
+            None,
+        )
+        .unwrap();
+        let created = py_to_json_value(created.bind(py)).unwrap();
+        assert_eq!(created["issue"]["close_requires_answer"], json!(true));
+        let bead_id = created["issue"]["id"].as_str().unwrap();
+
+        let error = py_bead_update(
+            py,
+            path,
+            bead_id,
+            &dict(json!({
+                "status": "closed",
+                "now": "2026-01-02T00:00:00Z"
+            })),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("close_requires_answer: "),
+            "update refusal must keep the typed prefix, got: {error}"
+        );
+
+        let recorded = py_bead_record_return(
+            py,
+            path,
+            bead_id,
+            &dict(json!({
+                "outcome": "done",
+                "summary": "Answered",
+                "verify": "Read the answer",
+                "no_evidence": "The answer is the evidence",
+                "answer_digest": digest,
+                "now": "2026-01-03T00:00:00Z"
+            })),
+            None,
+        )
+        .unwrap();
+        let recorded = py_to_json_value(recorded.bind(py)).unwrap();
+        assert_eq!(recorded["issue"]["return"]["answer_digest"], json!(digest));
+    });
+}
+
+#[test]
 fn bead_update_binding_exposes_close_requires_return_prefix() {
     pyo3::prepare_freethreaded_python();
     let temp = tempfile::tempdir().unwrap();

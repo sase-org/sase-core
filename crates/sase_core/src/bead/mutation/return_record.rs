@@ -66,6 +66,7 @@ fn run_record_return(
             let trimmed = value.trim().to_string();
             trimmed
         }),
+        answer_digest: request.answer_digest.clone(),
         recorded_by: recorded_by.clone(),
         recorded_at: recorded_at.clone(),
         run: run.clone(),
@@ -81,6 +82,7 @@ fn run_record_return(
     {
         return_record.no_evidence = Some(String::new());
     }
+    return_record.keep_answer_from(issue.return_record.as_ref());
     return_record.validate()?;
     for evidence in &return_record.evidence {
         validate_new_return_evidence_kind(evidence)?;

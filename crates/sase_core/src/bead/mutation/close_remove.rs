@@ -1,3 +1,5 @@
+use super::close_gate::done_close_gap;
+use super::close_gate::DoneCloseGap;
 use super::mutation_wire::BeadMutationOutcomeWire;
 use super::runner::run_mutation;
 use super::runner::MutationStep;
@@ -10,7 +12,6 @@ use crate::bead::events::archive_close_metadata;
 use crate::bead::events::clear_snooze_record;
 use crate::bead::events::BeadEventOperationWire;
 use crate::bead::events::BeadEventPayloadWire;
-use crate::bead::wire::close_requires_return_error;
 use crate::bead::wire::BeadCloseProvenanceWire;
 use crate::bead::wire::BeadError;
 use crate::bead::wire::BeadNoteWire;
@@ -434,12 +435,9 @@ fn run_close(
             batch.returned.push(unchanged);
         }
     }
-    // Delegated parents withheld for a missing return stay open with an
-    // explanatory note, so the saved work still lands.
-    let mut withheld_ids: Vec<String> =
-        batch.withheld_parent_ids.iter().cloned().collect();
-    withheld_ids.sort();
-    for parent_id in &withheld_ids {
+    // Delegated parents withheld for a missing return or answer stay open
+    // with an explanatory note, so the saved work still lands.
+    for (parent_id, gap) in &batch.withheld_parents {
         // Already staged as withheld by another child, or closed through a
         // different path in the same batch: only one note per parent.
         if noted_rows.contains_key(parent_id) {
@@ -449,7 +447,7 @@ fn run_close(
         if old_parent.status == StatusWire::Closed {
             continue;
         }
-        let entry = withheld_parent_note(parent_id);
+        let entry = gap.withheld_note(parent_id);
         let Some(event_id) = view.stage_event(
             parent_id,
             BeadEventOperationWire::NoteAppended,
@@ -611,16 +609,10 @@ struct CloseBatch {
     /// Pre-mutation states parallel to [`CloseBatch::returned`], so callers
     /// can render status transitions without their own pre-read.
     old_issues: Vec<IssueWire>,
-    /// Delegated parents whose auto-close was withheld for a missing return.
-    /// They stay open with an explanatory note, staged later in `run_close`.
-    withheld_parent_ids: BTreeSet<String>,
-}
-
-/// Note appended when a delegated parent's auto-close is withheld.
-fn withheld_parent_note(parent_id: &str) -> String {
-    format!(
-        "Delegated close withheld for {parent_id}: it requires a return before it can done-close; record one with `sase bead return {parent_id} --outcome done|partial|declined --summary <text> --verify <text> [--evidence <ref> ... | --no-evidence <reason>]`"
-    )
+    /// Delegated parents whose auto-close was withheld, with what each one
+    /// lacks. They stay open with an explanatory note, staged later in
+    /// `run_close`.
+    withheld_parents: BTreeMap<String, DoneCloseGap>,
 }
 
 struct CloseEvent {
@@ -650,11 +642,10 @@ fn close_one_and_delegated_parent(
         batch.old_issues.push(old_issue);
         return Ok(false);
     }
-    if resolution == BeadResolutionWire::Done
-        && issue.close_requires_return
-        && issue.return_record.is_none()
-    {
-        return Err(close_requires_return_error(&issue.id));
+    if resolution == BeadResolutionWire::Done {
+        if let Some(gap) = done_close_gap(&issue) {
+            return Err(gap.error(&issue.id));
+        }
     }
     let delegated_child_done = resolution == BeadResolutionWire::Done;
     issue.status = StatusWire::Closed;
@@ -709,11 +700,11 @@ fn close_one_and_delegated_parent(
         return Ok(true);
     }
 
-    // A delegated parent that requires a return never done-closes without
-    // one. It stays open with an explanatory note, staged later in
-    // `run_close`, so the saved work still lands.
-    if parent.close_requires_return && parent.return_record.is_none() {
-        batch.withheld_parent_ids.insert(parent.id.clone());
+    // A delegated parent that requires a return or an answer never
+    // done-closes without one. It stays open with an explanatory note,
+    // staged later in `run_close`, so the saved work still lands.
+    if let Some(gap) = done_close_gap(&parent) {
+        batch.withheld_parents.insert(parent.id.clone(), gap);
         return Ok(true);
     }
     let old_parent = view.get(parent_id)?;

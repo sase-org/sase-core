@@ -72,6 +72,11 @@ pub struct BeadCreateRequestWire {
     /// create; no update path carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_requires_return: Option<bool>,
+    /// Creator's opt-in for a `done` close that needs an answer receipt.
+    /// `None` (every released client) and `Some(false)` keep the default.
+    /// Immutable after create; no update path carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_requires_answer: Option<bool>,
     /// Create-time opt-in for delegated plan children to close this task.
     /// No update request carries this stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,6 +112,10 @@ pub struct BeadRecordReturnRequestWire {
     pub evidence: Vec<String>,
     #[serde(default)]
     pub no_evidence: Option<String>,
+    /// Answer receipt, a `sha256:` digest. `None` keeps the receipt of the
+    /// return this one replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_digest: Option<String>,
     /// Acting recorder. `None` falls back to the store owner, exactly as
     /// close does. Blank values are rejected, never stored.
     #[serde(default)]

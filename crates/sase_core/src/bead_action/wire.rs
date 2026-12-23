@@ -28,6 +28,8 @@ pub const BEAD_ACTION_CODE_UNSUPPORTED_SCHEMA: &str =
     "unsupported_bead_action_schema";
 pub const BEAD_ACTION_CODE_CLOSE_REQUIRES_RETURN: &str =
     "close_requires_return";
+pub const BEAD_ACTION_CODE_CLOSE_REQUIRES_ANSWER: &str =
+    "close_requires_answer";
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[error("{code}: {message}")]
@@ -131,6 +133,14 @@ pub struct BeadActionRequestWire {
     /// when `return_required` holds; absent means no return.
     #[serde(default)]
     pub return_present: bool,
+    /// Whether the assigned bead requires an answer before a `done` close.
+    /// Hosts omit it when false, so older cores keep reading the request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer_required: bool,
+    /// Whether the bead's return carries an answer receipt or reports that
+    /// there is no answer. Only meaningful when `answer_required` holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer_present: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +178,14 @@ pub struct FinalizerBeadDecisionWire {
     /// when `return_required` holds; absent means no return.
     #[serde(default)]
     pub return_present: bool,
+    /// Whether the assigned bead requires an answer before a `done` close.
+    /// Hosts omit it when false, so older cores keep reading the request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer_required: bool,
+    /// Whether the bead's return carries an answer receipt or reports that
+    /// there is no answer. Only meaningful when `answer_required` holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer_present: bool,
 }
 
 fn legacy_error() -> BeadActionError {
