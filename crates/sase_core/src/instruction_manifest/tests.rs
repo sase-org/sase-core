@@ -64,6 +64,22 @@ fn valid_root_normalizes_unchanged() {
 }
 
 #[test]
+fn every_purpose_normalizes_unchanged() {
+    for purpose in [
+        "ordinary",
+        "declaration_recovery",
+        "bead_change_recovery",
+        "conflict_repair",
+    ] {
+        let mut fixture = root_v2_fixture();
+        fixture["facts"]["purpose"] = json!(purpose);
+        let normalized = normalize_instruction_manifest(&fixture)
+            .expect("every purpose must normalize");
+        assert_eq!(normalized, fixture);
+    }
+}
+
+#[test]
 fn valid_helper_normalizes() {
     let fixture = helper_fixture();
     let normalized = normalize_instruction_manifest(&fixture)

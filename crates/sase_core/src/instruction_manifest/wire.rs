@@ -107,6 +107,7 @@ pub enum ModeWire {
 pub enum PurposeWire {
     Ordinary,
     DeclarationRecovery,
+    BeadChangeRecovery,
     ConflictRepair,
 }
 
