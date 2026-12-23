@@ -121,14 +121,15 @@ pub(super) struct BurnPoint {
     pub observed_at: f64,
     /// Burn since the curve began.
     pub burned: f64,
-    /// Set when this reading follows a refill.
-    refill: Option<Refill>,
+    /// When the allowance refilled, if this reading is the first one since.
+    refilled_at: Option<f64>,
 }
 
+/// Burn that one reading, or one hour of rollups, added to the range.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Refill {
-    reset_ts: f64,
-    landing: f64,
+pub(super) struct BurnRise {
+    pub at: f64,
+    pub burned: f64,
 }
 
 /// The last state before a curve's first sample, when one is known.
@@ -136,6 +137,19 @@ struct Refill {
 pub(super) struct BurnSeed {
     pub sample: SampleRow,
     pub peak: f64,
+}
+
+/// How far `used` rises above `floor`.
+///
+/// Percentages scaled from fractions can differ in their last bits, as 14 and
+/// 14.000000000000002 do. That is the same reading, not burn.
+fn rise_above(floor: f64, used: f64) -> f64 {
+    let rise = used - floor;
+    if rise > PERCENT_EPSILON {
+        rise
+    } else {
+        0.0
+    }
 }
 
 /// Turn samples in time order into their cumulative burn curve.
@@ -151,51 +165,51 @@ pub(super) fn cumulative_burn<'a>(
     let mut points = Vec::new();
     for sample in samples {
         let used = sample.used_percent;
-        let mut refill = None;
+        let mut refilled_at = None;
         match prev.map(|prev| classify_step(prev, sample)) {
             Some(BurnStep::Grow) => {
-                burned += (used - peak).max(0.0);
+                burned += rise_above(peak, used);
                 peak = peak.max(used);
             }
             Some(BurnStep::Refill { reset_ts }) => {
                 burned += used;
                 peak = used;
-                refill = Some(Refill {
-                    reset_ts,
-                    landing: used,
-                });
+                refilled_at = Some(reset_ts);
             }
             Some(BurnStep::Correction) | None => peak = used,
         }
         points.push(BurnPoint {
             observed_at: sample.observed_at,
             burned,
-            refill,
+            refilled_at,
         });
         prev = Some(sample);
     }
     points
 }
 
-/// Burn inside the range for a curve whose first `prior_len` points precede it.
-pub(super) fn raw_range_burn(
+/// Burn at each reading of a range whose curve starts with `prior_len` points
+/// from before it.
+pub(super) fn raw_range_rises(
     points: &[BurnPoint],
     prior_len: usize,
     start_ts: f64,
-) -> f64 {
-    let Some(last) = points.last() else {
-        return 0.0;
-    };
-    let Some(entry) = prior_len.checked_sub(1).map(|idx| points[idx]) else {
-        return last.burned;
-    };
-    // A refill that happened before the range began was not burned inside it.
-    let landed_before_range = points
-        .get(prior_len)
-        .and_then(|point| point.refill)
-        .filter(|refill| refill.reset_ts < start_ts)
-        .map_or(0.0, |refill| refill.landing);
-    last.burned - entry.burned - landed_before_range
+) -> impl Iterator<Item = BurnRise> + '_ {
+    let (prior, in_range) = points.split_at(prior_len);
+    let mut before = prior.last().map_or(0.0, |point| point.burned);
+    in_range.iter().map(move |point| {
+        // A refill from before the range was not burned inside it.
+        let burned = if point.refilled_at.is_some_and(|ts| ts < start_ts) {
+            0.0
+        } else {
+            point.burned - before
+        };
+        before = point.burned;
+        BurnRise {
+            at: point.observed_at,
+            burned,
+        }
+    })
 }
 
 /// Whether a reset fell between two hourly rollups.
@@ -212,46 +226,49 @@ pub(super) fn rollup_dropped_early(prev: &RollupRow, curr: &RollupRow) -> bool {
     curr.used_first <= prev.used_last - EARLY_RESET_PP
 }
 
-/// Estimate burn over hourly rollups and return the state raw samples resume.
+/// Estimate burn in each hourly rollup and return the state raw samples resume.
 ///
 /// Rollups omit the order of peaks and resets, so an hour that contains a
 /// reset is an estimate and resumes from its last reading.
-pub(super) fn rollup_burn(
+pub(super) fn rollup_rises(
     series_id: i64,
     rollups: &[RollupRow],
-) -> (f64, Option<BurnSeed>) {
-    let mut burned = 0.0_f64;
+) -> (Vec<BurnRise>, Option<BurnSeed>) {
+    let mut rises = Vec::with_capacity(rollups.len());
     let mut peak = 0.0_f64;
     let mut prev: Option<&RollupRow> = None;
     for curr in rollups {
-        let climb = (curr.used_max - curr.used_first).max(0.0);
+        let climb = rise_above(curr.used_first, curr.used_max);
         let crossed = prev.is_some_and(|prev| rollup_crossed_reset(prev, curr));
         let dropped = prev.is_some_and(|prev| rollup_dropped_early(prev, curr));
+        let burned;
         if curr.reset_count > 0 {
-            burned += climb
+            burned = climb
                 + curr.used_last
                 + 100.0 * (curr.reset_count.saturating_sub(1) as f64);
             peak = curr.used_last;
         } else if crossed || dropped {
-            if crossed || curr.used_first < EARLY_RESET_PP {
-                burned += curr.used_first;
-            }
-            burned += climb;
+            let refilled = crossed || curr.used_first < EARLY_RESET_PP;
+            burned = climb + if refilled { curr.used_first } else { 0.0 };
             peak = curr.used_max;
         } else if prev.is_some() {
-            burned += (curr.used_max - peak).max(0.0);
+            burned = rise_above(peak, curr.used_max);
             peak = peak.max(curr.used_max);
         } else {
-            burned += climb;
+            burned = climb;
             peak = curr.used_max;
         }
+        rises.push(BurnRise {
+            at: curr.bucket_ts,
+            burned,
+        });
         prev = Some(curr);
     }
     let seed = prev.map(|last| BurnSeed {
         sample: rollup_tail_sample(series_id, last),
         peak,
     });
-    (burned, seed)
+    (rises, seed)
 }
 
 /// The last reading a rollup still remembers.

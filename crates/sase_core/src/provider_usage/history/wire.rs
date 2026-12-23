@@ -126,6 +126,12 @@ pub struct UsageStatsBinWire {
     pub low_remaining_percent: Option<f64>,
     pub min_used_percent: Option<f64>,
     pub last_used_percent: Option<f64>,
+    /// Burn whose later reading falls in this bin. The bins of a grid add up
+    /// to the range's `burned_pp`.
+    ///
+    /// Zero when read from a core that predates it.
+    #[serde(default)]
+    pub burned_percent: f64,
     pub reset_count: u64,
     pub exhausted: bool,
     pub pre_history: bool,

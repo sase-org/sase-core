@@ -30,6 +30,8 @@ pub(crate) use writer::{
 };
 
 #[cfg(test)]
+mod bin_burn_tests;
+#[cfg(test)]
 mod burn_tests;
 #[cfg(test)]
 mod query_tests;

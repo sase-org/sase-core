@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use tempfile::tempdir;
 
 use super::burn::{
-    cumulative_burn, period_ladder, rollup_burn, BurnClock, BurnPoint,
+    cumulative_burn, period_ladder, rollup_rises, BurnClock, BurnPoint,
 };
 use super::query_tests::{base_request, make_window};
 use super::reduce::{RollupRow, SampleRow};
@@ -181,6 +181,21 @@ fn only_a_rise_above_the_running_peak_burns() {
 }
 
 #[test]
+fn rounding_noise_in_a_percentage_is_not_burn() {
+    // Fractions scaled to percent, as the Claude collector stores them.
+    let (exact, noisy) = (14.0, 14.000000000000002);
+    assert!(noisy > exact);
+    assert_eq!(steady_burn(&[exact, noisy, exact, noisy]), 0.0);
+    assert_close(Some(steady_burn(&[exact, noisy, 15.0])), 1.0);
+    let hours = [
+        rollup(0.0, exact, noisy, exact),
+        rollup(1.0, exact, noisy, noisy),
+    ];
+    let (rises, _) = rollup_rises(1, &hours);
+    assert!(rises.iter().all(|rise| rise.burned == 0.0), "{rises:?}");
+}
+
+#[test]
 fn unscheduled_drops_count_a_low_landing_but_not_a_correction() {
     // An early reset lands low, so what was used since then is new burn.
     assert_eq!(steady_burn(&[80.0, 14.0, 20.0]), 20.0);
@@ -257,13 +272,22 @@ fn rollup(hour: f64, first: f64, max: f64, last: f64) -> RollupRow {
 
 #[test]
 fn the_peak_carries_across_rollups_and_into_raw_samples() {
+    let hourly = |rollups: &[RollupRow]| {
+        let (rises, seed) = rollup_rises(1, rollups);
+        assert!(rises
+            .iter()
+            .map(|r| r.at)
+            .eq(rollups.iter().map(|r| r.bucket_ts)));
+        let burned: Vec<f64> = rises.iter().map(|r| r.burned).collect();
+        (burned, seed)
+    };
     let rollups = [
         rollup(0.0, 30.0, 36.0, 35.0),
         rollup(1.0, 36.0, 36.0, 35.0),
         rollup(2.0, 35.0, 38.0, 37.0),
     ];
-    let (burned, seed) = rollup_burn(1, &rollups);
-    assert_eq!(burned, 8.0);
+    let (burned, seed) = hourly(&rollups);
+    assert_eq!(burned, [6.0, 0.0, 2.0]);
     let raw = [
         reading(NOW + 3.0 * HOUR, 38.0, Some(NOW + 30.0 * DAY)),
         reading(NOW + 4.0 * HOUR, 40.0, Some(NOW + 30.0 * DAY)),
@@ -273,15 +297,12 @@ fn the_peak_carries_across_rollups_and_into_raw_samples() {
     // An hour with a reset keeps its estimate and resumes from its last value.
     let mut with_reset = rollup(1.0, 40.0, 60.0, 5.0);
     with_reset.reset_count = 1;
-    let (burned, seed) = rollup_burn(
-        1,
-        &[
-            rollup(0.0, 30.0, 40.0, 40.0),
-            with_reset,
-            rollup(2.0, 6.0, 9.0, 9.0),
-        ],
-    );
-    assert_eq!(burned, 10.0 + 25.0 + 4.0);
+    let (burned, seed) = hourly(&[
+        rollup(0.0, 30.0, 40.0, 40.0),
+        with_reset,
+        rollup(2.0, 6.0, 9.0, 9.0),
+    ]);
+    assert_eq!(burned, [10.0, 25.0, 4.0]);
     assert_eq!(seed.unwrap().peak, 9.0);
 }
 
@@ -856,7 +877,15 @@ fn responses_without_burn_still_deserialize() {
     let window = value["providers"][0]["windows"][0].as_object_mut().unwrap();
     assert!(window["burn"]["outlook"]["state"].is_string());
     window.remove("burn").unwrap();
+    for bin in window["bins"].as_array_mut().unwrap() {
+        bin.as_object_mut()
+            .unwrap()
+            .remove("burned_percent")
+            .unwrap();
+    }
     let old: ProviderUsageStatsQueryResponseWire =
         serde_json::from_value(value).unwrap();
-    assert_eq!(only_window(old).burn, None);
+    let old = only_window(old);
+    assert_eq!(old.burn, None);
+    assert!(old.bins.iter().all(|bin| bin.burned_percent == 0.0));
 }

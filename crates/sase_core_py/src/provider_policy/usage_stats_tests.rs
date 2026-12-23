@@ -98,12 +98,19 @@ fn usage_stats_bindings_register_and_round_trip() {
 
         // 3-arg backwards-compatible record_observation persists history (default 90d).
         let home_str = home_dir.to_string_lossy().to_string();
+        let record_fn =
+            module.getattr("provider_usage_record_observation").unwrap();
+        let obs0 = dict_from_json(
+            py,
+            sample_observation_json("claude", now - 7_200.0, 15.0),
+        );
+        record_fn
+            .call1((home_str.as_str(), &obs0, now - 7_200.0))
+            .unwrap();
         let obs1 = dict_from_json(
             py,
             sample_observation_json("claude", now - 3_600.0, 22.0),
         );
-        let record_fn =
-            module.getattr("provider_usage_record_observation").unwrap();
         let w1 = record_fn
             .call1((home_str.as_str(), &obs1, now - 3_600.0))
             .unwrap();
@@ -140,10 +147,15 @@ fn usage_stats_bindings_register_and_round_trip() {
         assert_eq!(stats_val["providers"].as_array().unwrap().len(), 1);
         let win = &stats_val["providers"][0]["windows"][0];
         assert_eq!(win["key"], json!("seven_day"));
-        assert_eq!(win["range_stats"]["sample_count"], json!(1));
+        assert_eq!(win["range_stats"]["sample_count"], json!(2));
         assert_eq!(win["range_stats"]["peak_used_percent"], json!(22.0));
         assert_eq!(win["snapshot_tail_newer"], json!(true));
         assert_eq!(win["current"]["used_percent"], json!(44.0));
+        // The rise from 15% to 22% lands in the bin that starts at the second
+        // reading, an hour of five-minute bins into the range.
+        assert_eq!(win["range_stats"]["burned_pp"], json!(7.0));
+        assert_eq!(win["bins"][11]["burned_percent"], json!(0.0));
+        assert_eq!(win["bins"][12]["burned_percent"], json!(7.0));
 
         // Prune with default and explicit arguments succeeds.
         let prune_fn = module.getattr("provider_usage_history_prune").unwrap();

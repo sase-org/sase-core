@@ -5,8 +5,8 @@ use super::super::{
     UsagePublicWindowWire, UsageSource, UsageVendorState,
 };
 use super::burn::{
-    cumulative_burn, raw_range_burn, rollup_burn, rollup_crossed_reset,
-    rollup_dropped_early, window_burn, BurnClock, BurnPoint,
+    cumulative_burn, raw_range_rises, rollup_crossed_reset,
+    rollup_dropped_early, rollup_rises, window_burn, BurnClock, BurnPoint,
 };
 use super::classify::{
     classify_window_parts, nominal_period_duration, period_kind_enum,
@@ -316,17 +316,24 @@ pub(super) fn reduce_window(
             prev_rollup = Some(rollup);
         }
 
-        let (rollup_burned, rollup_seed) =
-            rollup_burn(series.series_id, &data.rollups);
+        let (hourly_rises, rollup_seed) =
+            rollup_rises(series.series_id, &data.rollups);
         let seed = rollup_seed.as_ref().filter(|_| data.prior.is_empty());
         let curve =
             cumulative_burn(seed, data.prior.iter().chain(&data.samples));
-        burned_pp += rollup_burned
-            + raw_range_burn(
-                &curve,
-                data.prior.len(),
+        let raw_rises =
+            raw_range_rises(&curve, data.prior.len(), input.effective_start_ts);
+        for rise in hourly_rises.into_iter().chain(raw_rises) {
+            burned_pp += rise.burned;
+            if let Some(idx) = bin_index_for(
+                rise.at,
                 input.effective_start_ts,
-            );
+                input.step_seconds,
+                bin_accs.len(),
+            ) {
+                bin_accs[idx].burned += rise.burned;
+            }
+        }
         burn_curves.push(curve);
 
         let mut prev_raw: Option<&SampleRow> = data.prev_before_range();
@@ -610,6 +617,7 @@ struct BinAcc {
     peak_used: Option<f64>,
     min_used: Option<f64>,
     last_used: Option<(f64, f64)>,
+    burned: f64,
     reset_count: u64,
     exhausted: bool,
 }
@@ -676,6 +684,7 @@ impl BinAcc {
                 low_remaining_percent: None,
                 min_used_percent: None,
                 last_used_percent: None,
+                burned_percent: self.burned,
                 reset_count: 0,
                 exhausted: false,
                 pre_history,
@@ -690,6 +699,7 @@ impl BinAcc {
             low_remaining_percent: peak.map(remaining_percent_value),
             min_used_percent: self.min_used,
             last_used_percent: self.last_used.map(|(used, _)| used),
+            burned_percent: self.burned,
             reset_count: self.reset_count,
             exhausted: self.exhausted,
             pre_history: false,
@@ -717,6 +727,7 @@ fn coarsen_bins(
         let start_ts = chunk[0].start_ts;
         let end_ts = chunk[chunk.len() - 1].end_ts;
         let sample_count: u64 = chunk.iter().map(|b| b.sample_count).sum();
+        let burned_percent: f64 = chunk.iter().map(|b| b.burned_percent).sum();
         let reset_count: u64 = chunk.iter().map(|b| b.reset_count).sum();
         let exhausted = chunk.iter().any(|b| b.exhausted);
         if sample_count == 0 {
@@ -729,6 +740,7 @@ fn coarsen_bins(
                 low_remaining_percent: None,
                 min_used_percent: None,
                 last_used_percent: None,
+                burned_percent,
                 reset_count: 0,
                 exhausted: false,
                 pre_history,
@@ -752,6 +764,7 @@ fn coarsen_bins(
             low_remaining_percent: Some(remaining_percent_value(peak)),
             min_used_percent: Some(min_used),
             last_used_percent: last_used,
+            burned_percent,
             reset_count,
             exhausted,
             pre_history: false,
