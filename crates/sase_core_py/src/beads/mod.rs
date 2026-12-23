@@ -21,6 +21,7 @@ use sase_core::bead::epic_symbols::{
 
 mod artifact_refs;
 mod board;
+mod change_ledger;
 mod fingerprint;
 mod read_model;
 mod recovery;
@@ -28,6 +29,7 @@ mod seal_watch;
 
 use artifact_refs::register_artifact_refs;
 use board::register_board;
+use change_ledger::register_change_ledger;
 use fingerprint::register_fingerprint;
 use read_model::register_read_model;
 use recovery::register_recovery;
@@ -1899,6 +1901,7 @@ pub(crate) fn register_beads(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_bead_cli_execute, m)?)?;
     register_artifact_refs(m)?;
     register_board(m)?;
+    register_change_ledger(m)?;
     register_fingerprint(m)?;
     register_target_probe(m)?;
     register_read_model(m)?;

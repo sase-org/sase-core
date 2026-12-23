@@ -8,6 +8,7 @@ pub mod approved_launch;
 pub mod artifact_refs;
 pub mod attachments;
 pub mod board;
+pub mod change_ledger;
 pub mod cli;
 pub mod config;
 pub mod epic_rearm;
