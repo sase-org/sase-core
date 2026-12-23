@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0](https://github.com/sase-org/sase-core/compare/v0.46.14...v0.47.0) - 2026-12-23
+
+### Added
+
+- *(bead)* let a bead require an answer before a done close
+- *(provider-usage)* [**breaking**] report burn in each usage stats bin
+- *(bead)* record who made each change and report what is unread
+- *(bead)* record what each agent session has seen of a bead
+- *(approved-launch)* record submit progress and admit resumable reservations
+- *(escalation)* report strand recovery status
+- add task-type section role, quoted data, search, and mobile wire
+
 ## [0.46.14](https://github.com/sase-org/sase-core/compare/v0.46.13...v0.46.14) - 2026-12-21
 
 ### Added
