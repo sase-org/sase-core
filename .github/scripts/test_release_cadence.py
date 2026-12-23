@@ -140,6 +140,16 @@ class HealPathTests(unittest.TestCase):
             self.assertIn("github.event_name != 'workflow_dispatch'", gate, job)
             self.assertNotIn("github.event.schedule", gate, job)
 
+    def test_every_build_uses_the_pinned_maturin(self) -> None:
+        # A heal rebuilds an existing tag, so an unpinned maturin could make a
+        # tagged version impossible to publish.
+        text = workflow_text()
+        self.assertRegex(text, r"(?m)^  MATURIN_VERSION: v\d+\.\d+\.\d+$")
+        for job in ("linux", "macos", "windows", "sdist"):
+            block = job_block(text, job)
+            self.assertIn("uses: PyO3/maturin-action@v1", block, job)
+            self.assertIn("maturin-version: ${{ env.MATURIN_VERSION }}", block, job)
+
     def test_release_pr_is_still_updated_by_every_run(self) -> None:
         # release-plz-pr is what lets the release PR accumulate between cuts, so
         # it may only be skipped by a dry-run dispatch.

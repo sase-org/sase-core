@@ -90,6 +90,12 @@ env:
   # refuses an upload that would not fit, before sending any of it. If PyPI
   # grants a size increase, this is the one value to change.
   PYPI_PROJECT_LIMIT_BYTES: "10737418240"
+  # The maturin every build job installs, so that a new maturin cannot break a
+  # release that is already tagged. 1.17.0 does: `sdist --out dist` packs its own
+  # unfinished archive and grows until the job times out, which left v0.47.0
+  # tagged but unpublished (PyO3/maturin#3439). Ignoring dist/ in git also avoids
+  # that, but only for tags that contain the ignore rule.
+  MATURIN_VERSION: v1.16.0
 
 jobs:
   release-plz-release:
@@ -244,6 +250,7 @@ jobs:
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
           target: ${{ matrix.target }}
           working-directory: crates/sase_core_py
           args: --release --out dist --strip
@@ -300,6 +307,7 @@ jobs:
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
           target: universal2-apple-darwin
           working-directory: crates/sase_core_py
           args: --release --out dist --strip
@@ -345,6 +353,7 @@ jobs:
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
           target: x64
           working-directory: crates/sase_core_py
           args: --release --out dist --strip
@@ -386,6 +395,7 @@ jobs:
       - name: Build sdist
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
           working-directory: crates/sase_core_py
           command: sdist
           args: --out dist
