@@ -326,37 +326,6 @@ fn safe_launch_error_suffix(stderr: &[u8]) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn launch_error_suffix_keeps_bounded_safe_bridge_detail() {
-        assert_eq!(
-            safe_launch_error_suffix(
-                b"mobile agent bridge error: prompt must be a non-empty string\n"
-            ),
-            ":prompt-must-be-a-non-empty-string"
-        );
-    }
-
-    #[test]
-    fn launch_error_suffix_drops_secret_or_path_like_detail() {
-        assert_eq!(
-            safe_launch_error_suffix(
-                b"mobile agent bridge error: failed at /tmp/source\n"
-            ),
-            ""
-        );
-        assert_eq!(
-            safe_launch_error_suffix(
-                b"mobile agent bridge error: bearer abc123 rejected\n"
-            ),
-            ""
-        );
-    }
-}
-
 impl AgentHostBridge for CommandAgentHostBridge {
     fn list_agents(
         &self,
@@ -1004,4 +973,35 @@ fn expand_home_path(path: &str) -> PathBuf {
         }
     }
     PathBuf::from(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_error_suffix_keeps_bounded_safe_bridge_detail() {
+        assert_eq!(
+            safe_launch_error_suffix(
+                b"mobile agent bridge error: prompt must be a non-empty string\n"
+            ),
+            ":prompt-must-be-a-non-empty-string"
+        );
+    }
+
+    #[test]
+    fn launch_error_suffix_drops_secret_or_path_like_detail() {
+        assert_eq!(
+            safe_launch_error_suffix(
+                b"mobile agent bridge error: failed at /tmp/source\n"
+            ),
+            ""
+        );
+        assert_eq!(
+            safe_launch_error_suffix(
+                b"mobile agent bridge error: bearer abc123 rejected\n"
+            ),
+            ""
+        );
+    }
 }

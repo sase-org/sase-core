@@ -422,7 +422,7 @@ pub(super) fn window_burn(
         duration_seconds.is_some_and(|duration| duration < DAY_SECONDS);
     let sustainable = balance.and_then(|window| {
         let days_left = (window.resets_at? - clock.now) / DAY_SECONDS;
-        (days_left > 0.0).then(|| window.remaining_percent / days_left)
+        (days_left > 0.0).then_some(window.remaining_percent / days_left)
     });
     if let Some(sustainable) = sustainable.filter(|rate| *rate > 0.0) {
         for rate in &mut rates {
@@ -488,7 +488,7 @@ fn window_outlook(
     ) {
         outlook.basis_period_seconds = Some(period);
         let empty_ts = (per_day > 0.0)
-            .then(|| now + window.remaining_percent / per_day * DAY_SECONDS);
+            .then_some(now + window.remaining_percent / per_day * DAY_SECONDS);
         let runs_out = empty_ts.is_some_and(|empty_ts| {
             window
                 .resets_at
