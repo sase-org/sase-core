@@ -746,6 +746,41 @@ fn compact_projection_copies_escalation_lineage_from_agent_meta() {
 }
 
 #[test]
+fn compact_index_rows_carry_the_assigned_bead() {
+    let tmp = tempdir().unwrap();
+    let projects = tmp.path().join("projects");
+    write_json(
+        &artifact(&projects, "20261223130000").join("agent_meta.json"),
+        json!({"name": "swarm.plan", "bead_id": "sase-24c"}),
+    );
+    write_json(
+        &artifact(&projects, "20261223130001").join("agent_meta.json"),
+        json!({"name": "swarm.cdx"}),
+    );
+    let index = rebuild(tmp.path(), &projects);
+
+    let snapshot = query_agent_artifact_index_list(
+        &index,
+        &projects,
+        full_history_query(),
+        AgentArtifactScanOptionsWire::default(),
+    )
+    .unwrap();
+
+    let meta = |name: &str| {
+        snapshot
+            .records
+            .iter()
+            .filter_map(|record| record.meta.as_ref())
+            .find(|meta| meta.name.as_deref() == Some(name))
+            .unwrap()
+    };
+    assert_eq!(meta("swarm.plan").bead_id.as_deref(), Some("sase-24c"));
+    let without_bead = serde_json::to_value(meta("swarm.cdx")).unwrap();
+    assert!(!json_contains_key(&without_bead, "bead_id"));
+}
+
+#[test]
 fn compact_projection_preserves_monitor_identity_and_bounds_output_facts() {
     let tmp = tempdir().unwrap();
     let projects = tmp.path().join("projects");

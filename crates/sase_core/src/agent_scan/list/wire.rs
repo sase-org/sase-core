@@ -184,6 +184,11 @@ pub struct AgentArtifactListMetaWire {
     pub plan_committed: Option<bool>,
     #[serde(default)]
     pub plan_submitted_at: Vec<String>,
+    /// The bead this agent was launched to work on. `phase_bead_id` is the
+    /// more specific one; `epic_bead_id` may name an epic it only launched.
+    /// Omitted when absent, like every field added after the first release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bead_id: Option<String>,
     #[serde(default)]
     pub epic_bead_id: Option<String>,
     #[serde(default)]

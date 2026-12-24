@@ -114,6 +114,7 @@ fn project_meta(
         plan_action: meta.plan_action.clone(),
         plan_committed: meta.plan_committed,
         plan_submitted_at: meta.plan_submitted_at.clone(),
+        bead_id: meta.bead_id.clone(),
         epic_bead_id: meta.epic_bead_id.clone(),
         phase_bead_id: meta.phase_bead_id.clone(),
         created_epics: meta.created_epics.clone(),
