@@ -980,6 +980,7 @@ fn close_event(
             forced_descendant_ids: Vec::new(),
             closed_by: None,
             close_provenance: None,
+            keep_agents: false,
         },
     }
 }

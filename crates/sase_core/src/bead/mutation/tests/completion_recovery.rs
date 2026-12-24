@@ -65,6 +65,7 @@ fn close_with_run(
         Some(now.to_string()),
         None,
         Some(provenance(run_id)),
+        false,
     )
     .unwrap();
 }

@@ -5,6 +5,7 @@ mod checkpoint;
 mod clan_context;
 mod group_selection;
 mod history;
+mod launch_bead;
 mod lineage;
 mod lineage_batch;
 mod lookup;

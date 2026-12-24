@@ -32,6 +32,7 @@ fn redundant_close_is_an_exact_no_op() {
             forced_descendant_ids: Vec::new(),
             closed_by: None,
             close_provenance: None,
+            keep_agents: false,
         },
     };
     let redundant_close = BeadEventRecordWire {
@@ -43,6 +44,7 @@ fn redundant_close_is_an_exact_no_op() {
             forced_descendant_ids: Vec::new(),
             closed_by: None,
             close_provenance: None,
+            keep_agents: false,
         },
         ..first_close.clone()
     };

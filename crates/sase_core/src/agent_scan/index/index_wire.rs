@@ -1,7 +1,7 @@
 use crate::agent_scan::wire::{AgentArtifactRecordShapeWire, UsedMacroWire};
 use serde::{Deserialize, Serialize};
 
-pub const AGENT_ARTIFACT_INDEX_SCHEMA_VERSION: u32 = 40;
+pub const AGENT_ARTIFACT_INDEX_SCHEMA_VERSION: u32 = 41;
 
 /// Wire schema for the content-change cursor query.
 pub const AGENT_ARTIFACT_INDEX_CHANGES_SINCE_WIRE_SCHEMA_VERSION: u32 = 1;
@@ -140,6 +140,8 @@ pub enum AgentArtifactIndexFreshnessWire {
 /// `agent_meta.agent_session`. `AgentName` reads the indexed `agent_name`
 /// column, which stores `agent_meta.name`, so a session's root member (whose
 /// `agent_session` is null until it gets a successor) is still selectable.
+/// `LaunchBead` reads the indexed `launch_bead_id` column, which stores
+/// `agent_meta.launch_bead_id`.
 /// Matching is case-insensitive like every other `Equals` field, so a caller
 /// that needs an exact lane match re-checks the hydrated record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +155,7 @@ pub enum AgentArtifactCandidateFieldWire {
     Type,
     AgentSession,
     AgentName,
+    LaunchBead,
 }
 
 /// Exact candidate filter compiled by Python from the agent-query AST.

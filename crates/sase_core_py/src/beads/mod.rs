@@ -24,6 +24,7 @@ use sase_core::bead::epic_symbols::{
 
 mod artifact_refs;
 mod board;
+mod cancel;
 mod change_ledger;
 mod changes;
 mod fingerprint;
@@ -33,6 +34,7 @@ mod seal_watch;
 
 use artifact_refs::register_artifact_refs;
 use board::register_board;
+use cancel::register_cancel;
 use change_ledger::register_change_ledger;
 use changes::register_changes;
 use fingerprint::register_fingerprint;
@@ -1195,7 +1197,7 @@ fn py_bead_open<'py>(
     note=None,
     author=None,
     note_attachments=None,
-    close_provenance=None, origin=None))]
+    close_provenance=None, keep_agents=false, origin=None))]
 #[allow(clippy::too_many_arguments)]
 fn py_bead_close<'py>(
     py: Python<'py>,
@@ -1209,6 +1211,7 @@ fn py_bead_close<'py>(
     author: Option<String>,
     note_attachments: Option<Bound<'py, PyList>>,
     close_provenance: Option<Bound<'py, PyDict>>,
+    keep_agents: bool,
     origin: Option<&str>,
 ) -> PyResult<PyObject> {
     let beads_dir = PathBuf::from(beads_dir);
@@ -1242,6 +1245,7 @@ fn py_bead_close<'py>(
             now,
             note_attachments,
             close_provenance,
+            keep_agents,
         )
     })
 }
@@ -1902,6 +1906,7 @@ pub(crate) fn register_beads(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_artifact_refs(m)?;
     register_board(m)?;
     register_change_ledger(m)?;
+    register_cancel(m)?;
     register_changes(m)?;
     register_fingerprint(m)?;
     register_target_probe(m)?;

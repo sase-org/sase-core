@@ -627,18 +627,24 @@ fn monitor_running_decision(
 /// `provider_done`/`finalizing`/`handoff`, or the finalizer is
 /// `declaring`/`executing`.
 fn is_finalizing(facts: &AgentHijackEligibilityFactsV2Wire) -> bool {
-    let turn = facts
-        .turn_phase
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    turn_is_finishing(
+        facts.turn_phase.as_deref(),
+        facts.finalizer_phase.as_deref(),
+    )
+}
+
+/// True once a turn's provider is done and the host is finishing its work.
+///
+/// Shared with the bead-cancel rule: interrupting a turn here can leave a
+/// commit half made, whoever asks for the stop.
+pub(crate) fn turn_is_finishing(
+    turn_phase: Option<&str>,
+    finalizer_phase: Option<&str>,
+) -> bool {
+    let turn = turn_phase.unwrap_or("").to_ascii_lowercase();
     if matches!(turn.as_str(), "provider_done" | "finalizing" | "handoff") {
         return true;
     }
-    let finalizer = facts
-        .finalizer_phase
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let finalizer = finalizer_phase.unwrap_or("").to_ascii_lowercase();
     matches!(finalizer.as_str(), "declaring" | "executing")
 }

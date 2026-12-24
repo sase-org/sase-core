@@ -29,6 +29,7 @@ pub use continuation::{
     AGENT_HIJACK_CONTINUATION_WIRE_SCHEMA_VERSION, STRIPPED_LAUNCH_DIRECTIVES,
     STRIPPED_LAUNCH_DIRECTIVE_ALIASES,
 };
+pub(crate) use eligibility::turn_is_finishing;
 pub use eligibility::{
     agent_hijack_decide, agent_hijack_eligibility, AgentHijackDecideError,
     AgentHijackEligibilityError,

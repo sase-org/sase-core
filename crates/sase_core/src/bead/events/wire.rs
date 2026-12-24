@@ -249,6 +249,11 @@ pub enum BeadEventPayloadWire {
         /// Stable host run identity. Missing on human and historical closes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         close_provenance: Option<BeadCloseProvenanceWire>,
+        /// The closer asked for the bead's agents to keep running. Saved
+        /// here because every later check reads the cancel from this event.
+        /// Absent unless set, so no existing event ID changes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_agents: bool,
     },
     /// Atomically reopens one still-current done close after host completion
     /// failed, records durable failure facts, and appends its human note.

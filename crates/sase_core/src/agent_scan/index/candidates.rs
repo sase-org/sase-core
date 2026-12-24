@@ -21,7 +21,7 @@ pub(super) const CANDIDATE_ROW_COLUMNS: &str =
      cl_name, model, llm_provider, source_machine, imported_owner_machine, \
      workflow_dir_name, has_done_marker, has_running_marker, \
      has_workflow_state, agent_clan, agent_clan_generation, agent_session, \
-     agent_name";
+     agent_name, launch_bead_id";
 
 pub(super) fn indexed_candidate_row_from_sql(
     row: &rusqlite::Row<'_>,
@@ -46,6 +46,7 @@ pub(super) fn indexed_candidate_row_from_sql(
         agent_clan_generation: row.get(13).map_err(|e| e.to_string())?,
         agent_session: row.get(14).map_err(|e| e.to_string())?,
         agent_name: row.get(15).map_err(|e| e.to_string())?,
+        launch_bead_id: row.get(16).map_err(|e| e.to_string())?,
         selection,
     })
 }
@@ -494,19 +495,22 @@ pub(super) fn candidate_filter_matches(
     }
 }
 
-/// Indexed column backing one pushable session/name `Equals` atom.
+/// Indexed column backing one pushable `Equals` atom.
 fn pushdown_column_for_field(
     field: AgentArtifactCandidateFieldWire,
 ) -> Option<&'static str> {
     match field {
         AgentArtifactCandidateFieldWire::AgentSession => Some("agent_session"),
         AgentArtifactCandidateFieldWire::AgentName => Some("agent_name"),
+        AgentArtifactCandidateFieldWire::LaunchBead => {
+            Some(super::LAUNCH_BEAD_INDEX_COLUMN)
+        }
         _ => None,
     }
 }
 
-/// Translate one `Equals` on `agent_session`/`agent_name` into a SQL
-/// comparison, or return `None` when it must stay in Rust.
+/// Translate one `Equals` on `agent_session`/`agent_name`/`launch_bead` into
+/// a SQL comparison, or return `None` when it must stay in Rust.
 ///
 /// Rust equality lowercases both sides with full Unicode `to_lowercase`
 /// (see `scalar_equals`), while SQLite `NOCASE` folds ASCII only. Agent
@@ -580,8 +584,8 @@ fn pushdown_exact_term(
 /// Translate a top-level candidate filter into a SQL predicate that
 /// selects a superset of what the Rust post-filter accepts.
 ///
-/// An `Equals` on `agent_session`/`agent_name`, an `any` of such terms,
-/// and such terms inside a top-level `all` are pushed down. Unpushable
+/// An `Equals` on `agent_session`/`agent_name`/`launch_bead`, an `any` of
+/// such terms, and such terms inside a top-level `all` are pushed down. Unpushable
 /// conjuncts of a top-level `all` stay in the Rust post-filter, which
 /// remains the exact backstop; a partially translatable `any` pushes
 /// nothing, since dropping one arm would select a subset. Every other

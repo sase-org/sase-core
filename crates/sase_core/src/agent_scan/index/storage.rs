@@ -93,6 +93,7 @@ pub(super) fn open_index_with_busy_timeout(
             retried_as_timestamp TEXT,
             retry_chain_root_timestamp TEXT,
             retry_attempt INTEGER,
+            launch_bead_id TEXT,
             agent_meta_sig TEXT,
             done_sig TEXT,
             running_sig TEXT,
@@ -329,6 +330,14 @@ pub(super) fn open_index_with_busy_timeout(
     if prior_version.is_none_or(|v| v < 40) {
         ensure_agent_artifacts_column(&conn, "change_seq", "INTEGER")?;
     }
+    if prior_version.is_none_or(|v| v < 41) {
+        ensure_agent_artifacts_column(
+            &conn,
+            super::LAUNCH_BEAD_INDEX_COLUMN,
+            "TEXT",
+        )?;
+        migrate_launch_bead_projection_v41(&mut conn)?;
+    }
     super::changes::ensure_agent_artifact_index_cursor(&conn, prior_version)?;
     conn.execute_batch(&format!(
         "CREATE INDEX IF NOT EXISTS idx_agent_artifacts_agent_session \
@@ -355,6 +364,9 @@ pub(super) fn open_index_with_busy_timeout(
          ON agent_artifacts(imported_owner_machine); \
          CREATE INDEX IF NOT EXISTS idx_agent_artifacts_clan_context \
          ON agent_artifacts(agent_clan, agent_clan_generation, timestamp); \
+         CREATE INDEX IF NOT EXISTS idx_agent_artifacts_launch_bead_nocase \
+         ON agent_artifacts(launch_bead_id COLLATE NOCASE) \
+         WHERE launch_bead_id IS NOT NULL; \
          CREATE INDEX IF NOT EXISTS idx_agent_artifacts_{GATE_TURN_INDEX_COLUMN} \
          ON agent_artifacts({GATE_TURN_INDEX_COLUMN}, project_name, timestamp);",
     ))
@@ -1040,6 +1052,62 @@ pub(super) fn migrate_held_monitor_projection_v39(
         .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// v41 indexes the bead each turn was launched for.
+///
+/// Only turns launched since the field shipped have one, so rows an earlier
+/// core cached can lack it only while a new sase runs beside that core. Those
+/// turns are recent and still running; settled rows cannot need stopping.
+pub(super) fn migrate_launch_bead_projection_v41(
+    conn: &mut Connection,
+) -> Result<(), String> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT artifact_dir, record_json FROM agent_artifacts \
+                 WHERE has_done_marker = 0 AND launch_bead_id IS NULL",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+    };
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for (artifact_dir, record_json) in rows {
+        let meta_path = PathBuf::from(&artifact_dir).join("agent_meta.json");
+        let Some(source) = fs::read_to_string(meta_path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+        else {
+            continue;
+        };
+        let source: serde_json::Value = source;
+        let Some(launch_bead_id) = source["launch_bead_id"].as_str() else {
+            continue;
+        };
+        let Ok(mut record) =
+            serde_json::from_str::<serde_json::Value>(&record_json)
+        else {
+            continue;
+        };
+        let Some(meta) = record["agent_meta"].as_object_mut() else {
+            continue;
+        };
+        for key in ["launch_bead_id", "launch_bead_close_event"] {
+            if source[key].is_string() {
+                meta.insert(key.to_string(), source[key].clone());
+            }
+        }
+        tx.execute(
+            "UPDATE agent_artifacts SET launch_bead_id = ?1, \
+             record_json = ?2 WHERE artifact_dir = ?3",
+            params![launch_bead_id, record.to_string(), artifact_dir],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 /// Whether `<artifact_dir>/agent_meta.json` still describes a staged

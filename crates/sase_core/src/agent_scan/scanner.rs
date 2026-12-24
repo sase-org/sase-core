@@ -2591,6 +2591,10 @@ pub(super) fn agent_meta_from_object(
         bare_wait: coerce_bare_wait(data),
         escalation_lineage: coerce_object(data.get("escalation_lineage")),
         prompt_origin: coerce_str(data.get("prompt_origin")),
+        launch_bead_id: coerce_str(data.get("launch_bead_id")),
+        launch_bead_close_event: coerce_str(
+            data.get("launch_bead_close_event"),
+        ),
     }
 }
 
@@ -5164,6 +5168,28 @@ mod tests {
         let lineage = meta.escalation_lineage.as_ref().unwrap();
         assert_eq!(lineage["incident_id"], "inc-1");
         assert_eq!(lineage["to_rung"], "@xlarge");
+    }
+
+    #[test]
+    fn scanner_reads_the_launch_bead_tolerantly() {
+        let meta = meta_from_pairs(&[
+            ("launch_bead_id", json!("sase-1")),
+            (
+                "launch_bead_close_event",
+                json!("sase-1:000003:issue_closed"),
+            ),
+        ]);
+        assert_eq!(meta.launch_bead_id.as_deref(), Some("sase-1"));
+        assert_eq!(
+            meta.launch_bead_close_event.as_deref(),
+            Some("sase-1:000003:issue_closed")
+        );
+        assert_eq!(meta.bead_id, None, "a launch bead is not an assignment");
+        let meta = meta_from_pairs(&[("launch_bead_id", json!(7))]);
+        assert_eq!(meta.launch_bead_id, None);
+        let encoded = serde_json::to_value(meta_from_pairs(&[])).unwrap();
+        assert!(encoded.get("launch_bead_id").is_none());
+        assert!(encoded.get("launch_bead_close_event").is_none());
     }
 
     #[test]

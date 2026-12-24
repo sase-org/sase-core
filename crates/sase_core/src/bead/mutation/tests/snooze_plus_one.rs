@@ -392,6 +392,7 @@ fn a_store_bricked_by_a_close_over_a_snooze_loads_again() {
             forced_descendant_ids: Vec::new(),
             closed_by: None,
             close_provenance: None,
+            keep_agents: false,
         },
         "2026-01-02T00:00:00Z",
         "owner",

@@ -646,13 +646,13 @@ pub(super) fn upsert_record(
             agent_clan_generation, clan_tribe, clan_summary, record_json,
             model_alias_origin, done_outcome, source_machine,
             imported_owner_machine, {GATE_TURN_INDEX_COLUMN}, lookup_session,
-            change_seq, indexed_at
+            change_seq, launch_bead_id, indexed_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
             ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
             ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30,
             ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40,
-            ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51,
+            ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51, ?52,
             CURRENT_TIMESTAMP
         )
         ON CONFLICT(artifact_dir) DO UPDATE SET
@@ -707,6 +707,7 @@ pub(super) fn upsert_record(
             lookup_session = excluded.lookup_session,
             change_seq = CASE WHEN ?51 IS NULL
                 THEN agent_artifacts.change_seq ELSE ?51 END,
+            launch_bead_id = excluded.launch_bead_id,
             indexed_at = CURRENT_TIMESTAMP
         "#,
         ),
@@ -762,6 +763,7 @@ pub(super) fn upsert_record(
             summary.gate_turn_id,
             summary.lookup_session,
             change_seq,
+            summary.launch_bead_id,
         ],
     )
     .map_err(|e| e.to_string())?;

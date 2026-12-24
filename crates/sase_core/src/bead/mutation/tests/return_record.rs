@@ -467,6 +467,7 @@ fn close_with_note_and_provenance_still_requires_return() {
                 agent_name: "agent".to_string(),
                 artifact_dir: "/tmp/artifacts".to_string(),
             }),
+            false,
         )
         .unwrap_err();
         assert_eq!(err.kind, BEAD_CLOSE_REQUIRES_RETURN_CODE);
@@ -496,6 +497,7 @@ fn close_with_note_and_provenance_still_requires_return() {
                 agent_name: "agent".to_string(),
                 artifact_dir: "/tmp/artifacts".to_string(),
             }),
+            false,
         )
         .unwrap();
         assert!(done.changed);

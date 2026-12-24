@@ -187,6 +187,7 @@ pub fn close_issues_with_note(
         now,
         note_attachments,
         None,
+        false,
     )
 }
 
@@ -204,6 +205,7 @@ pub fn close_issues_with_note_and_provenance(
         Vec<crate::note_attachment::BeadNoteAttachmentWire>,
     >,
     close_provenance: Option<BeadCloseProvenanceWire>,
+    keep_agents: bool,
 ) -> Result<BeadMutationOutcomeWire, BeadError> {
     if let Some(provenance) = &close_provenance {
         provenance.validate()?;
@@ -233,6 +235,7 @@ pub fn close_issues_with_note_and_provenance(
             now.clone(),
             note_attachments.clone(),
             close_provenance.clone(),
+            keep_agents,
         )
     })
 }
@@ -248,6 +251,10 @@ pub fn close_issues_with_note_and_provenance(
 /// uses the children lookup, note rows stage through `stage_event`, and
 /// one `commit` persists both backings. A decline retries the same
 /// closure on the replay backing.
+///
+/// `keep_agents` is saved on every close event in the batch: an agent is
+/// matched by its own bead, so a swept child needs the flag as much as the
+/// bead that was named.
 #[allow(clippy::too_many_arguments)]
 fn run_close(
     view: &mut MutationView,
@@ -262,6 +269,7 @@ fn run_close(
         Vec<crate::note_attachment::BeadNoteAttachmentWire>,
     >,
     close_provenance: Option<BeadCloseProvenanceWire>,
+    keep_agents: bool,
 ) -> Result<MutationStep<BeadMutationOutcomeWire>, BeadError> {
     let resolved_ids: Vec<String> = issue_ids
         .iter()
@@ -489,6 +497,7 @@ fn run_close(
                 forced_descendant_ids: event.forced_descendant_ids.clone(),
                 closed_by: closed_by.clone(),
                 close_provenance: close_provenance.clone(),
+                keep_agents,
             },
             &now,
             &actor,

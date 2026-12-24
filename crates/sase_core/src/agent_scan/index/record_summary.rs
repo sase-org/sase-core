@@ -56,6 +56,7 @@ pub(super) struct RecordSummary {
     pub(super) source_machine: Option<String>,
     pub(super) imported_owner_machine: Option<String>,
     pub(super) gate_turn_id: Option<String>,
+    pub(super) launch_bead_id: Option<String>,
 }
 
 impl RecordSummary {
@@ -153,6 +154,7 @@ impl RecordSummary {
             source_machine: machines.source_machine,
             imported_owner_machine: machines.imported_owner_machine,
             gate_turn_id: gate_turn_id_from_record(record),
+            launch_bead_id: meta.and_then(|m| m.launch_bead_id.clone()),
         }
     }
 }

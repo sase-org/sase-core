@@ -807,6 +807,18 @@ pub struct AgentMetaWire {
     /// before this field existed simply have no origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_origin: Option<String>,
+    /// Bead this turn was launched for (`agent_meta.launch_bead_id`), kept
+    /// by every later turn of its session. Unlike `bead_id` it never means
+    /// the turn is assigned to the bead. Trailing additive serde-default
+    /// and omitted when absent, so existing scan payloads stay byte-stable
+    /// and no scan schema bump is needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_bead_id: Option<String>,
+    /// Close event already in force on the launch bead at launch
+    /// (`agent_meta.launch_bead_close_event`). Additive like
+    /// `launch_bead_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_bead_close_event: Option<String>,
 }
 
 /// One entry of `agent_meta.json`'s `created_epics` record.

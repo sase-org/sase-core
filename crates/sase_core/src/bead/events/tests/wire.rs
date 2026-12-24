@@ -156,6 +156,7 @@ fn issue_closed_without_closed_by_round_trips_byte_identically() {
         forced_descendant_ids: Vec::new(),
         closed_by: None,
         close_provenance: None,
+        keep_agents: false,
     };
     let json = serde_json::to_value(&payload).unwrap();
     assert!(json.get("closed_by").is_none());
@@ -194,6 +195,7 @@ fn issue_closed_rejects_a_blank_closed_by() {
             forced_descendant_ids: Vec::new(),
             closed_by: Some("   ".to_string()),
             close_provenance: None,
+            keep_agents: false,
         },
     };
     let error = record.validate().unwrap_err();
@@ -274,4 +276,35 @@ fn an_origin_is_omitted_when_absent_and_ignored_when_unknown() {
         assert_eq!(event.origin, None);
         event.validate().unwrap();
     }
+}
+
+#[test]
+fn issue_closed_keep_agents_is_absent_unless_set() {
+    let close = |payload: serde_json::Value| {
+        serde_json::from_value::<BeadEventPayloadWire>(payload)
+    };
+    let old = serde_json::json!({
+        "kind": "issue_closed",
+        "close_reason": "Not needed",
+        "resolution": "canceled",
+    });
+    let decoded = close(old.clone()).unwrap();
+    assert!(matches!(
+        decoded,
+        BeadEventPayloadWire::IssueClosed {
+            keep_agents: false,
+            ..
+        }
+    ));
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), old);
+
+    let mut kept = old;
+    kept["keep_agents"] = serde_json::json!(true);
+    let decoded = close(kept.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), kept);
+
+    // Readers skip close fields they do not know, so a core from before this
+    // flag loads a store that has it.
+    kept["added_later"] = serde_json::json!("ignored");
+    assert_eq!(close(kept).unwrap(), decoded);
 }

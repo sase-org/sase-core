@@ -332,6 +332,7 @@ fn reducer_handles_current_mutation_operation_variants() {
                     forced_descendant_ids: Vec::new(),
                     closed_by: None,
                     close_provenance: None,
+                    keep_agents: false,
                 },
             ),
             event(
@@ -616,6 +617,7 @@ fn redundant_close_keeps_the_first_close_projection() {
                     forced_descendant_ids: Vec::new(),
                     closed_by: None,
                     close_provenance: None,
+                    keep_agents: false,
                 },
             ),
             event(
@@ -628,6 +630,7 @@ fn redundant_close_keeps_the_first_close_projection() {
                     forced_descendant_ids: Vec::new(),
                     closed_by: None,
                     close_provenance: None,
+                    keep_agents: false,
                 },
             ),
         ],
@@ -675,6 +678,7 @@ fn task_plus_one_replay_honors_observation_window_freshness() {
                     forced_descendant_ids: Vec::new(),
                     closed_by: None,
                     close_provenance: None,
+                    keep_agents: false,
                 },
             ),
             event(
@@ -802,6 +806,7 @@ fn every_transition_out_of_closed_starts_a_new_close_interval() {
                         forced_descendant_ids: Vec::new(),
                         closed_by: None,
                         close_provenance: None,
+                        keep_agents: false,
                     },
                 ),
                 event("gold-1", "2026-01-01T00:02:00Z", operation, payload),
@@ -826,6 +831,7 @@ fn every_transition_out_of_closed_starts_a_new_close_interval() {
                 forced_descendant_ids: Vec::new(),
                 closed_by: None,
                 close_provenance: None,
+                keep_agents: false,
             },
         ));
         let reclosed = reduce_event_streams(&[stream]).unwrap().remove(0);
@@ -889,6 +895,7 @@ fn close_event_stamps_an_issue_updated_to_closed_without_a_timestamp() {
                     forced_descendant_ids: Vec::new(),
                     closed_by: None,
                     close_provenance: None,
+                    keep_agents: false,
                 },
             ),
         ],
@@ -933,6 +940,7 @@ fn concurrent_close_projection_is_independent_of_branch_order() {
             forced_descendant_ids: Vec::new(),
             closed_by: None,
             close_provenance: None,
+            keep_agents: false,
         },
     ));
     let mut close_b = base.clone();
@@ -946,6 +954,7 @@ fn concurrent_close_projection_is_independent_of_branch_order() {
             forced_descendant_ids: Vec::new(),
             closed_by: None,
             close_provenance: None,
+            keep_agents: false,
         },
     ));
 
@@ -1186,6 +1195,7 @@ fn merge_event_stream_unions_concurrent_appends_deterministically() {
             forced_descendant_ids: Vec::new(),
             closed_by: None,
             close_provenance: None,
+            keep_agents: false,
         },
     ));
     let mut theirs = base.clone();
@@ -1200,6 +1210,7 @@ fn merge_event_stream_unions_concurrent_appends_deterministically() {
             forced_descendant_ids: Vec::new(),
             closed_by: None,
             close_provenance: None,
+            keep_agents: false,
         },
     ));
 
@@ -1323,6 +1334,7 @@ fn merge_event_stream_orders_non_base_union_deterministically() {
                 forced_descendant_ids: Vec::new(),
                 closed_by: None,
                 close_provenance: None,
+                keep_agents: false,
             },
         ),
         numbered_event(
@@ -1570,6 +1582,7 @@ fn merge_event_stream_accepts_interleaved_additions_and_preserves_ids() {
             forced_descendant_ids: Vec::new(),
             closed_by: None,
             close_provenance: None,
+            keep_agents: false,
         },
     );
     let ours = BeadEventStreamWire {
@@ -1709,6 +1722,7 @@ fn merge_event_stream_supports_sequential_rebase_replay() {
                 forced_descendant_ids: Vec::new(),
                 closed_by: None,
                 close_provenance: None,
+                keep_agents: false,
             },
         ),
         event(
@@ -1798,6 +1812,7 @@ fn reduce_applies_merged_stream_events_in_recorded_order() {
                         forced_descendant_ids: Vec::new(),
                         closed_by: None,
                         close_provenance: None,
+                        keep_agents: false,
                     },
                 ),
             ],
@@ -1884,6 +1899,7 @@ fn reduce_survives_many_merged_streams_with_non_monotonic_timestamps() {
                             forced_descendant_ids: Vec::new(),
                             closed_by: None,
                             close_provenance: None,
+                            keep_agents: false,
                         },
                     ),
                 ],

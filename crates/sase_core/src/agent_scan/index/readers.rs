@@ -75,6 +75,7 @@ const AGENT_ARTIFACTS_COLUMNS: &[&str] = &[
     "hidden",
     "imported_owner_machine",
     "indexed_at",
+    "launch_bead_id",
     "llm_provider",
     "lookup_session",
     "macros_sig",

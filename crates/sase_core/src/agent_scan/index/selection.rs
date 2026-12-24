@@ -407,6 +407,7 @@ pub(super) struct IndexedCandidateRow {
     pub(super) agent_clan_generation: Option<String>,
     pub(super) agent_session: Option<String>,
     pub(super) agent_name: Option<String>,
+    pub(super) launch_bead_id: Option<String>,
     pub(super) selection: CandidateSelection,
 }
 
@@ -447,6 +448,9 @@ impl IndexedCandidateRow {
             }
             AgentArtifactCandidateFieldWire::AgentName => {
                 self.agent_name.as_deref().into_iter().collect()
+            }
+            AgentArtifactCandidateFieldWire::LaunchBead => {
+                self.launch_bead_id.as_deref().into_iter().collect()
             }
         }
     }

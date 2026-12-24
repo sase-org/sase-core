@@ -2384,6 +2384,7 @@ fn bead_close_binding_stamps_the_supplied_author_on_the_close_event() {
             Some("worker".to_string()),
             None,
             None,
+            false,
             None,
         )
         .unwrap();
@@ -2457,6 +2458,7 @@ fn failed_close_recovery_binding_round_trips_provenance_and_failure_facts() {
             Some("worker.agent".to_string()),
             None,
             Some(close_provenance),
+            false,
             None,
         )
         .unwrap();
@@ -2860,6 +2862,7 @@ fn bead_active_blocker_ids_binding_reports_open_closed_and_missing_targets() {
             Some("owner".to_string()),
             None,
             None,
+            false,
             None,
         )
         .unwrap();
