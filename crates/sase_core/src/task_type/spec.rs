@@ -72,6 +72,9 @@ pub struct TaskTypeFieldSpecWire {
     pub role: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub quoted_data: bool,
+    /// Whether a bridge or the host may change the value after creation.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mutable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -598,6 +601,7 @@ pub(super) fn valid_spec() -> TaskTypeSpecWire {
                 required: true,
                 role: vec!["data".to_string(), "template".to_string()],
                 quoted_data: false,
+                mutable: false,
                 help: Some(
                     "The pytest node ID, e.g. tests/foo.py::test_bar"
                         .to_string(),
@@ -615,6 +619,7 @@ pub(super) fn valid_spec() -> TaskTypeSpecWire {
                 required: true,
                 role: vec!["template".to_string()],
                 quoted_data: false,
+                mutable: false,
                 help: None,
                 pattern: None,
                 max_length: None,
@@ -888,6 +893,7 @@ mod tests {
             required: false,
             role: vec!["data".to_string()],
             quoted_data: false,
+            mutable: false,
             help: None,
             pattern: Some(r"\d+".to_string()),
             max_length: None,
@@ -918,6 +924,7 @@ mod tests {
             required: true,
             role: vec!["data".to_string()],
             quoted_data: false,
+            mutable: false,
             help: None,
             pattern: None,
             max_length: None,
@@ -972,6 +979,7 @@ mod tests {
             required: false,
             role: vec!["data".to_string()],
             quoted_data: false,
+            mutable: false,
             help: None,
             pattern: None,
             max_length: None,
@@ -1028,6 +1036,7 @@ mod tests {
             required: false,
             role: vec!["data".to_string(), "section".to_string()],
             quoted_data: true,
+            mutable: false,
             help: None,
             pattern: None,
             max_length: None,
@@ -1048,6 +1057,36 @@ mod tests {
     }
 
     #[test]
+    fn omitted_mutable_serializes_and_digests_like_legacy_specs() {
+        let spec = valid_spec();
+        let encoded = serde_json::to_value(&spec).unwrap();
+        for field in encoded["fields"].as_array().unwrap() {
+            assert!(!field.as_object().unwrap().contains_key("mutable"));
+        }
+        let mut explicit = encoded.clone();
+        explicit["fields"][0]["mutable"] = serde_json::json!(false);
+        let decoded: TaskTypeSpecWire =
+            serde_json::from_value(explicit).unwrap();
+        assert_eq!(
+            task_type_spec_digest(&spec).unwrap(),
+            task_type_spec_digest(&decoded).unwrap()
+        );
+
+        let mut marked = spec.clone();
+        marked.fields[0].mutable = true;
+        validate_task_type_spec(&marked).unwrap();
+        let marked_json = serde_json::to_value(&marked).unwrap();
+        assert_eq!(
+            marked_json["fields"][0]["mutable"],
+            serde_json::json!(true)
+        );
+        assert_ne!(
+            task_type_spec_digest(&spec).unwrap(),
+            task_type_spec_digest(&marked).unwrap()
+        );
+    }
+
+    #[test]
     fn rejects_section_on_non_string_fields() {
         let mut spec = valid_spec();
         spec.body_template = None;
@@ -1059,6 +1098,7 @@ mod tests {
             required: false,
             role: vec!["section".to_string()],
             quoted_data: false,
+            mutable: false,
             help: None,
             pattern: None,
             max_length: None,
@@ -1103,6 +1143,7 @@ mod tests {
             required: false,
             role: vec!["data".to_string(), "section".to_string()],
             quoted_data: true,
+            mutable: false,
             help: None,
             pattern: None,
             max_length: None,

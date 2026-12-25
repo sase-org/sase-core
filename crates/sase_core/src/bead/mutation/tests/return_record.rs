@@ -1078,6 +1078,7 @@ fn task_type_close_key_round_trips_in_digest() {
             required: true,
             role: vec!["data".to_string()],
             quoted_data: false,
+            mutable: false,
             help: None,
             pattern: None,
             max_length: None,

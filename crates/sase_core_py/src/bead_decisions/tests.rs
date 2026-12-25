@@ -1092,6 +1092,19 @@ fn task_type_spec_bindings_round_trip_validation_digest_and_snapshot() {
             omitted_object.bind(py).downcast::<PyDict>().unwrap();
         assert_eq!(py_task_type_spec_digest(omitted_spec).unwrap(), digest);
 
+        for (mutable, same_digest) in [(false, true), (true, false)] {
+            let mut marked = spec_value.clone();
+            marked["fields"][1]["mutable"] = json!(mutable);
+            let marked_object = json_value_to_py(py, &marked).unwrap();
+            let marked_spec =
+                marked_object.bind(py).downcast::<PyDict>().unwrap();
+            py_validate_task_type_spec(marked_spec).unwrap();
+            assert_eq!(
+                py_task_type_spec_digest(marked_spec).unwrap() == digest,
+                same_digest
+            );
+        }
+
         let values = BTreeMap::from([
             ("node_id".to_string(), "tests/foo.py::test_bar".to_string()),
             ("evidence".to_string(), "failed then passed".to_string()),
