@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.1](https://github.com/sase-org/sase-core/compare/v0.47.0...v0.47.1) - 2026-12-25
+
+### Added
+
+- *(bead)* decide which agents a canceled bead stops
+- *(agent-archive)* decide group status and clan source member
+
 ## [0.47.0](https://github.com/sase-org/sase-core/compare/v0.46.14...v0.47.0) - 2026-12-23
 
 ### Added
