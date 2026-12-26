@@ -174,7 +174,10 @@ fn project_meta(
         output_path: meta.output_path.clone(),
         finalizer_status: meta.finalizer_status.as_ref().map(project_finalizer),
         auto_restart: meta.auto_restart.clone(),
-        agent_session_turn: meta.agent_session_turn.as_ref().map(project_turn),
+        agent_session_turn: meta
+            .agent_session_turn
+            .as_ref()
+            .map(project_meta_turn),
         escalation_lineage: meta.escalation_lineage.clone(),
     }
 }
@@ -335,6 +338,20 @@ fn project_prompt_step(
     }
 }
 
+/// Project a turn recorded in `agent_meta.json`, the only marker that keeps
+/// the follow-up prompt. Any nonempty prompt is a request, including one that
+/// is only whitespace, because gate settlement launches it.
+fn project_meta_turn(turn: &AgentSessionTurnWire) -> AgentArtifactListTurnWire {
+    AgentArtifactListTurnWire {
+        followup_requested: (turn.kind == "gate").then(|| {
+            turn.next_action
+                .as_deref()
+                .is_some_and(|prompt| !prompt.is_empty())
+        }),
+        ..project_turn(turn)
+    }
+}
+
 fn project_turn(turn: &AgentSessionTurnWire) -> AgentArtifactListTurnWire {
     AgentArtifactListTurnWire {
         kind: turn.kind.clone(),
@@ -343,6 +360,7 @@ fn project_turn(turn: &AgentSessionTurnWire) -> AgentArtifactListTurnWire {
         label: turn.label.clone(),
         start_status: turn.start_status.clone(),
         stop_status: turn.stop_status.clone(),
+        followup_requested: None,
         followup_outcome: turn.followup_outcome.clone(),
         followup_error: turn.followup_error.clone(),
         followup_agent: turn.followup_agent.clone(),

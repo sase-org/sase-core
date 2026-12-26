@@ -781,6 +781,95 @@ fn compact_index_rows_carry_the_assigned_bead() {
 }
 
 #[test]
+fn compact_gate_metadata_says_whether_a_followup_was_requested() {
+    let tmp = tempdir().unwrap();
+    let projects = tmp.path().join("projects");
+    let prompt = "Continue with the approved repair.";
+    let cases = [
+        ("20261226100000", Some(prompt), true),
+        // Settlement launches a whitespace-only prompt, so it is a request.
+        ("20261226100001", Some(" \n"), true),
+        ("20261226100002", Some(""), false),
+        ("20261226100003", None, false),
+    ];
+    for (timestamp, next_action, _) in cases {
+        let dir = artifact(&projects, timestamp);
+        let mut meta = json!({
+            "name": "repair--gate",
+            "agent_session_role": "gate",
+            "gate_id": timestamp,
+            "gate_kind": "custom",
+            "gate_state": "answered"
+        });
+        if let Some(next_action) = next_action {
+            meta["gate_next_action"] = json!(next_action);
+        }
+        write_json(&dir.join("agent_meta.json"), meta);
+        // Real done markers never copy the prompt.
+        write_json(
+            &dir.join("done.json"),
+            json!({
+                "outcome": "gated",
+                "name": "repair--gate",
+                "gate_id": timestamp,
+                "gate_kind": "custom",
+                "gate_state": "answered"
+            }),
+        );
+    }
+    let monitor = artifact(&projects, "20261226100004");
+    write_json(
+        &monitor.join("agent_meta.json"),
+        json!({
+            "name": "repair--mon",
+            "agent_session_role": "monitor",
+            "monitor_id": "m1",
+            "monitor_state": "completed",
+            "monitor_next_action": prompt
+        }),
+    );
+
+    let index = rebuild(tmp.path(), &projects);
+    let compact = query_agent_artifact_index_list(
+        &index,
+        &projects,
+        full_history_query(),
+        AgentArtifactScanOptionsWire::default(),
+    )
+    .unwrap();
+    assert!(!serde_json::to_string(&compact).unwrap().contains(prompt));
+    let record = |timestamp: &str| {
+        compact
+            .records
+            .iter()
+            .find(|record| record.timestamp == timestamp)
+            .unwrap()
+    };
+
+    for (timestamp, next_action, requested) in cases {
+        let row = record(timestamp);
+        let turn = |turn: Option<&AgentArtifactListTurnWire>| {
+            serde_json::to_value(turn.unwrap()).unwrap()
+        };
+        let meta = turn(row.meta.as_ref().unwrap().agent_session_turn.as_ref());
+        assert_eq!(
+            meta.get("followup_requested"),
+            Some(&json!(requested)),
+            "{next_action:?}"
+        );
+        assert!(!json_contains_key(&meta, "next_action"));
+        let done = turn(row.done.as_ref().unwrap().agent_session_turn.as_ref());
+        assert!(!json_contains_key(&done, "followup_requested"));
+    }
+
+    let monitor_turn =
+        serde_json::to_value(record("20261226100004").meta.as_ref().unwrap())
+            .unwrap();
+    assert!(json_contains_key(&monitor_turn, "monitor"));
+    assert!(!json_contains_key(&monitor_turn, "followup_requested"));
+}
+
+#[test]
 fn compact_projection_preserves_monitor_identity_and_bounds_output_facts() {
     let tmp = tempdir().unwrap();
     let projects = tmp.path().join("projects");

@@ -125,6 +125,12 @@ pub struct AgentArtifactListTurnWire {
     pub start_status: Option<String>,
     #[serde(default)]
     pub stop_status: Option<String>,
+    /// Whether `agent_meta.json` asks for a follow-up once this gate settles.
+    /// Set only on the metadata turn of a gate: a done marker does not carry
+    /// the prompt, so it cannot tell. Omitted when unknown, which is also how
+    /// a payload from before this field reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followup_requested: Option<bool>,
     #[serde(default)]
     pub followup_outcome: Option<String>,
     #[serde(default)]
