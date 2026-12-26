@@ -18,6 +18,11 @@ use super::wire::BeadError;
 
 pub const RECOVERY_WIRE_SCHEMA_VERSION: u32 = 1;
 
+mod rekey;
+pub use rekey::{
+    rekey_recovery_project, RecoveryRekeyRequestWire, RecoveryRekeyResultWire,
+};
+
 const RECOVERY_DIR: &str = "recovery";
 const ACTIVATION_FILE: &str = "activation.json";
 const CLAIMS_DIR: &str = "claims";
@@ -66,6 +71,10 @@ pub struct RecoveryActivationInspectWire {
     pub activation: Option<RecoveryActivationWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<String>,
+    /// The key the record is stored under, set only when the record is valid
+    /// apart from naming another project (for example after a rename).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_project_id: Option<String>,
     pub recovery_enabled: bool,
 }
 
@@ -477,6 +486,7 @@ fn read_activation_inspect(
                 state: "absent".to_string(),
                 activation: None,
                 diagnostic: None,
+                stored_project_id: None,
                 recovery_enabled: false,
             }
         }
@@ -488,6 +498,7 @@ fn read_activation_inspect(
             diagnostic: Some(format!(
                 "unreadable recovery activation: {error}"
             )),
+            stored_project_id: None,
             recovery_enabled: false,
         },
         Ok(bytes) => match parse_activation_bytes(&bytes, project_id) {
@@ -497,6 +508,7 @@ fn read_activation_inspect(
                 state: "armed".to_string(),
                 activation: Some(activation),
                 diagnostic: None,
+                stored_project_id: None,
                 recovery_enabled: true,
             },
             Err(diagnostic) => RecoveryActivationInspectWire {
@@ -505,10 +517,19 @@ fn read_activation_inspect(
                 state: "malformed".to_string(),
                 activation: None,
                 diagnostic: Some(diagnostic),
+                stored_project_id: other_project_activation(&bytes, project_id),
                 recovery_enabled: false,
             },
         },
     }
+}
+
+/// Return the stored key of a valid activation that names another project.
+fn other_project_activation(bytes: &[u8], project_id: &str) -> Option<String> {
+    let activation: RecoveryActivationWire =
+        serde_json::from_slice(bytes).ok()?;
+    validate_activation(&activation, &activation.project_id).ok()?;
+    (activation.project_id != project_id).then_some(activation.project_id)
 }
 
 fn arm_activation_locked(

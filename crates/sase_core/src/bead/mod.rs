@@ -145,10 +145,12 @@ pub use read_model::{
 pub use recovery::{
     arm_recovery_activation, create_recovery_claim,
     inspect_recovery_activation, inspect_recovery_claim,
-    inspect_recovery_store, recovery_claim_key, RecoveryActivationInspectWire,
-    RecoveryActivationWire, RecoveryArmRequestWire, RecoveryArmResultWire,
+    inspect_recovery_store, recovery_claim_key, rekey_recovery_project,
+    RecoveryActivationInspectWire, RecoveryActivationWire,
+    RecoveryArmRequestWire, RecoveryArmResultWire,
     RecoveryClaimCreateRequestWire, RecoveryClaimCreateResultWire,
     RecoveryClaimInspectWire, RecoveryClaimLookupWire, RecoveryClaimWire,
+    RecoveryRekeyRequestWire, RecoveryRekeyResultWire,
     RecoveryStoreInspectWire, RECOVERY_WIRE_SCHEMA_VERSION,
 };
 pub use routing::{

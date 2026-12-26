@@ -9,8 +9,10 @@ use sase_core::bead::{
     inspect_recovery_activation as core_inspect_recovery_activation,
     inspect_recovery_claim as core_inspect_recovery_claim,
     inspect_recovery_store as core_inspect_recovery_store,
-    recovery_claim_key as core_recovery_claim_key, RecoveryArmRequestWire,
-    RecoveryClaimCreateRequestWire, RecoveryClaimLookupWire,
+    recovery_claim_key as core_recovery_claim_key,
+    rekey_recovery_project as core_rekey_recovery_project,
+    RecoveryArmRequestWire, RecoveryClaimCreateRequestWire,
+    RecoveryClaimLookupWire, RecoveryRekeyRequestWire,
     RECOVERY_WIRE_SCHEMA_VERSION,
 };
 
@@ -112,6 +114,22 @@ fn py_bead_recovery_inspect_store<'py>(
     )
 }
 
+#[pyfunction]
+#[pyo3(name = "bead_recovery_rekey_project")]
+fn py_bead_recovery_rekey_project<'py>(
+    py: Python<'py>,
+    beads_dir: &str,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let beads_dir = PathBuf::from(beads_dir);
+    let request: RecoveryRekeyRequestWire =
+        parse_request(request, "RecoveryRekeyRequestWire")?;
+    bead_result_to_py(
+        py,
+        py.allow_threads(|| core_rekey_recovery_project(&beads_dir, &request)),
+    )
+}
+
 fn parse_request<'py, T: serde::de::DeserializeOwned>(
     request: &Bound<'py, PyDict>,
     label: &str,
@@ -132,6 +150,7 @@ pub(crate) fn register_recovery(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_bead_recovery_inspect_claim, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_recovery_create_claim, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_recovery_inspect_store, m)?)?;
+    m.add_function(wrap_pyfunction!(py_bead_recovery_rekey_project, m)?)?;
     Ok(())
 }
 
@@ -165,6 +184,7 @@ mod tests {
                 "bead_recovery_inspect_claim",
                 "bead_recovery_create_claim",
                 "bead_recovery_inspect_store",
+                "bead_recovery_rekey_project",
             ] {
                 assert!(module.getattr(name).is_ok(), "{name}");
             }
@@ -262,6 +282,42 @@ mod tests {
             let store = py_to_json_value(&store).unwrap();
             assert_eq!(store["activation"]["state"], json!("armed"));
             assert_eq!(store["claims"].as_array().unwrap().len(), 1);
+
+            let renamed = module
+                .getattr("bead_recovery_inspect_activation")
+                .unwrap()
+                .call1((dir, "beta"))
+                .unwrap();
+            let renamed = py_to_json_value(&renamed).unwrap();
+            assert_eq!(renamed["state"], json!("malformed"));
+            assert_eq!(renamed["stored_project_id"], json!("alpha"));
+
+            let rekey = module.getattr("bead_recovery_rekey_project").unwrap();
+            let rekey_request = json_value_to_py(
+                py,
+                &json!({
+                    "from_project_id": "alpha",
+                    "to_project_id": "beta"
+                }),
+            )
+            .unwrap();
+            let moved = rekey.call1((dir, &rekey_request)).unwrap();
+            let moved = py_to_json_value(&moved).unwrap();
+            assert_eq!(moved["state"], json!("rekeyed"));
+            assert_eq!(moved["claims_moved"], json!(1));
+            assert_eq!(moved["activation"]["project_id"], json!("beta"));
+            assert_eq!(
+                moved["activation"]["armed_at"],
+                json!("2026-11-28T00:00:00Z")
+            );
+            let again = rekey.call1((dir, &rekey_request)).unwrap();
+            let again = py_to_json_value(&again).unwrap();
+            assert_eq!(again["state"], json!("unchanged"));
+
+            let bad_request =
+                json_value_to_py(py, &json!({ "from_project_id": "alpha" }))
+                    .unwrap();
+            assert!(rekey.call1((dir, bad_request)).is_err());
         });
     }
 }

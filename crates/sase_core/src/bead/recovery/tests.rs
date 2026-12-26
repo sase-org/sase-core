@@ -401,3 +401,44 @@ fn generation_mismatch_refuses_without_writing() {
         .contains("does not match activation generation"));
     assert!(!claims_dir(&beads_dir).exists());
 }
+
+#[test]
+fn stored_project_is_reported_only_for_an_otherwise_valid_record() {
+    let (_temp, beads_dir) = beads_dir();
+    arm_recovery_activation(
+        &beads_dir,
+        &arm_request("alpha", "2026-11-28T00:00:00Z"),
+    )
+    .unwrap();
+    let own = inspect_recovery_activation(&beads_dir, "alpha").unwrap();
+    assert_eq!(own.stored_project_id, None);
+
+    let other = inspect_recovery_activation(&beads_dir, "beta").unwrap();
+    assert_eq!(other.state, "malformed");
+    assert!(!other.recovery_enabled);
+    assert_eq!(
+        other.diagnostic.as_deref(),
+        Some("recovery activation project_id alpha does not match beta")
+    );
+    assert_eq!(other.stored_project_id.as_deref(), Some("alpha"));
+    let store = inspect_recovery_store(&beads_dir, "beta").unwrap();
+    assert_eq!(store.activation, other);
+
+    // A wrong key next to an invalid cutoff or generation is not repairable.
+    for (field, value) in [
+        ("armed_at", serde_json::json!("yesterday")),
+        ("generation", serde_json::json!(0)),
+        ("schema_version", serde_json::json!(9)),
+    ] {
+        let path = activation_path(&beads_dir);
+        let good = fs::read(&path).unwrap();
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&good).unwrap();
+        record[field] = value;
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        let inspect = inspect_recovery_activation(&beads_dir, "beta").unwrap();
+        assert_eq!(inspect.state, "malformed", "{field}");
+        assert_eq!(inspect.stored_project_id, None, "{field}");
+        fs::write(&path, good).unwrap();
+    }
+}
