@@ -697,12 +697,17 @@
       "device": "DeviceRecordWire",
       "schema_version": "u32"
     },
+    "TaskTypeSectionPartWire": {
+      "heading": "string|null; omitted when empty",
+      "text": "string"
+    },
     "TaskTypeSectionWire": {
       "accent_color": "string|null; omitted when empty",
       "fence": "string|null; omitted when empty",
       "field": "string",
       "glyph": "string|null; omitted when empty",
       "label": "string",
+      "parts": "TaskTypeSectionPartWire[]; omitted when empty",
       "quoted_data": "bool; omitted when false",
       "value": "string"
     }

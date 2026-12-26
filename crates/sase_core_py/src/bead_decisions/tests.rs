@@ -1204,16 +1204,23 @@ fn render_task_type_sections_binding_returns_quoted_fence() {
                     "label": "Bob Task",
                     "required": false,
                     "role": ["data", "section"],
-                    "quoted_data": true
+                    "quoted_data": true,
+                    "headed": true
+                },
+                {
+                    "name": "plain",
+                    "type": "string",
+                    "role": ["section"]
                 }
             ]
         });
         let spec_object = json_value_to_py(py, &spec_value).unwrap();
         let spec = spec_object.bind(py).downcast::<PyDict>().unwrap();
-        let values = BTreeMap::from([(
-            "bob_task".to_string(),
-            "Intro\n```python\nprint(1)\n```\nOutro".to_string(),
-        )]);
+        let text = "Intro\n```python\nprint(1)\n```\nOutro\n\nWhat's next?:\n- a\n\nThe Goal:";
+        let values = BTreeMap::from([
+            ("bob_task".to_string(), text.to_string()),
+            ("plain".to_string(), text.to_string()),
+        ]);
         let sections = py_render_task_type_sections(py, spec, values).unwrap();
         let sections = py_to_json_value(sections.bind(py)).unwrap();
         assert_eq!(sections[0]["field"], json!("bob_task"));
@@ -1222,6 +1229,16 @@ fn render_task_type_sections_binding_returns_quoted_fence() {
         assert_eq!(sections[0]["fence"], json!("````"));
         assert_eq!(sections[0]["glyph"], json!("◆"));
         assert_eq!(sections[0]["accent_color"], json!("#D7AFFF"));
+        assert_eq!(sections[0]["value"], json!(text));
+        assert_eq!(
+            sections[0]["parts"],
+            json!([
+                {"text": "Intro\n```python\nprint(1)\n```\nOutro"},
+                {"heading": "What's next?", "text": "- a"},
+                {"heading": "The Goal", "text": ""},
+            ])
+        );
+        assert!(sections[1].get("parts").is_none());
     });
 }
 

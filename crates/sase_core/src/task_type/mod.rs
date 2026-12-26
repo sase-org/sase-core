@@ -5,6 +5,7 @@
 //! JSON and owns the closed field-type vocabulary.
 
 mod error;
+mod parts;
 mod render;
 mod snapshot;
 mod spec;
@@ -12,7 +13,8 @@ mod values;
 
 pub use error::{TaskTypeError, TaskTypeFieldValueError};
 pub use render::{
-    render_task_type_body, render_task_type_sections, TaskTypeSectionWire,
+    render_task_type_body, render_task_type_sections, TaskTypeSectionPartWire,
+    TaskTypeSectionWire,
 };
 pub use snapshot::{
     parse_task_type_snapshot, serialize_task_type_snapshot,

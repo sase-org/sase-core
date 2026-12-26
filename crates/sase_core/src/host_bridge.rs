@@ -1042,6 +1042,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::task_type::TaskTypeSectionPartWire;
 
     fn helper_result() -> MobileHelperResultWire {
         MobileHelperResultWire {
@@ -1127,17 +1128,48 @@ mod tests {
             task_type_sections: vec![TaskTypeSectionWire {
                 field: "bob_task".to_string(),
                 label: "Bob Task".to_string(),
-                value: "Do the thing".to_string(),
+                value: "Do the thing\n\nThe Goal:".to_string(),
                 quoted_data: true,
                 fence: Some("````".to_string()),
                 glyph: Some("◆".to_string()),
                 accent_color: Some("#D7AFFF".to_string()),
+                parts: vec![
+                    TaskTypeSectionPartWire {
+                        heading: None,
+                        text: "Do the thing".to_string(),
+                    },
+                    TaskTypeSectionPartWire {
+                        heading: Some("The Goal".to_string()),
+                        text: String::new(),
+                    },
+                ],
             }],
         };
         let detail_json = serde_json::to_value(&detail).unwrap();
         assert_eq!(detail_json["task_type_fields"]["bob_task"], "Do the thing");
         assert_eq!(detail_json["task_type_sections"][0]["field"], "bob_task");
         assert_eq!(detail_json["task_type_sections"][0]["fence"], "````");
+        assert_eq!(
+            detail_json["task_type_sections"][0]["parts"],
+            json!([
+                {"text": "Do the thing"},
+                {"heading": "The Goal", "text": ""},
+            ])
+        );
+        let decoded: MobileBeadDetailWire =
+            serde_json::from_value(detail_json.clone()).unwrap();
+        assert_eq!(decoded, detail);
+
+        // A helper that predates parts sends none, and none are added.
+        let mut legacy_json = detail_json;
+        legacy_json["task_type_sections"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("parts");
+        let legacy: MobileBeadDetailWire =
+            serde_json::from_value(legacy_json.clone()).unwrap();
+        assert!(legacy.task_type_sections[0].parts.is_empty());
+        assert_eq!(serde_json::to_value(&legacy).unwrap(), legacy_json);
     }
 
     fn static_bridge() -> StaticHelperHostBridge {

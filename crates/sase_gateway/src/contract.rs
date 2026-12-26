@@ -739,7 +739,12 @@ pub fn api_v1_contract_snapshot() -> Value {
                 "quoted_data": "bool; omitted when false",
                 "fence": "string|null; omitted when empty",
                 "glyph": "string|null; omitted when empty",
-                "accent_color": "string|null; omitted when empty"
+                "accent_color": "string|null; omitted when empty",
+                "parts": "TaskTypeSectionPartWire[]; omitted when empty"
+            },
+            "TaskTypeSectionPartWire": {
+                "heading": "string|null; omitted when empty",
+                "text": "string"
             },
             "MobileUpdateStartRequestWire": {
                 "schema_version": "u32",

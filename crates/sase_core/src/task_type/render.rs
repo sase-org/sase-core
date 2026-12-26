@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::error::TaskTypeError;
+use super::parts::split_headed;
 use super::spec::{
     field_has_role, tokenize_body_template, validate_task_type_spec, BodyToken,
     TaskTypeSpecWire,
@@ -28,6 +29,19 @@ pub struct TaskTypeSectionWire {
     pub glyph: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent_color: Option<String>,
+    /// The value split at its headings. Empty unless the field is `headed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<TaskTypeSectionPartWire>,
+}
+
+/// One titled part of a headed section value.
+///
+/// Only the first part, which starts with the title, has no heading.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTypeSectionPartWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
+    pub text: String,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -71,7 +85,8 @@ pub fn render_task_type_body(
 /// Each entry carries the field name, a label (falling back to a title-cased
 /// name), the exact stored value, `quoted_data`, the spec glyph and accent,
 /// and a fence when quoted. The fence is one backtick longer than the
-/// longest run in the value, with a minimum of four.
+/// longest run in the value, with a minimum of four. A `headed` field also
+/// gets its value split into parts.
 pub fn render_task_type_sections(
     spec: &TaskTypeSpecWire,
     values: &BTreeMap<String, String>,
@@ -93,6 +108,11 @@ pub fn render_task_type_sections(
             .clone()
             .unwrap_or_else(|| title_case_field_name(&field.name));
         let fence = field.quoted_data.then(|| backtick_fence(value));
+        let parts = if field.headed {
+            section_parts(value)
+        } else {
+            Vec::new()
+        };
         sections.push(TaskTypeSectionWire {
             field: field.name.clone(),
             label,
@@ -101,9 +121,20 @@ pub fn render_task_type_sections(
             fence,
             glyph: spec.glyph.clone(),
             accent_color: spec.accent_color.clone(),
+            parts,
         });
     }
     Ok(sections)
+}
+
+fn section_parts(value: &str) -> Vec<TaskTypeSectionPartWire> {
+    split_headed(value)
+        .into_iter()
+        .map(|(heading, text)| TaskTypeSectionPartWire {
+            heading: heading.map(str::to_string),
+            text: text.to_string(),
+        })
+        .collect()
 }
 
 fn title_case_field_name(name: &str) -> String {
@@ -212,6 +243,7 @@ mod tests {
             required: false,
             role: vec!["data".to_string(), "section".to_string()],
             quoted_data: true,
+            headed: false,
             mutable: false,
             help: None,
             pattern: None,
@@ -227,6 +259,7 @@ mod tests {
             required: false,
             role: vec!["section".to_string()],
             quoted_data: false,
+            headed: false,
             mutable: false,
             help: None,
             pattern: None,
@@ -290,6 +323,53 @@ mod tests {
             render_task_type_sections(&spec, &values(&[("bob_task", longer)]))
                 .unwrap();
         assert_eq!(sections[0].fence.as_deref(), Some("`````"));
+    }
+
+    #[test]
+    fn headed_section_carries_parts_beside_its_whole_value() {
+        let mut spec = section_spec();
+        spec.fields[2].headed = true;
+        let value = "Ship it:\n\nNotes:\n```sh\nls\n```\n\nThe Goal:";
+        let sections = render_task_type_sections(
+            &spec,
+            &values(&[("bob_task", value), ("requested_changes", value)]),
+        )
+        .unwrap();
+        assert_eq!(sections[0].value, value);
+        assert_eq!(sections[0].fence.as_deref(), Some("````"));
+        let encoded = serde_json::to_value(&sections).unwrap();
+        assert_eq!(
+            encoded[0]["parts"],
+            serde_json::json!([
+                {"text": "Ship it:"},
+                {"heading": "Notes", "text": "```sh\nls\n```"},
+                {"heading": "The Goal", "text": ""},
+            ])
+        );
+        // The same value in a field without the mark stays whole.
+        assert!(sections[1].parts.is_empty());
+        assert!(!encoded[1].as_object().unwrap().contains_key("parts"));
+        let decoded: Vec<TaskTypeSectionWire> =
+            serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, sections);
+    }
+
+    #[test]
+    fn headed_section_without_headings_is_one_part() {
+        let mut spec = section_spec();
+        spec.fields[2].headed = true;
+        let sections = render_task_type_sections(
+            &spec,
+            &values(&[("bob_task", "Title\nTask: a.md#^b")]),
+        )
+        .unwrap();
+        assert_eq!(
+            sections[0].parts,
+            [TaskTypeSectionPartWire {
+                heading: None,
+                text: "Title\nTask: a.md#^b".to_string(),
+            }]
+        );
     }
 
     #[test]
