@@ -99,6 +99,7 @@ pub mod instruction_manifest;
 pub mod instruction_readout;
 pub mod launch_scratch_liveness;
 pub mod machine_hood;
+pub mod machine_restart;
 pub mod machine_setup;
 pub mod macro_catalog;
 pub mod macro_input_types;

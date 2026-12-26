@@ -52,6 +52,7 @@ mod goals;
 mod instruction_manifest;
 mod instruction_readout;
 mod json_bridge;
+mod machine_restart;
 mod macro_input_types;
 mod memory_history;
 mod migration;
@@ -146,5 +147,6 @@ fn sase_core_rs(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     prompt_prediction::register_prompt_prediction(m)?;
     instruction_manifest::register_instruction_manifest(m)?;
     instruction_readout::register_instruction_readout(m)?;
+    machine_restart::register_machine_restart(m)?;
     Ok(())
 }
