@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.2](https://github.com/sase-org/sase-core/compare/v0.47.1...v0.47.2) - 2026-12-26
+
+### Added
+
+- *(bead)* move recovery records to a new project key
+- *(task-type)* let a field be marked mutable
+
 ## [0.47.1](https://github.com/sase-org/sase-core/compare/v0.47.0...v0.47.1) - 2026-12-25
 
 ### Added
