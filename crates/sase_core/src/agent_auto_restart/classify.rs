@@ -4,10 +4,15 @@
 //! `error_text` / `traceback_text` / `log_tail` applies. A missing W4 on
 //! a Tier 1-2 match yields `defer`, not `relaunch`, so the Python side
 //! runs the fresh-interpreter probe only when it matters.
+//!
+//! A row that broke while its staged handoff was being adopted has finished
+//! its model turn, so it is never relaunched. When the host proves that the
+//! held stage can be adopted again, `readopt` replaces the `ask` verdict
+//! under one witness rule for every tier: (W1 or W2) and W4.
 
 use super::catalog::{
     candidate_files, combined_text, looks_like_import_or_attribute_error,
-    match_family, never_restart_reason, origin_is_workspace_only,
+    match_family, never_restart_reason, origin_is_workspace_only, FamilyMatch,
     TIER_DATA_FORMAT, TIER_REAL_BUG, TIER_RUST_BINDING, TIER_TORN_PYTHON,
 };
 use super::episode::derive_auto_restart_episode;
@@ -28,6 +33,8 @@ pub const MODE_DEFER: &str = "defer";
 pub const MODE_NOTIFY_POST_PROVIDER: &str = "notify_post_provider";
 pub const MODE_ASK: &str = "ask";
 pub const MODE_DECLINE: &str = "decline";
+/// Adopt the row's held staged handoff again. Never repeats its prompt.
+pub const MODE_READOPT: &str = "readopt";
 
 /// Lifecycle phases that died before any model work.
 const PRE_PROVIDER_PHASES: &[&str] = &["booting", "waiting", "preparing"];
@@ -142,6 +149,19 @@ pub fn classify_agent_failure(
                 witnesses_fired,
                 episode_id,
             };
+        }
+        PHASE_PLAN_HANDOFF
+            if context.has_pending_handoff
+                && context.has_readoptable_handoff
+                && !context.has_pending_question =>
+        {
+            return classify_readopt(
+                &matched,
+                phase_class,
+                witnesses,
+                witnesses_fired,
+                episode_id,
+            );
         }
         PHASE_PLAN_HANDOFF => {
             return RecoveryVerdictWire {
@@ -272,6 +292,59 @@ pub fn classify_agent_failure(
         reason_text:
             "broke before its model turn during a sase update; nothing lost"
                 .to_string(),
+        witnesses_fired,
+        episode_id,
+    }
+}
+
+/// Decide whether a held handoff may be adopted again.
+///
+/// Every tier needs an update witness (W1 or W2) and a passing
+/// fresh-interpreter probe (W4). A failed or empty probe never authorizes it.
+fn classify_readopt(
+    matched: &FamilyMatch,
+    phase_class: String,
+    witnesses: &AutoRestartWitnessesWire,
+    witnesses_fired: Vec<String>,
+    episode_id: Option<String>,
+) -> RecoveryVerdictWire {
+    let fired = |name: &str| witnesses_fired.iter().any(|w| w == name);
+    let (mode, reason, reason_text) = if !(fired("W1") || fired("W2")) {
+        (
+            MODE_DECLINE,
+            "no_update_witness",
+            "no sase update during this run (looks like a real bug)",
+        )
+    } else if witnesses.probe.is_none() {
+        (
+            MODE_DEFER,
+            "probe_pending",
+            "handoff broke during a sase update; waiting for the fresh-interpreter probe",
+        )
+    } else if !fired("W4") {
+        (
+            MODE_DEFER,
+            "probe_failed",
+            "fresh-interpreter probe failed; deferred, handoff still held",
+        )
+    } else {
+        (
+            MODE_READOPT,
+            "update_skew_handoff",
+            "its handoff broke during a sase update; the saved handoff can start again",
+        )
+    };
+    RecoveryVerdictWire {
+        schema_version: AGENT_AUTO_RESTART_WIRE_SCHEMA_VERSION,
+        tier: matched.tier.to_string(),
+        family: matched.family.to_string(),
+        signature: matched.signature.clone(),
+        origin_module: matched.origin_module.clone(),
+        missing_symbol: matched.missing_symbol.clone(),
+        phase_class,
+        mode: mode.to_string(),
+        reason: reason.to_string(),
+        reason_text: reason_text.to_string(),
         witnesses_fired,
         episode_id,
     }

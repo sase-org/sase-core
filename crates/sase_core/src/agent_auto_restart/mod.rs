@@ -21,8 +21,9 @@ pub use catalog::{
 };
 pub use classify::{
     classify_agent_failure, classify_phase, fired_witnesses, MODE_ASK,
-    MODE_DECLINE, MODE_DEFER, MODE_NOTIFY_POST_PROVIDER, MODE_RELAUNCH,
-    PHASE_PLAN_HANDOFF, PHASE_POST_PROVIDER, PHASE_PRE_PROVIDER, PHASE_UNKNOWN,
+    MODE_DECLINE, MODE_DEFER, MODE_NOTIFY_POST_PROVIDER, MODE_READOPT,
+    MODE_RELAUNCH, PHASE_PLAN_HANDOFF, PHASE_POST_PROVIDER, PHASE_PRE_PROVIDER,
+    PHASE_UNKNOWN,
 };
 pub use episode::derive_auto_restart_episode;
 pub use ledger::{

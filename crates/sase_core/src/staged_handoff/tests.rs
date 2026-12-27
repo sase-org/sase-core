@@ -1456,6 +1456,108 @@ fn automatic_recovery_skips_holds_and_live_pending_delivery() {
     );
 }
 
+#[test]
+fn repaired_recovery_adopts_only_a_matching_held_receipt() {
+    // (receipt, runner, killed, settlement, destination) -> (action, already)
+    let cases = [
+        (
+            ("held", "dead", false, "settled", "absent"),
+            ("adopt", false),
+        ),
+        (
+            ("held", "dead", false, "settled", "pending"),
+            ("deliver_only", false),
+        ),
+        (
+            ("held", "dead", false, "settled", "owned"),
+            ("adopt", false),
+        ),
+        (
+            ("held", "dead", false, "settled", "terminal"),
+            ("adopt", false),
+        ),
+        (
+            ("absent", "dead", false, "settled", "absent"),
+            ("hold", false),
+        ),
+        (
+            ("absent", "dead", false, "settled", "pending"),
+            ("hold", false),
+        ),
+        (
+            ("mismatched", "dead", false, "settled", "absent"),
+            ("refuse", false),
+        ),
+        (
+            ("malformed", "dead", false, "settled", "absent"),
+            ("refuse", false),
+        ),
+        (
+            ("held", "alive", false, "settled", "absent"),
+            ("hold", false),
+        ),
+        (
+            ("held", "unknown", false, "settled", "absent"),
+            ("hold", false),
+        ),
+        (
+            ("held", "alive", false, "settled", "pending"),
+            ("hold", false),
+        ),
+        (
+            ("held", "dead", true, "settled", "absent"),
+            ("refuse", false),
+        ),
+        (("held", "dead", false, "held", "absent"), ("hold", false)),
+        (
+            ("held", "dead", false, "missing", "absent"),
+            ("hold", false),
+        ),
+        // A matching success already owns the stage, whoever recorded it.
+        (
+            ("adopted", "alive", false, "missing", "owned"),
+            ("adopt", true),
+        ),
+        (
+            ("adopted", "dead", true, "settled", "absent"),
+            ("adopt", true),
+        ),
+        (
+            ("adopted", "dead", false, "settled", "pending"),
+            ("adopt", true),
+        ),
+        // Its pending delivery still needs a proven-dead runner.
+        (
+            ("adopted", "alive", false, "settled", "pending"),
+            ("hold", true),
+        ),
+        (
+            ("adopted", "unknown", false, "settled", "pending"),
+            ("hold", true),
+        ),
+        (
+            ("adopted", "dead", true, "settled", "pending"),
+            ("refuse", true),
+        ),
+    ];
+    for ((receipt, runner, killed, settlement, destination), expected) in cases
+    {
+        let (action, already) = recovery_action(recovery_request(
+            receipt,
+            runner,
+            killed,
+            "repaired",
+            settlement,
+            destination,
+        ));
+        assert_eq!(
+            (action.as_str(), already),
+            expected,
+            "{receipt} {runner} killed={killed} {settlement} {destination}"
+        );
+    }
+}
+
 fn readopted_request() -> ReadoptedMonitorRequestWire {
     use super::{
         StagedHandoffReceiptWire, StagedHandoffWire, SuccessorWorkspaceWire,

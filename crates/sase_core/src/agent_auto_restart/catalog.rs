@@ -41,6 +41,34 @@ pub fn exception_text(context: &AutoRestartContextWire) -> String {
     format!("{}\n{}", context.error_text, context.traceback_text)
 }
 
+/// Exception text without the traceback's `File` headers and quoted source.
+///
+/// A traceback quotes whatever source is on disk when it is rendered. After an
+/// update moved that source, a frame can show an unrelated line such as
+/// `if not was_killed():`, which says nothing about how the row died.
+/// Exception lines and notes start at column zero, and `error_text` is kept
+/// whole, so every marker in a real message still counts.
+fn exception_message_text(context: &AutoRestartContextWire) -> String {
+    let mut kept = vec![context.error_text.as_str()];
+    let mut in_frame = false;
+    for line in context.traceback_text.lines() {
+        // Quoted source can hold blank lines; they never end a frame.
+        if line.trim().is_empty() {
+            continue;
+        }
+        let indented = line.starts_with(' ') || line.starts_with('\t');
+        if indented && line.trim_start().starts_with("File \"") {
+            in_frame = true;
+        } else if !indented {
+            in_frame = false;
+        }
+        if !in_frame {
+            kept.push(line);
+        }
+    }
+    kept.join("\n")
+}
+
 fn has_any(haystack: &str, markers: &[&str]) -> bool {
     markers.iter().any(|marker| haystack.contains(marker))
 }
@@ -147,9 +175,15 @@ pub fn never_restart_reason(
     // Marker scope is exception-first: when the row carries exception
     // evidence, scan the marker lists over the exception text only, so
     // an incidental string in the runner log tail cannot veto recovery.
-    // Log-only rows keep the full-tail scan.
+    // Log-only rows keep the full-tail scan. A row whose held handoff could
+    // be adopted again also drops quoted source lines, which the update
+    // that broke it has usually moved.
     let haystack = if has_exception_evidence(facts, context) {
-        exception_text(context).to_ascii_lowercase()
+        if context.has_readoptable_handoff {
+            exception_message_text(context).to_ascii_lowercase()
+        } else {
+            exception_text(context).to_ascii_lowercase()
+        }
     } else {
         combined_text(context)
     };

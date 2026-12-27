@@ -78,6 +78,26 @@ fn classify_binding_relaunches_incident() {
 }
 
 #[test]
+fn classify_binding_readopts_a_held_handoff() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let mut value = incident_context();
+        value["lifecycle_phase"] = json!("finalizing");
+        value["has_pending_handoff"] = json!(true);
+        let witnesses = dict(py, incident_witnesses());
+        for (readoptable, mode) in [(false, "ask"), (true, "readopt")] {
+            value["has_readoptable_handoff"] = json!(readoptable);
+            let context = dict(py, value.clone());
+            let result =
+                py_classify_agent_failure(py, None, &context, &witnesses)
+                    .unwrap();
+            let verdict = py_to_json_value(result.bind(py)).unwrap();
+            assert_eq!(verdict["mode"], json!(mode));
+        }
+    });
+}
+
+#[test]
 fn ledger_binding_rejects_illegal_transitions() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {

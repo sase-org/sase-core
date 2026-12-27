@@ -2,7 +2,7 @@
 
 use super::classify::{
     classify_agent_failure, MODE_ASK, MODE_DECLINE, MODE_DEFER,
-    MODE_NOTIFY_POST_PROVIDER, MODE_RELAUNCH, PHASE_PLAN_HANDOFF,
+    MODE_NOTIFY_POST_PROVIDER, MODE_READOPT, MODE_RELAUNCH, PHASE_PLAN_HANDOFF,
     PHASE_POST_PROVIDER, PHASE_PRE_PROVIDER, PHASE_UNKNOWN,
 };
 use super::episode::derive_auto_restart_episode;
@@ -41,6 +41,7 @@ fn managed_context() -> AutoRestartContextWire {
         lifecycle_phase: Some("waiting".to_string()),
         has_pending_question: false,
         has_pending_handoff: false,
+        has_readoptable_handoff: false,
         is_remote: false,
         has_hijack_intent: false,
         error_text: INCIDENT_ERROR.to_string(),
@@ -683,4 +684,216 @@ fn error_text_429_still_provider_error() {
     let verdict = classify_agent_failure(None, &context, &strong_witnesses());
     assert_eq!(verdict.mode, MODE_DECLINE);
     assert_eq!(verdict.reason, "provider_error");
+}
+
+/// Traceback of `bob-cli-181--code` on 2026-12-27. The checkout moved under
+/// the runner, so its frames quote unrelated lines, one of them
+/// `if not was_killed():`, and one of them blank.
+const HANDOFF_ERROR: &str = "ImportError: cannot import name 'cut_off_age_seconds' from 'sase.procs.runtime' (/opt/sase/src/sase/procs/runtime.py)";
+
+fn handoff_traceback() -> String {
+    [
+        "Traceback (most recent call last):",
+        "  File \"/opt/sase/src/sase/axe/run_agent_exec.py\", line 467, in _run_execution_loop_bound",
+        "            raise",
+        "",
+        "    ...<2 lines>...",
+        "    if not was_killed():",
+        "    ^^^^^^^^^",
+        "  File \"/opt/sase/src/sase/axe/run_agent_exec_staged_adopters.py\", line 558, in _adopt_monitor",
+        "    from sase.monitor.start_stage import launch_from_persisted_payload",
+        "  File \"/opt/sase/src/sase/procs/submission.py\", line 44, in <module>",
+        "    from .runtime import (",
+        HANDOFF_ERROR,
+    ]
+    .join("\n")
+}
+
+fn handoff_context() -> AutoRestartContextWire {
+    let mut context = managed_context();
+    context.lifecycle_phase = Some("finalizing".to_string());
+    context.has_pending_handoff = true;
+    context.has_readoptable_handoff = true;
+    context.error_text = HANDOFF_ERROR.to_string();
+    context.traceback_text = handoff_traceback();
+    context.log_tail = String::new();
+    context
+}
+
+#[test]
+fn held_handoff_incident_is_readopted_not_relaunched() {
+    let verdict =
+        classify_agent_failure(None, &handoff_context(), &strong_witnesses());
+    assert_eq!(verdict.mode, MODE_READOPT);
+    assert_eq!(verdict.reason, "update_skew_handoff");
+    assert_eq!(verdict.phase_class, PHASE_PLAN_HANDOFF);
+    assert_eq!(verdict.tier, "tier1_torn_python");
+    assert_eq!(
+        verdict.missing_symbol.as_deref(),
+        Some("cut_off_age_seconds")
+    );
+}
+
+#[test]
+fn readopt_needs_a_readoptable_pending_handoff_and_no_question() {
+    for (pending, readoptable, question, expected) in [
+        (true, true, false, MODE_READOPT),
+        (true, true, true, MODE_ASK),
+        (false, true, true, MODE_ASK),
+    ] {
+        let mut context = handoff_context();
+        context.has_pending_handoff = pending;
+        context.has_readoptable_handoff = readoptable;
+        context.has_pending_question = question;
+        let verdict =
+            classify_agent_failure(None, &context, &strong_witnesses());
+        assert_eq!(
+            verdict.mode, expected,
+            "pending={pending} readoptable={readoptable} question={question}"
+        );
+    }
+    // The flag alone cannot authorize a row that holds no handoff.
+    let mut context = handoff_context();
+    context.has_pending_handoff = false;
+    let verdict = classify_agent_failure(None, &context, &strong_witnesses());
+    assert_eq!(verdict.mode, MODE_NOTIFY_POST_PROVIDER);
+    // A held handoff without proof that it can be adopted still asks.
+    let mut context = handoff_context();
+    context.has_readoptable_handoff = false;
+    context.traceback_text = HANDOFF_ERROR.to_string();
+    let verdict = classify_agent_failure(None, &context, &strong_witnesses());
+    assert_eq!(verdict.mode, MODE_ASK);
+}
+
+#[test]
+fn readopt_witness_rule_is_the_same_for_every_tier() {
+    let errors = [
+        ("tier1_torn_python", HANDOFF_ERROR),
+        (
+            "tier2_rust_binding",
+            "RuntimeError: sase_core_rs does not expose binding 'x'",
+        ),
+        (
+            "tier3_data_format",
+            "ValueError: record was written by a newer sase",
+        ),
+    ];
+    let probe = |ok: bool| {
+        Some(AutoRestartProbeWire {
+            ok,
+            failures: Vec::new(),
+        })
+    };
+    for (tier, error) in errors {
+        let mut context = handoff_context();
+        context.error_text = error.to_string();
+        context.traceback_text = error.to_string();
+        for (w1, w2) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            for (probe, name) in [
+                (None, "missing"),
+                (probe(false), "failed"),
+                (probe(true), "passed"),
+            ] {
+                let witnesses = AutoRestartWitnessesWire {
+                    schema_version: 1,
+                    boot_identity: w1.then(|| "sase@9c5000f".to_string()),
+                    current_identity: w1.then(|| "sase@9fd8a08".to_string()),
+                    journal_updates: if w2 {
+                        vec!["9fd8a08".to_string()]
+                    } else {
+                        Vec::new()
+                    },
+                    probe,
+                    ..Default::default()
+                };
+                let verdict =
+                    classify_agent_failure(None, &context, &witnesses);
+                let expected = match (w1 || w2, name) {
+                    (false, _) => (MODE_DECLINE, "no_update_witness"),
+                    (true, "missing") => (MODE_DEFER, "probe_pending"),
+                    (true, "failed") => (MODE_DEFER, "probe_failed"),
+                    (true, _) => (MODE_READOPT, "update_skew_handoff"),
+                };
+                assert_eq!(verdict.tier, tier);
+                assert_eq!(
+                    (verdict.mode.as_str(), verdict.reason.as_str()),
+                    expected,
+                    "{tier} w1={w1} w2={w2} probe={name}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn readopt_keeps_every_veto_and_the_annotate_only_verdict() {
+    for (error, reason) in [
+        ("RuntimeError: process was killed", "killed_or_stopped"),
+        ("ProviderError: 429 rate limit", "provider_error"),
+        ("OSError: no space left on device", "resource_exhausted"),
+        (
+            "ValueError: unknown directive %x",
+            "directive_or_macro_error",
+        ),
+        (
+            "RuntimeError: publish failed",
+            "finalizer_or_publish_failure",
+        ),
+        ("ValueError: no idea what happened", "no_update_signature"),
+    ] {
+        let mut context = handoff_context();
+        context.error_text = error.to_string();
+        context.traceback_text =
+            handoff_traceback().replace(HANDOFF_ERROR, error);
+        let verdict =
+            classify_agent_failure(None, &context, &strong_witnesses());
+        assert_eq!(verdict.mode, MODE_DECLINE, "{error}");
+        assert_eq!(verdict.reason, reason, "{error}");
+    }
+
+    let mut hijacked = handoff_context();
+    hijacked.has_hijack_intent = true;
+    let mut remote = handoff_context();
+    remote.is_remote = true;
+    let mut killed = handoff_context();
+    killed.kill_source = Some("user".to_string());
+    for (context, reason) in [
+        (hijacked, "agent_hijacked"),
+        (remote, "remote_row"),
+        (killed, "killed_or_stopped"),
+    ] {
+        let verdict =
+            classify_agent_failure(None, &context, &strong_witnesses());
+        assert_eq!(verdict.mode, MODE_DECLINE);
+        assert_eq!(verdict.reason, reason);
+    }
+
+    let facts = super::wire::AgentFailureFactsWire {
+        schema_version: 1,
+        exception_chain: vec![super::wire::AgentFailureChainLinkWire {
+            r#type: "TypeError".to_string(),
+            message: "signature mismatch".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let verdict = classify_agent_failure(
+        Some(&facts),
+        &handoff_context(),
+        &strong_witnesses(),
+    );
+    assert_eq!(verdict.mode, MODE_DECLINE);
+    assert_eq!(verdict.reason, "tier4_real_bug");
+}
+
+#[test]
+fn quoted_source_lines_still_veto_an_ordinary_restart() {
+    // Only a readoptable handoff narrows the marker scan.
+    let mut context = managed_context();
+    context.traceback_text = handoff_traceback();
+    let verdict = classify_agent_failure(None, &context, &strong_witnesses());
+    assert_eq!(verdict.mode, MODE_DECLINE);
+    assert_eq!(verdict.reason, "killed_or_stopped");
 }

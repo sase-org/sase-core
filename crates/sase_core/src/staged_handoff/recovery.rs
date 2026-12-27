@@ -94,11 +94,24 @@ pub enum RecoveryRunnerStateWire {
 }
 
 /// Recovery caller mode.
+///
+/// `Automatic` is the unattended housekeeping pass, `Explicit` is an
+/// operator's re-adoption, and `Repaired` is the auto-restart healer after it
+/// proved that a sase update caused the hold and that current code loads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecoveryModeWire {
     Automatic,
     Explicit,
+    Repaired,
+}
+
+impl RecoveryModeWire {
+    /// Whether nobody is watching this attempt, so a live or unknown
+    /// originating runner must hold it.
+    fn is_unattended(self) -> bool {
+        matches!(self, Self::Automatic | Self::Repaired)
+    }
 }
 
 /// Finalizer settlement proof observed by the caller.
@@ -294,7 +307,7 @@ fn decide(request: &RecoveryDecisionRequestWire) -> RecoveryDecisionWire {
                         true,
                     );
                 }
-                if request.mode == RecoveryModeWire::Automatic
+                if request.mode.is_unattended()
                     && request.runner != RecoveryRunnerStateWire::Dead
                 {
                     return decided(RecoveryActionWire::Hold, "automatic delivery requires a proven-dead originating runner", true);
@@ -324,6 +337,15 @@ fn decide(request: &RecoveryDecisionRequestWire) -> RecoveryDecisionWire {
             false,
         );
     }
+    if request.mode == RecoveryModeWire::Repaired
+        && request.receipt != RecoveryReceiptStateWire::Held
+    {
+        return decided(
+            RecoveryActionWire::Hold,
+            "repaired recovery requires a matching held receipt",
+            false,
+        );
+    }
     if request.settlement != RecoverySettlementWire::Settled {
         return decided(
             RecoveryActionWire::Hold,
@@ -331,7 +353,7 @@ fn decide(request: &RecoveryDecisionRequestWire) -> RecoveryDecisionWire {
             false,
         );
     }
-    if request.mode == RecoveryModeWire::Automatic
+    if request.mode.is_unattended()
         && request.runner != RecoveryRunnerStateWire::Dead
     {
         return decided(

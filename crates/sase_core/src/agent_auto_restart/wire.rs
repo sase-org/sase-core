@@ -109,6 +109,12 @@ pub struct AutoRestartContextWire {
     pub has_pending_question: bool,
     #[serde(default)]
     pub has_pending_handoff: bool,
+    /// The pending handoff is a current stage held by a matching
+    /// not-adopted receipt that records this row's own failure, and its
+    /// saved evidence supports another adoption. `has_pending_handoff`
+    /// stays true for such a row.
+    #[serde(default)]
+    pub has_readoptable_handoff: bool,
     #[serde(default)]
     pub is_remote: bool,
     /// A durable user hijack intent exists, even if done.json is not written yet.
