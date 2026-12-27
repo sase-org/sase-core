@@ -58,6 +58,9 @@ pub struct RestartAfterRequestWire {
     pub ended_boot_ids: Vec<String>,
     /// The restart record's `repeated`: hold everything and ask.
     pub repeated: bool,
+    /// The user switched off that agents come back by themselves.
+    #[serde(default)]
+    pub recovery_off: bool,
     /// The `reboot.continue_after_unplanned` setting. It never covers an agent
     /// that was finishing.
     #[serde(default)]
@@ -119,11 +122,8 @@ pub fn machine_restart_after(
                 NeedsUser.because(Reason::MissingFact, missing_fact_text(fact))
             });
             if let Some(how) = answer.verdict.how() {
-                if let Some(held) = hold_back(request, agent) {
-                    answer = Answer {
-                        how: Some(how),
-                        ..held
-                    };
+                if let Some(kept_back) = keep_back(request, agent, how) {
+                    answer = kept_back;
                 }
             }
             RestartAfterVerdictWire {
@@ -172,19 +172,34 @@ impl RestartAfterWire {
     }
 }
 
-/// Why an agent that could come back by itself is held for the user anyway.
-fn hold_back(
+/// Why an agent that could come back by itself does not, if there is a reason.
+fn keep_back(
     request: &RestartAfterRequestWire,
     agent: &RestartAgentFactsWire,
+    how: RestartHowWire,
 ) -> Option<Answer> {
+    let held = |reason, text| Answer {
+        how: Some(how),
+        ..Hold.because(reason, text)
+    };
     if agent.left_to_user {
-        return Some(Hold.because(
+        return Some(held(
             Reason::LeftToUser,
             "still waits for you since an earlier restart",
         ));
     }
+    if request.recovery_off {
+        const TEXT: &str = "was not started again, because bringing agents \
+                            back is switched off";
+        return Some(if how == RestartHowWire::Start {
+            // It has no work to keep, so its claims are free again.
+            StayStopped.because(Reason::RecoveryOff, TEXT)
+        } else {
+            held(Reason::RecoveryOff, TEXT)
+        });
+    }
     request.repeated.then(|| {
-        Hold.because(
+        held(
             Reason::RepeatedRestart,
             "is on hold because the machine restarted again so soon",
         )

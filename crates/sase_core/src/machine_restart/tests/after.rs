@@ -11,6 +11,7 @@ fn request(agents: Vec<RestartAgentFactsWire>) -> RestartAfterRequestWire {
         current_boot_id: NEW_BOOT.to_string(),
         ended_boot_ids: vec![OLD_BOOT.to_string()],
         repeated: false,
+        recovery_off: false,
         continue_after_unplanned: false,
         agents,
     }
@@ -342,6 +343,49 @@ fn a_repeated_restart_holds_everything_that_would_come_back() {
             (After::Unchanged, None, Reason::WaitingForAnswer),
         ]
     );
+}
+
+#[test]
+fn nothing_comes_back_while_recovery_is_off() {
+    for repeated in [false, true] {
+        let left = RestartAgentFactsWire {
+            left_to_user: true,
+            ..dead(waiting("left"))
+        };
+        let answers = machine_restart_after(&RestartAfterRequestWire {
+            repeated,
+            recovery_off: true,
+            continue_after_unplanned: true,
+            ..request(vec![
+                dead(waiting("waiting")),
+                left,
+                paused(working("paused"), true),
+                dead(command("command")),
+                dead(finishing("committing")),
+                dead(stopped(waiting("stopped"))),
+                question("question"),
+            ])
+        })
+        .unwrap();
+        let seen: Vec<_> = answers
+            .iter()
+            .map(|answer| (answer.verdict, answer.how, answer.reason))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                // It has no work, so nothing is kept for it.
+                (After::StayStopped, None, Reason::RecoveryOff),
+                // The user can still continue what already waits for them.
+                (After::Hold, Some(How::Start), Reason::LeftToUser),
+                (After::Hold, Some(How::Continue), Reason::RecoveryOff),
+                (After::Hold, Some(How::HandOver), Reason::RecoveryOff),
+                (After::Hold, Some(How::Continue), Reason::Finishing),
+                (After::StayStopped, None, Reason::StopRequested),
+                (After::Unchanged, None, Reason::WaitingForAnswer),
+            ]
+        );
+    }
 }
 
 #[test]

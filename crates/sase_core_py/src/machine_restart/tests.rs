@@ -171,6 +171,24 @@ fn an_agent_left_to_the_user_is_held_again() {
 }
 
 #[test]
+fn an_agent_stays_down_while_recovery_is_off() {
+    with_module(|py, module| {
+        let request = json!({
+            "current_boot_id": "boot-new",
+            "ended_boot_ids": ["boot-old"],
+            "repeated": false,
+            "recovery_off": true,
+            "agents": [waiting_agent()],
+        });
+        let verdicts =
+            call(py, module, "machine_restart_after", &[request]).unwrap();
+        assert_eq!(verdicts[0]["verdict"], "stay_stopped");
+        assert_eq!(verdicts[0]["how"], Value::Null);
+        assert_eq!(verdicts[0]["reason"], "recovery_off");
+    });
+}
+
+#[test]
 fn bad_requests_raise_value_error() {
     with_module(|py, module| {
         let refused = |name: &str, args: &[Value], text: &str| {

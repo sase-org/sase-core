@@ -42,6 +42,8 @@ pub enum RestartReasonWire {
     WorkNotSaved,
     /// An earlier restart left it to the user, who has not continued it.
     LeftToUser,
+    /// The user switched off that agents come back by themselves.
+    RecoveryOff,
     /// The machine restarted again right after a recovery.
     RepeatedRestart,
     /// The host could not read `missing_fact`.

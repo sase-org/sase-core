@@ -66,6 +66,7 @@ fn decided(facts: RestartAgentFactsWire) -> Event {
         current_boot_id: NEW_BOOT.to_string(),
         ended_boot_ids: vec![OLD_BOOT.to_string()],
         repeated: false,
+        recovery_off: false,
         continue_after_unplanned: false,
         agents: vec![facts],
     };
