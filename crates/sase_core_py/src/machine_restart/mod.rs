@@ -7,7 +7,8 @@ use sase_core::machine_restart::{
     machine_restart_advance as core_advance,
     machine_restart_after as core_after, machine_restart_before as core_before,
     machine_restart_begin as core_begin, machine_restart_boot as core_boot,
-    machine_restart_is_active as core_is_active, MachineRestartError,
+    machine_restart_is_active as core_is_active,
+    machine_restart_outstanding as core_outstanding, MachineRestartError,
     MACHINE_RESTART_WIRE_SCHEMA_VERSION,
 };
 
@@ -105,6 +106,15 @@ fn py_machine_restart_is_active(record: &Bound<'_, PyDict>) -> PyResult<bool> {
     core_is_active(&parse(record, "record")?).map_err(map_error)
 }
 
+/// Return the keys of the agents that a record still owes a return or answer.
+#[pyfunction]
+#[pyo3(name = "machine_restart_outstanding")]
+fn py_machine_restart_outstanding(
+    record: &Bound<'_, PyDict>,
+) -> PyResult<Vec<String>> {
+    core_outstanding(&parse(record, "record")?).map_err(map_error)
+}
+
 pub(crate) fn register_machine_restart(
     m: &Bound<'_, PyModule>,
 ) -> PyResult<()> {
@@ -118,6 +128,7 @@ pub(crate) fn register_machine_restart(
     m.add_function(wrap_pyfunction!(py_machine_restart_boot, m)?)?;
     m.add_function(wrap_pyfunction!(py_machine_restart_advance, m)?)?;
     m.add_function(wrap_pyfunction!(py_machine_restart_is_active, m)?)?;
+    m.add_function(wrap_pyfunction!(py_machine_restart_outstanding, m)?)?;
     Ok(())
 }
 

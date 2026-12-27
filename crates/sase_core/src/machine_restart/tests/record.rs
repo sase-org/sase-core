@@ -702,6 +702,34 @@ fn a_recovery_settles_only_when_every_agent_is_at_rest() {
 }
 
 #[test]
+fn a_replaced_record_names_the_agents_it_still_owes() {
+    let mut record = advance(&planned(), &[listed("a"), listed("b")]);
+    record.agents.get_mut("b").unwrap().state = Agent::Back;
+    for state in [State::Superseded, State::Settled, State::Canceled] {
+        record.state = state;
+        for (agent, outstanding) in [
+            (Agent::Listed, state != State::Canceled),
+            (Agent::Pausing, true),
+            (Agent::Paused, true),
+            (Agent::Pending, true),
+            (Agent::Starting, true),
+            (Agent::Back, false),
+            (Agent::Held, true),
+            (Agent::NeedsYou, true),
+            (Agent::LeftAlone, false),
+        ] {
+            record.agents.get_mut("a").unwrap().state = agent;
+            let expected: &[&str] = if outstanding { &["a"] } else { &[] };
+            assert_eq!(
+                machine_restart_outstanding(&record).unwrap(),
+                expected,
+                "{state:?} {agent:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn events_apply_all_or_none() {
     let record = recovering();
     let events = [decided(dead(waiting("a"))), back("a", LAUNCH)];
@@ -737,6 +765,10 @@ fn unusable_records_and_times_are_refused() {
     };
     assert_eq!(
         machine_restart_advance(&newer, &[], NOW),
+        Err(unsupported.clone())
+    );
+    assert_eq!(
+        machine_restart_outstanding(&newer),
         Err(unsupported.clone())
     );
     assert_eq!(

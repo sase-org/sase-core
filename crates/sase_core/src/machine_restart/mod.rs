@@ -39,8 +39,9 @@ pub use facts::{
 };
 pub use reason::RestartReasonWire;
 pub use record::{
-    machine_restart_begin, machine_restart_is_active, RestartAgentRecordWire,
-    RestartAgentStateWire, RestartBeginRequestWire, RestartKindWire,
-    RestartRecordWire, RestartStateWire, MACHINE_RESTART_WIRE_SCHEMA_VERSION,
+    machine_restart_begin, machine_restart_is_active,
+    machine_restart_outstanding, RestartAgentRecordWire, RestartAgentStateWire,
+    RestartBeginRequestWire, RestartKindWire, RestartRecordWire,
+    RestartStateWire, MACHINE_RESTART_WIRE_SCHEMA_VERSION,
 };
 pub use transition::{machine_restart_advance, RestartEventWire};

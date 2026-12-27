@@ -85,11 +85,23 @@ fn an_agent_goes_from_facts_to_back_through_the_bindings() {
         let events = json!([
             {"event": "agent_decided", "verdict": verdicts[0], "name": "a"},
             {"event": "agent_starting", "key": "/artifacts/a", "launch_id": "l"},
+        ]);
+        let args = [record, events, json!(1030.5)];
+        let record =
+            call(py, module, "machine_restart_advance", &args).unwrap();
+        let outstanding = |record: &Value| {
+            let record = std::slice::from_ref(record);
+            call(py, module, "machine_restart_outstanding", record).unwrap()
+        };
+        assert_eq!(outstanding(&record), json!(["/artifacts/a"]));
+
+        let events = json!([
             {"event": "agent_back", "key": "/artifacts/a", "launch_id": "l"},
         ]);
         let args = [record, events, json!(1030.5)];
         let record =
             call(py, module, "machine_restart_advance", &args).unwrap();
+        assert_eq!(outstanding(&record), json!([]));
         assert_eq!(record["agents"]["/artifacts/a"]["state"], "back");
         assert_eq!(record["agents"]["/artifacts/a"]["name"], "a");
         assert_eq!(record["revision"], 4);

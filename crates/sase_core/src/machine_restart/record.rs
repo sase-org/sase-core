@@ -244,6 +244,35 @@ pub fn machine_restart_is_active(
     Ok(record.state.is_active())
 }
 
+/// The agents that `record` still owes a return or an answer, by key.
+///
+/// The host asks this about a record that it replaces, and keeps these agents
+/// until the new record decides about them.
+pub fn machine_restart_outstanding(
+    record: &RestartRecordWire,
+) -> Result<Vec<String>, MachineRestartError> {
+    use RestartAgentStateWire as Agent;
+
+    check_schema(record.schema_version)?;
+    let outstanding = |state| match state {
+        Agent::Back | Agent::LeftAlone => false,
+        // A canceled restart never touched it, so it kept running.
+        Agent::Listed => record.state != RestartStateWire::Canceled,
+        Agent::Pausing
+        | Agent::Paused
+        | Agent::Pending
+        | Agent::Starting
+        | Agent::Held
+        | Agent::NeedsYou => true,
+    };
+    Ok(record
+        .agents
+        .iter()
+        .filter(|(_, agent)| outstanding(agent.state))
+        .map(|(key, _)| key.clone())
+        .collect())
+}
+
 pub(super) fn new_record(
     restart_id: &str,
     host: &str,
