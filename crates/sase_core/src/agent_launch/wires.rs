@@ -38,6 +38,11 @@ pub struct WorkspaceClaimRequestWire {
     pub artifacts_timestamp: String,
     #[serde(default)]
     pub transfer_from_pid: Option<u32>,
+    /// The launch whose claim is transferred. Agents that wait without a
+    /// workspace share slot 0, and a PID from an earlier boot can come up
+    /// twice there. With this set, only the one claim of that launch moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_from_artifacts_timestamp: Option<String>,
     #[serde(default)]
     pub pinned: bool,
     /// Workspace numbers the allocator must not pick. Used to quarantine

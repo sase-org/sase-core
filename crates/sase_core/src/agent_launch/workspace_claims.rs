@@ -93,32 +93,18 @@ pub fn plan_transfer_workspace_claim_from_content(
 
     let mut lines: Vec<String> =
         content.split('\n').map(ToString::to_string).collect();
+    let mut matches = Vec::new();
     let mut in_running_field = false;
 
-    for line in &mut lines {
+    for (idx, line) in lines.iter().enumerate() {
         if line.starts_with("RUNNING:") {
             in_running_field = true;
             continue;
         }
         if in_running_field && is_running_continuation_line(line) {
             if let Some(claim) = WorkspaceClaimLine::parse(line) {
-                let cl_matches = request.workspace_num != 0
-                    || request.cl_name.is_empty()
-                    || claim.cl_name.as_deref()
-                        == Some(request.cl_name.as_str());
-                if claim.workspace_num == request.workspace_num
-                    && claim.pid == from_pid
-                    && cl_matches
-                {
-                    let replacement = claim.transfer_to(request);
-                    *line = replacement.to_line();
-                    return claim_plan(
-                        lines.join("\n"),
-                        true,
-                        request,
-                        None,
-                        true,
-                    );
+                if claim.is_transferred_by(request, from_pid) {
+                    matches.push((idx, claim));
                 }
             }
         } else {
@@ -126,16 +112,28 @@ pub fn plan_transfer_workspace_claim_from_content(
         }
     }
 
-    claim_plan(
-        content.to_string(),
-        false,
-        request,
-        Some(format!(
+    let refusal = match (
+        matches.first(),
+        &request.transfer_from_artifacts_timestamp,
+    ) {
+        (None, None) => format!(
             "workspace #{} with pid {from_pid} was not found",
             request.workspace_num
-        )),
-        false,
-    )
+        ),
+        (None, Some(timestamp)) => format!(
+            "workspace #{} with pid {from_pid} of launch {timestamp} was not found",
+            request.workspace_num
+        ),
+        (Some(_), Some(timestamp)) if matches.len() > 1 => format!(
+            "workspace #{} with pid {from_pid} of launch {timestamp} is claimed twice",
+            request.workspace_num
+        ),
+        (Some((idx, claim)), _) => {
+            lines[*idx] = claim.transfer_to(request).to_line();
+            return claim_plan(lines.join("\n"), true, request, None, true);
+        }
+    };
+    claim_plan(content.to_string(), false, request, Some(refusal), false)
 }
 
 /// Pin the matching RUNNING row in place without releasing it on disk.
@@ -645,6 +643,22 @@ impl WorkspaceClaimLine {
         pinned.pinned = true;
         pinned.suffix_parts.push(WorkspaceClaimSuffixPart::Pinned);
         pinned
+    }
+
+    /// Whether `request` moves this claim away from `from_pid`.
+    fn is_transferred_by(
+        &self,
+        request: &WorkspaceClaimRequestWire,
+        from_pid: u32,
+    ) -> bool {
+        self.workspace_num == request.workspace_num
+            && self.pid == from_pid
+            && (request.workspace_num != 0
+                || request.cl_name.is_empty()
+                || self.cl_name.as_deref() == Some(request.cl_name.as_str()))
+            && (request.transfer_from_artifacts_timestamp.is_none()
+                || self.artifacts_timestamp
+                    == request.transfer_from_artifacts_timestamp)
     }
 
     fn transfer_to(&self, request: &WorkspaceClaimRequestWire) -> Self {

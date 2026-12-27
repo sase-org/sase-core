@@ -108,6 +108,7 @@ pub fn prepare_agent_launch(
             cl_name: request.cl_name.clone(),
             artifacts_timestamp: String::new(),
             transfer_from_pid: request.retry_transfer_from_pid,
+            transfer_from_artifacts_timestamp: None,
             pinned: false,
             skip_workspaces: Vec::new(),
         })

@@ -22,6 +22,7 @@ fn request(workspace_num: u32) -> WorkspaceClaimRequestWire {
         cl_name: "demo".to_string(),
         artifacts_timestamp: String::new(),
         transfer_from_pid: None,
+        transfer_from_artifacts_timestamp: None,
         pinned: false,
         skip_workspaces: Vec::new(),
     }
@@ -318,6 +319,45 @@ fn transfer_placeholder_workspace_still_matches_claim_name() {
     assert!(!plan.outcome.success);
     assert!(plan.content.contains("#0 | 111 | ace-runner | other"));
     assert!(plan.content.contains("#0 | 112 | ace-runner | feature"));
+}
+
+#[test]
+fn transfer_of_one_launch_leaves_the_others_on_a_shared_slot_alone() {
+    let first = "  #0 | 111 | run | demo | 20260501115958";
+    let second = "  #0 | 111 | run | demo | 20260501115959";
+    let content = format!("RUNNING:\n{first}\n{second}\n\n\nNAME: demo\n");
+    let mut req = request(0);
+    req.artifacts_timestamp = "20260501115959".to_string();
+    req.transfer_from_pid = Some(111);
+    req.transfer_from_artifacts_timestamp = Some("20260501115959".to_string());
+
+    let plan = plan_transfer_workspace_claim_from_content(&content, &req);
+
+    assert!(plan.outcome.success);
+    assert_eq!(
+        plan.content,
+        content.replace(second, &second.replace("| 111 |", "| 222 |"))
+    );
+}
+
+#[test]
+fn transfer_of_one_launch_refuses_a_missing_or_doubled_claim() {
+    let row = "  #0 | 111 | run | demo | 20260501115959\n";
+    let mut req = request(0);
+    req.transfer_from_pid = Some(111);
+    req.transfer_from_artifacts_timestamp = Some("20260501115959".to_string());
+
+    for (rows, reason) in [
+        (row.replace("59\n", "58\n"), "was not found"),
+        (row.replace(" | 20260501115959", ""), "was not found"),
+        (row.repeat(2), "is claimed twice"),
+    ] {
+        let content = format!("RUNNING:\n{rows}\n\nNAME: demo\n");
+        let plan = plan_transfer_workspace_claim_from_content(&content, &req);
+        assert!(!plan.outcome.success && !plan.changed);
+        assert_eq!(plan.content, content);
+        assert!(plan.outcome.error.unwrap().ends_with(reason));
+    }
 }
 
 #[test]

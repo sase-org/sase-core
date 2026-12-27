@@ -284,3 +284,56 @@ fn next_admission_actions_binding_keeps_old_callers_on_launch_time_waits() {
         assert_eq!(waited["identity"], json!("builder"));
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn spawned_process_appends_to_its_output_only_when_asked() {
+    use pyo3::types::PyDict;
+
+    pyo3::prepare_freethreaded_python();
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("output.txt");
+    let spawn = |text: &str, append_output: bool| {
+        Python::with_gil(|py| {
+            let prepared = json_value_to_py(
+                py,
+                &json!({
+                    "schema_version": 1,
+                    "prompt_file": "",
+                    "output_path": output,
+                    "safe_name": "demo",
+                    "argv": ["/bin/sh", "-c", format!("echo {text}; echo {text} >&2")],
+                    "cwd": tmp.path(),
+                    "env_delta": {},
+                    "claim_request": null,
+                }),
+            )
+            .unwrap();
+            py_spawn_prepared_agent_process(
+                py,
+                prepared.bind(py).downcast::<PyDict>().unwrap(),
+                &PyDict::new_bound(py),
+                None,
+                append_output,
+            )
+            .unwrap();
+        });
+    };
+    let wait_for = |expected: &str| {
+        for _ in 0..1000 {
+            if std::fs::read_to_string(&output).unwrap_or_default() == expected
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{:?}", std::fs::read_to_string(&output));
+    };
+
+    spawn("first", true);
+    wait_for("first\nfirst\n");
+    spawn("second", true);
+    wait_for("first\nfirst\nsecond\nsecond\n");
+    spawn("third", false);
+    wait_for("third\nthird\n");
+}

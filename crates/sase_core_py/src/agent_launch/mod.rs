@@ -60,19 +60,25 @@ fn py_prepare_agent_launch<'py>(
 }
 
 /// Spawn a prepared detached agent process and run optional claim callback.
+///
+/// A new launch starts its output file over. With `append_output` the process
+/// writes after what an earlier one left there.
 #[pyfunction]
 #[pyo3(name = "spawn_prepared_agent_process")]
-#[pyo3(signature = (prepared, env, claim_callback = None))]
+#[pyo3(signature = (prepared, env, claim_callback = None, append_output = false))]
 fn py_spawn_prepared_agent_process(
     py: Python<'_>,
     prepared: &Bound<'_, PyDict>,
     env: &Bound<'_, PyDict>,
     claim_callback: Option<&Bound<'_, PyAny>>,
+    append_output: bool,
 ) -> PyResult<u32> {
     let prepared = agent_launch_prepared_from_pydict(prepared)?;
     let env = env_dict_from_pydict(env)?;
     let mut child = py
-        .allow_threads(move || spawn_prepared_detached_process(prepared, env))
+        .allow_threads(move || {
+            spawn_prepared_detached_process(prepared, env, append_output)
+        })
         .map_err(PyRuntimeError::new_err)?;
     let pid = child.id();
 
@@ -1079,17 +1085,24 @@ fn workspace_claim_from_pydict(
 fn spawn_prepared_detached_process(
     prepared: AgentLaunchPreparedWire,
     env: BTreeMap<String, String>,
+    append_output: bool,
 ) -> Result<Child, String> {
     let Some((program, args)) = prepared.argv.split_first() else {
         return Err("prepared launch argv must not be empty".to_string());
     };
 
-    let stdout_file = File::create(&prepared.output_path).map_err(|err| {
-        format!(
-            "failed to open launch output file {}: {err}",
-            prepared.output_path
-        )
-    })?;
+    let stdout_file = File::options()
+        .create(true)
+        .write(true)
+        .append(append_output)
+        .truncate(!append_output)
+        .open(&prepared.output_path)
+        .map_err(|err| {
+            format!(
+                "failed to open launch output file {}: {err}",
+                prepared.output_path
+            )
+        })?;
     let stderr_file = stdout_file.try_clone().map_err(|err| {
         format!(
             "failed to clone launch output file {} for stderr: {err}",
