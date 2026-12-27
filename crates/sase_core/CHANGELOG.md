@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.3](https://github.com/sase-org/sase-core/compare/v0.47.2...v0.47.3) - 2026-12-27
+
+### Added
+
+- *(machine-restart)* keep agents down while recovery is off
+- *(agent-launch)* move the claim of one launch and append to its log
+- *(machine-restart)* say who owns the claims of a cut-off agent
+- *(machine-restart)* keep agents with the user across restarts
+- *(machine-restart)* name the agents a record still owes
+- *(task-type)* split headed section fields into parts
+- *(machine-restart)* decide which agents come back after a restart
+
+### Fixed
+
+- *(task-type)* keep code with backticks in its language inside its part
+- *(question-copy)* reject refs that start inside a longer word
+
 ## [0.47.2](https://github.com/sase-org/sase-core/compare/v0.47.1...v0.47.2) - 2026-12-26
 
 ### Added
