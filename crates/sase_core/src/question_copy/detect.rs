@@ -232,9 +232,10 @@ fn scan_artifact_refs(
                     continue;
                 }
             } else if previous.is_ascii_alphanumeric()
-                || previous == b'_'
-                || previous == b'-'
+                || matches!(previous, b'_' | b'-' | b'.' | b':' | b'/' | b'~')
             {
+                // The match starts inside a longer word, such as `com:org/x`
+                // in `git@github.com:org/x` or `py:302` in `test_edit.py:302`.
                 continue;
             }
         }

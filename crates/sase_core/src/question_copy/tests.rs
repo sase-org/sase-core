@@ -337,3 +337,66 @@ fn found_in_text_only_detects_valid_artifact_refs_and_does_not_guess_paths() {
     assert_eq!(candidates[0].text, "plan:202611/example.md");
     assert_eq!(candidates[0].kind, QuestionCopyCandidateKind::Ref);
 }
+
+fn detected_texts(question: &str) -> Vec<String> {
+    detect_question_copy_candidates(question, &[])
+        .into_iter()
+        .map(|item| item.text)
+        .collect()
+}
+
+#[test]
+fn found_in_text_does_not_offer_fragments_of_longer_words() {
+    for question in [
+        "Clone git@github.com:bobs-org/sase-bob.git first.",
+        "The failure is at test_directive_edit.py:302 today.",
+    ] {
+        assert_eq!(
+            detected_texts(question),
+            Vec::<String>::new(),
+            "{question}"
+        );
+    }
+}
+
+#[test]
+fn found_in_text_rejects_refs_after_word_joining_characters() {
+    for previous in ['.', ':', '/', '~', '-', '_', 'a', 'A', '7'] {
+        let question = format!("See {previous}plan:202611/example.md now.");
+        let texts = detected_texts(&question);
+        assert!(
+            !texts.contains(&"plan:202611/example.md".to_string()),
+            "{question} offered {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn found_in_text_keeps_a_multi_part_ref_whole() {
+    assert_eq!(
+        detected_texts("Read file:explicit:10b0691b870fa1901cc64f06 first."),
+        ["file:explicit:10b0691b870fa1901cc64f06"]
+    );
+}
+
+#[test]
+fn found_in_text_keeps_refs_at_real_word_starts() {
+    for question in [
+        "plan:202611/example.md",
+        "See plan:202611/example.md now.",
+        "See\nplan:202611/example.md\nnow.",
+        "See\tplan:202611/example.md now.",
+        "See (plan:202611/example.md) now.",
+        "@plan:202611/example.md",
+        "See @plan:202611/example.md now.",
+        "See (@plan:202611/example.md) now.",
+        "See [plan:202611/example.md now.",
+        "See {plan:202611/example.md now.",
+    ] {
+        assert_eq!(
+            detected_texts(question),
+            ["plan:202611/example.md"],
+            "{question:?}"
+        );
+    }
+}
