@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.4](https://github.com/sase-org/sase-core/compare/v0.47.3...v0.47.4) - 2026-12-27
+
+### Added
+
+- *(auto-restart)* decide when a held handoff may start again
+
 ## [0.47.3](https://github.com/sase-org/sase-core/compare/v0.47.2...v0.47.3) - 2026-12-27
 
 ### Added
