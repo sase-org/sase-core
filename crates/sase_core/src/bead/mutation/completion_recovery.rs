@@ -11,13 +11,14 @@ use super::runner::{run_mutation, MutationStep};
 use super::view::MutationView;
 use crate::bead::events::{
     archive_close_metadata, clear_snooze_record, BeadEventOperationWire,
-    BeadEventPayloadWire, BeadEventRecordWire,
+    BeadEventPayloadWire, BeadEventRecordWire, BeadIssueUpdateEventFieldsWire,
 };
 use crate::bead::wire::{
     BeadCloseProvenanceWire, BeadCompletionFailureWire, BeadError,
-    BeadNoteWire, BeadReopenCauseWire, BeadResolutionWire, IssueWire,
-    StatusWire,
+    BeadNoteWire, BeadReopenCauseWire, BeadResolutionWire, IssueTypeWire,
+    IssueWire, StatusWire,
 };
+use crate::bead::works_on::bead_delivered_by;
 
 /// Evidence collected by the host after a terminal completion failure.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +106,9 @@ impl super::store::MutationLockWait for BeadFailedCloseRecoveryResultWire {
 ///
 /// Discovery, eligibility, close-history archival, ancestor reopening,
 /// structured facts, and the `STITCH FAILED:` note share one locked mutation.
+///
+/// Beads reopen as `open`, except a bead that the failed run delivered. It
+/// was never the run's own bead, so it goes back to `ready` for triage.
 pub fn recover_failed_closes(
     beads_dir: &Path,
     request: BeadFailedCloseRecoveryRequestWire,
@@ -200,6 +204,8 @@ fn run_recovery(
         };
         failure.validate()?;
         let mut issue = issue;
+        let was_delivered = issue.issue_type == IssueTypeWire::Task
+            && bead_delivered_by(issue.close_reason.as_deref()).is_some();
         issue.status = StatusWire::Open;
         archive_close_metadata(
             &mut issue,
@@ -238,6 +244,26 @@ fn run_recovery(
             Vec::new(),
         ) {
             issue.notes.push(note_row);
+        }
+        if was_delivered {
+            // A separate event, so cores that predate deliveries replay it to
+            // the same status.
+            issue.status = StatusWire::Ready;
+            let Some(_) = view.stage_event(
+                &issue.id,
+                BeadEventOperationWire::IssueUpdated,
+                BeadEventPayloadWire::IssueUpdated {
+                    fields: BeadIssueUpdateEventFieldsWire {
+                        status: Some(StatusWire::Ready),
+                        ..Default::default()
+                    },
+                },
+                &request.failed_at,
+                &request.actor,
+            )?
+            else {
+                return Ok(MutationStep::NeedsReplay);
+            };
         }
         issue.validate()?;
         view.stage_issue(issue.clone());

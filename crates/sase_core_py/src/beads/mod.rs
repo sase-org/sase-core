@@ -860,6 +860,19 @@ fn py_bead_create_supports_initial_attachments() -> bool {
 }
 
 #[pyfunction]
+#[pyo3(name = "bead_create_supports_works_on")]
+fn py_bead_create_supports_works_on() -> bool {
+    sase_core::bead::bead_create_supports_works_on()
+}
+
+/// The run that delivered a bead, from the bead's close reason, or `None`.
+#[pyfunction]
+#[pyo3(name = "bead_delivered_by", signature = (close_reason))]
+fn py_bead_delivered_by(close_reason: Option<&str>) -> Option<&str> {
+    sase_core::bead::bead_delivered_by(close_reason)
+}
+
+#[pyfunction]
 #[pyo3(name = "bead_create_wire_schema_version")]
 fn py_bead_create_wire_schema_version() -> u64 {
     sase_core::bead::BEAD_CREATE_WIRE_SCHEMA_VERSION
@@ -1862,6 +1875,8 @@ pub(crate) fn register_beads(m: &Bound<'_, PyModule>) -> PyResult<()> {
         py_bead_create_supports_initial_attachments,
         m
     )?)?;
+    m.add_function(wrap_pyfunction!(py_bead_create_supports_works_on, m)?)?;
+    m.add_function(wrap_pyfunction!(py_bead_delivered_by, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_create_wire_schema_version, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_create, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_update, m)?)?;

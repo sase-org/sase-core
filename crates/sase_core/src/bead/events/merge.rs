@@ -356,6 +356,10 @@ fn remapped_event(
             for dependency in &mut issue.dependencies {
                 remap_dependency(dependency, old_id, new_id);
             }
+            if let Some(works_on) = &mut issue.works_on {
+                works_on.bead_id =
+                    remapped_id(&works_on.bead_id, old_id, new_id);
+            }
         }
         BeadEventPayloadWire::IssueClosed {
             forced_descendant_ids,

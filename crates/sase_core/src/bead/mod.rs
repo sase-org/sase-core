@@ -33,6 +33,7 @@ pub mod touch_member_query;
 pub mod triage_owners;
 pub mod wire;
 pub mod work;
+pub mod works_on;
 pub mod zombie_plan;
 
 pub use crate::artifact_link::BeadLinkWire;
@@ -102,8 +103,8 @@ pub use jsonl::{
 pub use mutation::{
     add_bead_link, add_bead_references, add_dependency, add_task_plus_one,
     append_issue_note, bead_create_supports_initial_attachments,
-    cancel_task_snooze, claim_for_agent_launch, claim_for_agent_wait,
-    close_issues, close_issues_with_note,
+    bead_create_supports_works_on, cancel_task_snooze, claim_for_agent_launch,
+    claim_for_agent_wait, close_issues, close_issues_with_note,
     close_issues_with_note_and_provenance, closed_bead_launch_note,
     create_issue, edit_issue_note, export_jsonl, init_store,
     mark_ready_to_work, open_issue, open_issue_with_actor,
@@ -225,6 +226,10 @@ pub use wire::{
 pub use work::{
     build_epic_work_plan, build_epic_work_plan_from_issues, EpicWorkPlanWire,
     PhaseAssignmentWire,
+};
+pub use works_on::{
+    bead_delivered_by, BeadWorksOnWire, BEAD_WORKS_ON_CLOSE_NEVER,
+    BEAD_WORKS_ON_CLOSE_WHEN_DONE,
 };
 pub use zombie_plan::{
     evaluate_zombie_plans, ZombiePlanBeadWire, ZombiePlanEvaluationInputWire,

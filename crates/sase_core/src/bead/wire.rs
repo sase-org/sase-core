@@ -6,6 +6,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
+use super::works_on::BeadWorksOnWire;
 use crate::artifact_ref::normalize_artifact_ref_list;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1366,6 +1367,9 @@ pub struct IssueWire {
     /// Immutable after create; absent on historical beads.
     #[serde(default = "false_value", skip_serializing_if = "is_false")]
     pub close_on_delegated_child: bool,
+    /// The bead this one works on, when it is a run. Immutable after create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub works_on: Option<BeadWorksOnWire>,
     #[serde(default)]
     pub dependencies: Vec<DependencyWire>,
 }
@@ -1495,6 +1499,8 @@ struct IssueWireRaw {
     #[serde(default = "false_value")]
     pub close_on_delegated_child: bool,
     #[serde(default)]
+    pub works_on: Option<BeadWorksOnWire>,
+    #[serde(default)]
     pub dependencies: Vec<DependencyWire>,
 }
 
@@ -1554,6 +1560,7 @@ impl<'de> Deserialize<'de> for IssueWire {
             close_requires_return: raw.close_requires_return,
             close_requires_answer: raw.close_requires_answer,
             close_on_delegated_child: raw.close_on_delegated_child,
+            works_on: raw.works_on,
             dependencies: raw.dependencies,
         })
     }
@@ -1610,6 +1617,11 @@ impl IssueWire {
         if self.issue_type == IssueTypeWire::Task && self.tier.is_some() {
             return Err(BeadError::validation(
                 "Task issues cannot carry plan tier metadata",
+            ));
+        }
+        if self.issue_type != IssueTypeWire::Task && self.works_on.is_some() {
+            return Err(BeadError::validation(
+                "Only task issues can work on another bead",
             ));
         }
         if self.issue_type != IssueTypeWire::Task
@@ -1813,6 +1825,7 @@ mod tests {
             close_requires_return: false,
             close_requires_answer: false,
             close_on_delegated_child: false,
+            works_on: None,
             dependencies: vec![],
         }
     }

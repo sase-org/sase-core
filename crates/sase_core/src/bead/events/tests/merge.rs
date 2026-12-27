@@ -7,6 +7,7 @@ use crate::bead::wire::{
     IssueTypeWire, IssueWire, PhaseSizeWire, StatusWire,
     TaskPlusOneEvidenceWire,
 };
+use crate::bead::works_on::{BeadWorksOnWire, BEAD_WORKS_ON_CLOSE_WHEN_DONE};
 
 use super::super::import::PendingEvent;
 use super::super::*;
@@ -275,6 +276,50 @@ fn relocated_events_are_reminted_onto_their_new_stream() {
         .events
         .iter()
         .all(|kept| kept.event_id != event.event_id));
+}
+
+/// `works_on` of the relocated copy of a colliding run that named `bead_id`.
+fn relocated_works_on(bead_id: &str) -> String {
+    let base = empty_stream("sase-ey");
+    let theirs = colliding_stream("sase-ey", "Theirs", "2026-08-03T11:00:01Z");
+    let mut run = task_issue();
+    run.id = "sase-ey".to_string();
+    run.works_on = Some(BeadWorksOnWire {
+        bead_id: bead_id.to_string(),
+        close: BEAD_WORKS_ON_CLOSE_WHEN_DONE.to_string(),
+    });
+    let mut ours = empty_stream("sase-ey");
+    ours.events.push(
+        PendingEvent::created(&run)
+            .into_record("sase-ey", 1)
+            .unwrap(),
+    );
+
+    let outcome = merge_bead_event_streams_with_relocation(
+        &base,
+        &ours,
+        &theirs,
+        Some("sase-ez"),
+    )
+    .unwrap();
+    let issues =
+        reduce_event_streams(&[outcome.merged, outcome.relocated.unwrap()])
+            .unwrap();
+    assert!(issues[0].works_on.is_none());
+    assert_eq!(issues[1].id, "sase-ez");
+    issues[1].works_on.clone().unwrap().bead_id
+}
+
+#[test]
+fn a_relocated_run_still_works_on_the_same_bead() {
+    assert_eq!(relocated_works_on("sase-lk"), "sase-lk");
+    // Not a child of the relocated ID, only a longer ID.
+    assert_eq!(relocated_works_on("sase-ey1"), "sase-ey1");
+}
+
+#[test]
+fn relocation_rewrites_a_works_on_that_names_a_moved_bead() {
+    assert_eq!(relocated_works_on("sase-ey.2"), "sase-ez.2");
 }
 
 #[test]

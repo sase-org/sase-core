@@ -2889,6 +2889,85 @@ fn bead_create_binding_supports_initial_attachments_capability() {
 }
 
 #[test]
+fn bead_bindings_round_trip_works_on_through_a_delivered_close() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempfile::tempdir().unwrap();
+    core_bead_init_store(temp.path(), "beads", "sase", "owner").unwrap();
+    let beads_dir = temp.path().join("beads");
+
+    Python::with_gil(|py| {
+        let path = beads_dir.to_str().unwrap();
+        let dict = |value: JsonValue| {
+            json_value_to_py(py, &value)
+                .unwrap()
+                .into_bound(py)
+                .downcast_into::<PyDict>()
+                .unwrap()
+        };
+        let create = |title: &str, works_on: JsonValue| {
+            let request = dict(json!({
+                "title": title,
+                "issue_type": "task",
+                "size": "small",
+                "task_type": "bug",
+                "works_on": works_on,
+                "now": "2026-01-01T00:00:00Z"
+            }));
+            let created = py_bead_create(py, path, &request, None).unwrap();
+            py_to_json_value(created.bind(py)).unwrap()["issue"].clone()
+        };
+        assert!(py_bead_create_supports_works_on());
+
+        let named = create("Named", JsonValue::Null);
+        assert!(named.get("works_on").is_none());
+        let works_on = json!({"bead_id": named["id"], "close": "when_done"});
+        let run = create("Run", works_on.clone());
+        assert_eq!(run["works_on"], works_on);
+        assert_eq!(run["close_requires_return"], json!(true));
+
+        let run_id = run["id"].as_str().unwrap();
+        py_bead_record_return(
+            py,
+            path,
+            run_id,
+            &dict(json!({
+                "outcome": "done",
+                "summary": "Fixed",
+                "verify": "Ran the tests",
+                "no_evidence": "test",
+                "now": "2026-01-02T00:00:00Z"
+            })),
+            None,
+        )
+        .unwrap();
+        let closed = py_bead_close(
+            py,
+            path,
+            vec![run_id.to_string()],
+            None,
+            None,
+            false,
+            Some("2026-01-03T00:00:00Z".to_string()),
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let closed = py_to_json_value(closed.bind(py)).unwrap();
+        assert_eq!(closed["closed_ids"], json!([run["id"], named["id"]]));
+        assert_eq!(closed["cascade_closed_ids"], json!([named["id"]]));
+        assert_eq!(closed["issues"][0]["works_on"], works_on);
+        let reason = closed["issues"][1]["close_reason"].as_str();
+        assert_eq!(py_bead_delivered_by(reason), Some(run_id));
+        assert_eq!(py_bead_delivered_by(Some("finished")), None);
+        assert_eq!(py_bead_delivered_by(None), None);
+    });
+}
+
+#[test]
 fn bead_create_binding_round_trips_initial_attachments() {
     pyo3::prepare_freethreaded_python();
     let temp = tempfile::tempdir().unwrap();

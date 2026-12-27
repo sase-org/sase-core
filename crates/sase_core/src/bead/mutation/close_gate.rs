@@ -46,15 +46,16 @@ impl DoneCloseGap {
         }
     }
 
-    /// Note appended when a delegated parent's auto-close is withheld.
-    pub(super) fn withheld_note(self, parent_id: &str) -> String {
+    /// What the bead lacks and how to supply it, for the note on a bead whose
+    /// automatic close is withheld.
+    pub(super) fn requirement(self, bead_id: &str) -> String {
         match self {
             Self::Answer => format!(
-                "Delegated close withheld for {parent_id}: it requires an answer before it can done-close; {}",
-                missing_answer_remedy(parent_id)
+                "it requires an answer before it can done-close; {}",
+                missing_answer_remedy(bead_id)
             ),
             Self::Return => format!(
-                "Delegated close withheld for {parent_id}: it requires a return before it can done-close; record one with `sase bead return {parent_id} --outcome done|partial|declined --summary <text> --verify <text> [--evidence <ref> ... | --no-evidence <reason>]`"
+                "it requires a return before it can done-close; record one with `sase bead return {bead_id} --outcome done|partial|declined --summary <text> --verify <text> [--evidence <ref> ... | --no-evidence <reason>]`"
             ),
         }
     }

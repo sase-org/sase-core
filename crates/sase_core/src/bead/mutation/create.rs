@@ -18,6 +18,7 @@ use crate::bead::wire::BeadTierWire;
 use crate::bead::wire::IssueTypeWire;
 use crate::bead::wire::IssueWire;
 use crate::bead::wire::StatusWire;
+use crate::bead::works_on::BeadWorksOnWire;
 use crate::note_attachment::validate_note_attachment_manifest;
 use std::fs;
 use std::path::Path;
@@ -93,6 +94,28 @@ fn default_create_tier(
     }
 }
 
+/// Full ID of the bead a new run names, or why it cannot be worked on.
+fn resolve_named_bead(
+    view: &MutationView,
+    works_on: &BeadWorksOnWire,
+) -> Result<String, BeadError> {
+    works_on.validate_new_close()?;
+    let named = view.get(&view.resolve(&works_on.bead_id)?)?;
+    let refusal = if named.issue_type != IssueTypeWire::Task {
+        "only a task bead can be worked on this way"
+    } else if named.is_flag_task() {
+        "a flag bead cannot be worked on this way"
+    } else if named.works_on.is_some() {
+        "it is itself a run that works on another bead"
+    } else {
+        return Ok(named.id);
+    };
+    Err(BeadError::validation(format!(
+        "works_on cannot name {}: {refusal}",
+        named.id
+    )))
+}
+
 /// The single create algorithm, over the view on both backings.
 ///
 /// Reads resolve through the view (raw caller IDs, exactly as the locked
@@ -114,6 +137,9 @@ fn run_create(
         // fail exactly as the old caller-side pre-read did.
         view.get(&resolved)?;
         request.parent_id = Some(resolved);
+    }
+    if let Some(works_on) = request.works_on.as_mut() {
+        works_on.bead_id = resolve_named_bead(view, works_on)?;
     }
     let tier = default_create_tier(&request);
     let references = normalize_references(&request.refs)?;
@@ -191,11 +217,14 @@ fn run_create(
         external_ref: request.external_ref.clone(),
         creation_reason: creation_reason.clone(),
         return_record: None,
-        close_requires_return: request.close_requires_return.unwrap_or(false),
+        // Without a return there is nothing to base the named bead's close on.
+        close_requires_return: request.close_requires_return.unwrap_or(false)
+            || request.works_on.is_some(),
         close_requires_answer: request.close_requires_answer.unwrap_or(false),
         close_on_delegated_child: request
             .close_on_delegated_child
             .unwrap_or(false),
+        works_on: request.works_on.clone(),
         dependencies: Vec::new(),
     };
     issue.validate()?;

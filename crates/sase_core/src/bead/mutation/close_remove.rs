@@ -1,5 +1,4 @@
 use super::close_gate::done_close_gap;
-use super::close_gate::DoneCloseGap;
 use super::mutation_wire::BeadMutationOutcomeWire;
 use super::runner::run_mutation;
 use super::runner::MutationStep;
@@ -17,9 +16,11 @@ use crate::bead::wire::BeadError;
 use crate::bead::wire::BeadNoteWire;
 use crate::bead::wire::BeadReopenCauseWire;
 use crate::bead::wire::BeadResolutionWire;
+use crate::bead::wire::BeadReturnOutcomeWire;
 use crate::bead::wire::IssueTypeWire;
 use crate::bead::wire::IssueWire;
 use crate::bead::wire::StatusWire;
+use crate::bead::works_on::delivered_close_reason;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -244,8 +245,9 @@ pub fn close_issues_with_note_and_provenance(
 /// backings.
 ///
 /// Runs the replay oracle's phases in its order (preflight every
-/// request, then notes, then closes with delegated-parent completion,
-/// then one `IssueClosed` mint per closed row), so outcomes, orderings,
+/// request, then notes, then closes with delegated-parent completion and
+/// delivery of the beads that closed runs worked on, then one
+/// `IssueClosed` mint per closed row), so outcomes, orderings,
 /// error kinds and error text match exactly. Descendant guards load only
 /// the affected subtrees through the view, delegated-parent completion
 /// uses the children lookup, note rows stage through `stage_event`, and
@@ -280,7 +282,8 @@ fn run_close(
     // The acting closer: trimmed non-blank value, else the store owner.
     // It is the note author and the envelope actor plus `closed_by` on
     // every `issue_closed` event in the batch (requested ids,
-    // `--force`-swept descendants, and auto-closed delegated parents).
+    // `--force`-swept descendants, auto-closed delegated parents, and
+    // delivered beads).
     // A blank owner (test-only stores) leaves `closed_by` absent rather
     // than writing a blank value `validate_for` rejects.
     let owner = view.config()?.owner.clone();
@@ -443,21 +446,20 @@ fn run_close(
             batch.returned.push(unchanged);
         }
     }
-    // Delegated parents withheld for a missing return or answer stay open
-    // with an explanatory note, so the saved work still lands.
-    for (parent_id, gap) in &batch.withheld_parents {
-        // Already staged as withheld by another child, or closed through a
-        // different path in the same batch: only one note per parent.
-        if noted_rows.contains_key(parent_id) {
+    // Beads whose automatic close was withheld stay open with an explanatory
+    // note, so the saved work still lands.
+    for (bead_id, entry) in &batch.withheld_notes {
+        // Already noted, or closed through a different path in the same
+        // batch: only one note per bead.
+        if noted_rows.contains_key(bead_id) {
             continue;
         }
-        let old_parent = view.get(parent_id)?;
-        if old_parent.status == StatusWire::Closed {
+        let old_issue = view.get(bead_id)?;
+        if old_issue.status == StatusWire::Closed {
             continue;
         }
-        let entry = gap.withheld_note(parent_id);
         let Some(event_id) = view.stage_event(
-            parent_id,
+            bead_id,
             BeadEventOperationWire::NoteAppended,
             BeadEventPayloadWire::NoteAppended {
                 entry: entry.clone(),
@@ -469,23 +471,19 @@ fn run_close(
         else {
             return Ok(MutationStep::NeedsReplay);
         };
-        let mut parent = old_parent.clone();
-        if let Some(note) = BeadNoteWire::from_event(
-            &event_id,
-            &now,
-            &actor,
-            &entry,
-            Vec::new(),
-        ) {
-            parent.notes.push(note);
+        let mut issue = old_issue.clone();
+        if let Some(note) =
+            BeadNoteWire::from_event(&event_id, &now, &actor, entry, Vec::new())
+        {
+            issue.notes.push(note);
         }
-        parent.updated_at = now.clone();
-        parent.validate()?;
-        view.stage_issue(parent.clone());
-        noted_rows.insert(parent.id.clone(), parent.clone());
-        noted_ids.push(parent_id.clone());
-        batch.old_issues.push(old_parent);
-        batch.returned.push(parent);
+        issue.updated_at = now.clone();
+        issue.validate()?;
+        view.stage_issue(issue.clone());
+        noted_rows.insert(issue.id.clone(), issue.clone());
+        noted_ids.push(bead_id.clone());
+        batch.old_issues.push(old_issue);
+        batch.returned.push(issue);
     }
     for event in &batch.event_closed {
         let Some(event_id) = view.stage_event(
@@ -618,10 +616,9 @@ struct CloseBatch {
     /// Pre-mutation states parallel to [`CloseBatch::returned`], so callers
     /// can render status transitions without their own pre-read.
     old_issues: Vec<IssueWire>,
-    /// Delegated parents whose auto-close was withheld, with what each one
-    /// lacks. They stay open with an explanatory note, staged later in
-    /// `run_close`.
-    withheld_parents: BTreeMap<String, DoneCloseGap>,
+    /// Beads whose automatic close was withheld, with the note that says why.
+    /// They stay open, and `run_close` stages the notes later.
+    withheld_notes: BTreeMap<String, String>,
 }
 
 struct CloseEvent {
@@ -629,7 +626,37 @@ struct CloseEvent {
     forced_descendant_ids: Vec<String>,
 }
 
-/// Close one row through the view plus its delegated parent.
+/// Close one open row: stage it, and record what the batch reports for it.
+fn stage_close(
+    view: &mut MutationView,
+    old_issue: IssueWire,
+    closed_at: &str,
+    reason: Option<String>,
+    resolution: BeadResolutionWire,
+    forced_descendant_ids: Vec<String>,
+    batch: &mut CloseBatch,
+) -> Result<IssueWire, BeadError> {
+    let mut issue = old_issue.clone();
+    issue.status = StatusWire::Closed;
+    issue.closed_at = Some(closed_at.to_string());
+    issue.close_reason = reason;
+    issue.resolution = Some(resolution);
+    clear_snooze_record(&mut issue);
+    issue.updated_at = closed_at.to_string();
+    issue.validate()?;
+    view.stage_issue(issue.clone());
+    batch.old_issues.push(old_issue);
+    batch.closed_ids.push(issue.id.clone());
+    batch.event_closed.push(CloseEvent {
+        issue: issue.clone(),
+        forced_descendant_ids,
+    });
+    batch.returned.push(issue.clone());
+    Ok(issue)
+}
+
+/// Close one row through the view plus its delegated parent, delivering the
+/// bead that either of them worked on.
 ///
 /// The flip matches the replay oracle exactly (already-closed rows
 /// report `false` with their pre-mutation state recorded), and
@@ -646,32 +673,26 @@ fn close_one_and_delegated_parent(
     batch: &mut CloseBatch,
 ) -> Result<bool, BeadError> {
     let old_issue = view.get(issue_id)?;
-    let mut issue = old_issue.clone();
-    if issue.status == StatusWire::Closed {
+    if old_issue.status == StatusWire::Closed {
         batch.old_issues.push(old_issue);
         return Ok(false);
     }
     if resolution == BeadResolutionWire::Done {
-        if let Some(gap) = done_close_gap(&issue) {
-            return Err(gap.error(&issue.id));
+        if let Some(gap) = done_close_gap(&old_issue) {
+            return Err(gap.error(&old_issue.id));
         }
     }
     let delegated_child_done = resolution == BeadResolutionWire::Done;
-    issue.status = StatusWire::Closed;
-    issue.closed_at = Some(closed_at.to_string());
-    issue.close_reason = reason;
-    issue.resolution = Some(resolution);
-    clear_snooze_record(&mut issue);
-    issue.updated_at = closed_at.to_string();
-    issue.validate()?;
-    view.stage_issue(issue.clone());
-    batch.old_issues.push(old_issue);
-    batch.closed_ids.push(issue.id.clone());
-    batch.event_closed.push(CloseEvent {
-        issue: issue.clone(),
+    let issue = stage_close(
+        view,
+        old_issue,
+        closed_at,
+        reason,
+        resolution,
         forced_descendant_ids,
-    });
-    batch.returned.push(issue.clone());
+        batch,
+    )?;
+    deliver_named_bead(view, &issue, closed_at, batch)?;
 
     if issue.issue_type != IssueTypeWire::Plan {
         return Ok(true);
@@ -713,35 +734,126 @@ fn close_one_and_delegated_parent(
     // done-closes without one. It stays open with an explanatory note,
     // staged later in `run_close`, so the saved work still lands.
     if let Some(gap) = done_close_gap(&parent) {
-        batch.withheld_parents.insert(parent.id.clone(), gap);
+        batch.withheld_notes.insert(
+            parent.id.clone(),
+            format!(
+                "Delegated close withheld for {}: {}",
+                parent.id,
+                gap.requirement(&parent.id)
+            ),
+        );
         return Ok(true);
     }
-    let old_parent = view.get(parent_id)?;
-    let mut parent = old_parent.clone();
-    parent.status = StatusWire::Closed;
-    parent.closed_at = Some(closed_at.to_string());
-    parent.close_reason = Some("delegated work landed".to_string());
-    parent.resolution = Some(BeadResolutionWire::Done);
-    clear_snooze_record(&mut parent);
-    parent.updated_at = closed_at.to_string();
-    parent.validate()?;
-    view.stage_issue(parent.clone());
-    batch.old_issues.push(old_parent);
-    batch.closed_ids.push(parent.id.clone());
-    batch.event_closed.push(CloseEvent {
-        issue: parent.clone(),
-        forced_descendant_ids: Vec::new(),
-    });
-    batch.returned.push(parent);
+    let parent = stage_close(
+        view,
+        parent,
+        closed_at,
+        Some("delegated work landed".to_string()),
+        BeadResolutionWire::Done,
+        Vec::new(),
+        batch,
+    )?;
+    deliver_named_bead(view, &parent, closed_at, batch)?;
     Ok(true)
+}
+
+/// Settle the bead that `run` works on, now that `run` itself has closed.
+///
+/// Only a `done` close with a `done` return says the named bead's work is
+/// finished. Otherwise the bead stays open, with a note when the run was
+/// expected to close it. The named bead cannot work on another one, so this
+/// never chains.
+fn deliver_named_bead(
+    view: &mut MutationView,
+    run: &IssueWire,
+    closed_at: &str,
+    batch: &mut CloseBatch,
+) -> Result<(), BeadError> {
+    let Some(works_on) = &run.works_on else {
+        return Ok(());
+    };
+    if run.resolution != Some(BeadResolutionWire::Done)
+        || !works_on.closes_when_done()
+        || batch.standard_close_ids.contains(&works_on.bead_id)
+    {
+        return Ok(());
+    }
+    // Creation stamps `close_requires_return` on every run, so a run without
+    // a return here did not come from this core. It proves nothing.
+    let Some(run_return) = &run.return_record else {
+        return Ok(());
+    };
+    let named = match view.get(&works_on.bead_id) {
+        Ok(named) => named,
+        // Removed since the run began. The run still closes.
+        Err(error) if error.kind == "not_found" => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if named.status == StatusWire::Closed {
+        return Ok(());
+    }
+    if run_return.outcome != BeadReturnOutcomeWire::Done {
+        batch.withheld_notes.insert(
+            named.id.clone(),
+            format!(
+                "{} returned {}, so {} stays open. Its summary: {}",
+                run.id,
+                run_return.outcome.as_str(),
+                named.id,
+                run_return.summary
+            ),
+        );
+        return Ok(());
+    }
+
+    let mut missing = Vec::new();
+    if let Some(gap) = done_close_gap(&named) {
+        missing.push(gap.requirement(&named.id));
+    }
+    let descendants = view.descendants(&named.id)?;
+    let unresolved: Vec<&IssueWire> = descendants
+        .iter()
+        .filter(|descendant| {
+            descendant.status != StatusWire::Closed
+                && !batch.standard_close_ids.contains(&descendant.id)
+        })
+        .collect();
+    if !unresolved.is_empty() {
+        missing.push(format!(
+            "{} descendant(s) are not closed: {}",
+            unresolved.len(),
+            describe_unresolved(&unresolved)
+        ));
+    }
+    if !missing.is_empty() {
+        batch.withheld_notes.insert(
+            named.id.clone(),
+            format!(
+                "{} finished, but {} stays open: {}",
+                run.id,
+                named.id,
+                missing.join("; also, ")
+            ),
+        );
+        return Ok(());
+    }
+
+    stage_close(
+        view,
+        named,
+        closed_at,
+        Some(delivered_close_reason(&run.id)),
+        BeadResolutionWire::Done,
+        Vec::new(),
+        batch,
+    )?;
+    Ok(())
 }
 
 const UNRESOLVED_DESCENDANT_DISPLAY_LIMIT: usize = 8;
 
-fn unclosed_descendants_error(
-    issue_id: &str,
-    unresolved: &[&IssueWire],
-) -> BeadError {
+/// List unresolved beads with their statuses, shortened when there are many.
+fn describe_unresolved(unresolved: &[&IssueWire]) -> String {
     let shown = unresolved
         .iter()
         .take(UNRESOLVED_DESCENDANT_DISPLAY_LIMIT)
@@ -757,14 +869,21 @@ fn unclosed_descendants_error(
     let remainder = unresolved
         .len()
         .saturating_sub(UNRESOLVED_DESCENDANT_DISPLAY_LIMIT);
-    let remainder_text = if remainder == 0 {
-        String::new()
+    if remainder == 0 {
+        shown
     } else {
-        format!(", and {remainder} more")
-    };
+        format!("{shown}, and {remainder} more")
+    }
+}
+
+fn unclosed_descendants_error(
+    issue_id: &str,
+    unresolved: &[&IssueWire],
+) -> BeadError {
     BeadError::validation(format!(
-        "cannot close {issue_id}: {} descendant(s) are not closed: {shown}{remainder_text}; close them first or use --force with --reason and --resolution canceled|superseded",
-        unresolved.len()
+        "cannot close {issue_id}: {} descendant(s) are not closed: {}; close them first or use --force with --reason and --resolution canceled|superseded",
+        unresolved.len(),
+        describe_unresolved(unresolved)
     ))
 }
 

@@ -9,6 +9,7 @@ use crate::bead::wire::IssueTypeWire;
 use crate::bead::wire::IssueWire;
 use crate::bead::wire::PhaseSizeWire;
 use crate::bead::wire::StatusWire;
+use crate::bead::works_on::BeadWorksOnWire;
 use crate::serde_option::deserialize_present_option;
 use serde::Deserialize;
 use serde::Serialize;
@@ -28,6 +29,14 @@ pub const BEAD_CREATE_WIRE_SCHEMA_VERSION: u64 = 1;
 /// ignore an unknown `initial_attachments` field, which would drop
 /// attachments without an error.
 pub fn bead_create_supports_initial_attachments() -> bool {
+    true
+}
+
+/// True when this core stores `works_on` from [`BeadCreateRequestWire`].
+///
+/// Callers must check this before any write: an older core drops the unknown
+/// key and creates a bead that works on nothing.
+pub fn bead_create_supports_works_on() -> bool {
     true
 }
 
@@ -81,6 +90,11 @@ pub struct BeadCreateRequestWire {
     /// No update request carries this stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_on_delegated_child: Option<bool>,
+    /// The task bead this new task works on. Accepts shorthand, stores the
+    /// full ID, and also stamps `close_requires_return`. Immutable after
+    /// create; no update path carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub works_on: Option<BeadWorksOnWire>,
     #[serde(default)]
     pub assignee: String,
     #[serde(default)]

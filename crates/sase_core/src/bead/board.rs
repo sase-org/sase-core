@@ -128,6 +128,7 @@ mod tests {
             close_requires_return: false,
             close_requires_answer: false,
             close_on_delegated_child: false,
+            works_on: None,
             dependencies: Vec::new(),
         }
     }
