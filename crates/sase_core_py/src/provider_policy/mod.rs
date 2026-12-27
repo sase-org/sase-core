@@ -708,6 +708,7 @@ fn provider_pool_reservation_eligible(
         .map_err(provider_priority_error_to_pyerr)
 }
 
+mod usage_pacing;
 mod usage_stats;
 
 fn provider_usage_error_to_pyerr(err: ProviderUsageDomainError) -> PyErr {
@@ -1438,11 +1439,14 @@ pub(crate) fn register_provider_policy(
     m.add_function(wrap_pyfunction!(py_resolve_effective_effort, m)?)?;
     m.add_function(wrap_pyfunction!(py_size_model_route, m)?)?;
     m.add_function(wrap_pyfunction!(py_select_epic_land_model, m)?)?;
+    usage_pacing::register_usage_pacing(m)?;
     usage_stats::register_usage_stats(m)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod usage_pacing_tests;
 #[cfg(test)]
 mod usage_stats_tests;

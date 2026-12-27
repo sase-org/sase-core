@@ -819,6 +819,10 @@ pub struct AgentMetaWire {
     /// `launch_bead_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_bead_close_event: Option<String>,
+    /// Start-time model choice and explanation, preserved as written by
+    /// the runner. Older rows omit it, including in the compact projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_pacing: Option<Map<String, Value>>,
 }
 
 /// One entry of `agent_meta.json`'s `created_epics` record.

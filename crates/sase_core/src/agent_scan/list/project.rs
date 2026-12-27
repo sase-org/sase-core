@@ -179,6 +179,7 @@ fn project_meta(
             .as_ref()
             .map(project_meta_turn),
         escalation_lineage: meta.escalation_lineage.clone(),
+        model_pacing: meta.model_pacing.clone(),
     }
 }
 

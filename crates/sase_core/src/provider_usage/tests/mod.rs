@@ -9,6 +9,7 @@ mod compatibility;
 mod freshness_health;
 mod indicator;
 mod muse;
+mod pacing;
 mod refresh;
 mod snapshot_projection;
 mod store;

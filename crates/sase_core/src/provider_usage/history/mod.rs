@@ -8,6 +8,7 @@ mod schema;
 mod wire;
 mod writer;
 
+pub(super) use classify::{is_all_model_scope, period_kind, WEEK_SECONDS};
 pub use compaction::prune_provider_usage_history;
 pub use query::query_provider_usage_stats;
 pub use schema::{

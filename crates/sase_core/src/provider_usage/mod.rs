@@ -16,6 +16,8 @@ mod grok;
 mod history;
 mod indicator;
 mod muse;
+mod pacing;
+mod pacing_config;
 mod refresh;
 mod store;
 
@@ -25,6 +27,16 @@ pub use grok::{
 };
 pub use muse::{
     normalize_muse_usage, ProviderUsageNormalizeMuseUsageRequestWire,
+};
+pub use pacing::{
+    project_usage_pacing, UsagePacingCandidateWire, UsagePacingDecisionWire,
+    UsagePacingEntryWire, UsagePacingProjectionWire, UsagePacingProviderWire,
+    UsagePacingReadingWire, UsagePacingReason, UsagePacingRequestWire,
+    UsagePacingState,
+};
+pub use pacing_config::{
+    validate_usage_pacing_config, UsagePacingConfigValidationWire,
+    UsagePacingConfigWire, UsagePacingDiagnosticWire,
 };
 
 pub use history::{

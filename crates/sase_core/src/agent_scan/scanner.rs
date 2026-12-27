@@ -2595,6 +2595,7 @@ pub(super) fn agent_meta_from_object(
         launch_bead_close_event: coerce_str(
             data.get("launch_bead_close_event"),
         ),
+        model_pacing: coerce_object(data.get("model_pacing")),
     }
 }
 
@@ -5051,6 +5052,20 @@ mod tests {
         data.insert("name".to_string(), json!("probe"));
         data.insert("auto_restart".to_string(), value);
         agent_meta_from_object(&data)
+    }
+
+    #[test]
+    fn scanner_omits_missing_or_malformed_model_pacing() {
+        let mut data = Map::new();
+        for value in [json!(null), json!(7), json!([]), json!("bad")] {
+            data.insert("model_pacing".to_string(), value);
+            let meta = agent_meta_from_object(&data);
+            assert_eq!(meta.model_pacing, None);
+            let encoded = serde_json::to_value(meta).unwrap();
+            assert!(encoded.get("model_pacing").is_none());
+            let old: AgentMetaWire = serde_json::from_value(encoded).unwrap();
+            assert_eq!(old.model_pacing, None);
+        }
     }
 
     #[test]

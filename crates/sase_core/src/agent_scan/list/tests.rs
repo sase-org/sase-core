@@ -709,6 +709,33 @@ fn compact_source_scans_project_before_returning() {
 }
 
 #[test]
+fn full_and_compact_scans_preserve_model_pacing() {
+    let tmp = tempdir().unwrap();
+    let projects = tmp.path().join("projects");
+    let dir = artifact(&projects, "20261212130000");
+    let pacing = json!({
+        "reason": "stepped_up",
+        "room": 7.25,
+        "runners_up": [{"provider": "agy", "room": 41.0}],
+        "decided_at": 1_800_000_000
+    });
+    write_json(
+        &dir.join("agent_meta.json"),
+        json!({"name": "demo", "model_pacing": pacing}),
+    );
+    let scan = scan_agent_artifacts(
+        &projects,
+        AgentArtifactScanOptionsWire::default(),
+    );
+    let record = &scan.records[0];
+    let full = serde_json::to_value(&record.agent_meta).unwrap();
+    let compact = project_record_for_list_compact(record);
+    let list = serde_json::to_value(compact.meta).unwrap();
+    assert_eq!(full["model_pacing"], pacing);
+    assert_eq!(list["model_pacing"], pacing);
+}
+
+#[test]
 fn compact_projection_copies_escalation_lineage_from_agent_meta() {
     let tmp = tempdir().unwrap();
     let projects = tmp.path().join("projects");

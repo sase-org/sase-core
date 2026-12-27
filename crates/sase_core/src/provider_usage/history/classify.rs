@@ -5,7 +5,8 @@ use super::super::{
 };
 
 pub(super) const SESSION_SECONDS: f64 = 5.0 * 60.0 * 60.0;
-pub(super) const WEEK_SECONDS: f64 = 7.0 * 24.0 * 60.0 * 60.0;
+pub(in crate::provider_usage) const WEEK_SECONDS: f64 =
+    7.0 * 24.0 * 60.0 * 60.0;
 pub(super) const MONTH_SECONDS: f64 = 30.0 * 24.0 * 60.0 * 60.0;
 
 pub(super) struct WindowClassification {
@@ -217,7 +218,7 @@ pub(super) fn scope_wire_from_applicability(
     }
 }
 
-fn period_kind(
+pub(in crate::provider_usage) fn period_kind(
     provider: &str,
     key: &str,
     duration_seconds: Option<f64>,
@@ -334,7 +335,7 @@ fn is_monthly_window(
         && matches!(applicability, UsageApplicabilityWire::Account)
 }
 
-fn is_all_model_scope(
+pub(in crate::provider_usage) fn is_all_model_scope(
     provider: &str,
     key: &str,
     applicability: &UsageApplicabilityWire,

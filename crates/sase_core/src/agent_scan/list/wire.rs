@@ -323,6 +323,8 @@ pub struct AgentArtifactListMetaWire {
     /// when absent so existing compact payloads stay byte-stable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalation_lineage: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_pacing: Option<Map<String, Value>>,
 }
 
 /// Compact done-marker facts for list paint and status overrides.
