@@ -1,3 +1,7 @@
+use super::origin::{
+    agent_hijack_provenance, AgentHijackProvenanceWire, HIJACK_ORIGIN_REBOOT,
+    HIJACK_SAVE_FAILED, HIJACK_SAVE_VERIFIED,
+};
 use super::wire::*;
 use thiserror::Error;
 
@@ -34,6 +38,10 @@ pub enum AgentHijackLedgerError {
     InvalidLatchOwner,
     #[error("agent hijack latch application requires a boundary and outcome")]
     InvalidLatchBoundary,
+    #[error("agent hijack record has no usable origin: {0}")]
+    UncertainOrigin(String),
+    #[error("agent hijack save result {0}")]
+    InvalidSaveResult(&'static str),
 }
 
 /// Advance a hijack record through the durable state machine.
@@ -45,6 +53,19 @@ pub fn advance_agent_hijack_record(
         return Err(AgentHijackLedgerError::UnsupportedSchema(
             record.schema_version,
         ));
+    }
+
+    if record.state == HIJACK_REQUESTED
+        && matches!(
+            event.event.as_str(),
+            HIJACK_EVENT_BEGIN_STOP | HIJACK_EVENT_LATCH
+        )
+    {
+        // Nothing was stopped yet, so a hold that cannot say whose it is
+        // never begins. One that already exists stays resolvable by hand.
+        if let Some(problem) = provenance(record).problem {
+            return Err(AgentHijackLedgerError::UncertainOrigin(problem));
+        }
     }
 
     let next = match (record.state.as_str(), event.event.as_str()) {
@@ -103,6 +124,10 @@ pub fn advance_agent_hijack_record(
         (HIJACK_STOP_BLOCKED, HIJACK_EVENT_RETRY_STOP) => HIJACK_STOPPING,
         (HIJACK_STOP_BLOCKED, HIJACK_EVENT_ABANDON_STOP) => HIJACK_STOP_FAILED,
         (HIJACK_HELD, HIJACK_EVENT_EXPIRE) => HIJACK_EXPIRED,
+        (HIJACK_STOPPING | HIJACK_HELD, HIJACK_EVENT_RECORD_SAVE) => {
+            check_save_result(record, event)?;
+            record.state.as_str()
+        }
         (HIJACK_HELD | HIJACK_EXPIRED, HIJACK_EVENT_BEGIN_RESOLUTION) => {
             let action = event
                 .action
@@ -187,6 +212,14 @@ pub fn advance_agent_hijack_record(
         HIJACK_EVENT_STOP_FAILED | HIJACK_EVENT_ABANDON_STOP => {
             updated.error = event.error.clone();
         }
+        HIJACK_EVENT_RECORD_SAVE => {
+            updated.save_result = event.save_result.clone().map(|result| {
+                AgentHijackSaveResultWire {
+                    checked_at: updated.updated_at.clone(),
+                    ..result
+                }
+            });
+        }
         HIJACK_EVENT_STOP_BLOCKED if event.error.is_some() => {
             updated.error = event.error.clone();
         }
@@ -230,6 +263,39 @@ pub fn advance_agent_hijack_record(
     }
 
     Ok(updated)
+}
+
+fn provenance(record: &AgentHijackRecordWire) -> AgentHijackProvenanceWire {
+    agent_hijack_provenance(
+        Some(record.origin.as_str()),
+        record.restart_id.as_deref(),
+    )
+}
+
+/// Refuse a save result that a later reader could take for more than it says.
+fn check_save_result(
+    record: &AgentHijackRecordWire,
+    event: &AgentHijackEventWire,
+) -> Result<(), AgentHijackLedgerError> {
+    let refuse = |why| Err(AgentHijackLedgerError::InvalidSaveResult(why));
+    if provenance(record).held_by != HIJACK_ORIGIN_REBOOT {
+        return refuse("belongs to a reboot hold only");
+    }
+    let Some(result) = &event.save_result else {
+        return refuse("is missing");
+    };
+    let has_reason = result
+        .reason
+        .as_deref()
+        .is_some_and(|reason| !reason.trim().is_empty());
+    match (result.state.as_str(), has_reason) {
+        (HIJACK_SAVE_VERIFIED, false) | (HIJACK_SAVE_FAILED, true) => Ok(()),
+        (HIJACK_SAVE_VERIFIED, true) => {
+            refuse("is verified but names a failure")
+        }
+        (HIJACK_SAVE_FAILED, false) => refuse("failed without a reason"),
+        _ => refuse("has an unknown state"),
+    }
 }
 
 fn apply_launch_evidence(

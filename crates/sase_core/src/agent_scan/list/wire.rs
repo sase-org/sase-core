@@ -60,6 +60,10 @@ pub struct AgentArtifactListRecoveryWire {
     pub episode_id: Option<String>,
     #[serde(default)]
     pub hijack_id: Option<String>,
+    #[serde(default)]
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub restart_id: Option<String>,
 }
 
 /// One compact finalizer instance used by the list chip.

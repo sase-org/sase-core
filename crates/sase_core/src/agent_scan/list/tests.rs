@@ -746,6 +746,62 @@ fn compact_projection_copies_escalation_lineage_from_agent_meta() {
 }
 
 #[test]
+fn list_rows_say_whose_hijack_a_done_marker_records() {
+    let tmp = tempdir().unwrap();
+    let projects = tmp.path().join("projects");
+    for (ts, recovery) in [
+        (
+            "20261227100000",
+            json!({"origin": "reboot", "restart_id": "r-1"}),
+        ),
+        ("20261227100001", json!({"origin": "comet"})),
+        ("20261227100002", json!({})),
+    ] {
+        let dir = artifact(&projects, ts);
+        let mut recovery = recovery;
+        recovery["state"] = json!("pending");
+        recovery["kind"] = json!("hijack");
+        recovery["hijack_id"] = json!(format!("h-{ts}"));
+        write_json(&dir.join("agent_meta.json"), json!({"name": ts}));
+        write_json(
+            &dir.join("done.json"),
+            json!({"outcome": "hijacked", "recovery": recovery}),
+        );
+    }
+    let index = rebuild(tmp.path(), &projects);
+    let indexed = query_agent_artifact_index_list(
+        &index,
+        &projects,
+        full_history_query(),
+        AgentArtifactScanOptionsWire::default(),
+    )
+    .unwrap()
+    .records;
+    let scanned = scan_agent_artifacts_list(
+        &projects,
+        AgentArtifactScanOptionsWire::default(),
+    )
+    .records;
+    for records in [indexed, scanned] {
+        let facts = |ts: &str| {
+            let recovery = records
+                .iter()
+                .find(|record| record.timestamp == ts)
+                .and_then(|record| record.done.as_ref()?.recovery.clone())
+                .unwrap();
+            assert_eq!(recovery.hijack_id, Some(format!("h-{ts}")));
+            (recovery.origin, recovery.restart_id)
+        };
+        assert_eq!(
+            facts("20261227100000"),
+            (Some("reboot".to_string()), Some("r-1".to_string()))
+        );
+        assert_eq!(facts("20261227100001"), (Some("comet".to_string()), None));
+        assert_eq!(facts("20261227100002"), (None, None));
+    }
+}
+
+#[test]
 fn compact_index_rows_carry_the_assigned_bead() {
     let tmp = tempdir().unwrap();
     let projects = tmp.path().join("projects");

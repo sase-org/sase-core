@@ -299,4 +299,11 @@ pub struct AgentRecoveryWire {
     pub successor: Option<String>,
     #[serde(default)]
     pub model_changed: Option<bool>,
+    /// Whose hijack it is. Absent means a person's. Read it with
+    /// [`crate::agent_hijack::agent_hijack_provenance`].
+    #[serde(default)]
+    pub origin: Option<String>,
+    /// The restart that made a reboot hold.
+    #[serde(default)]
+    pub restart_id: Option<String>,
 }

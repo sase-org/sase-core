@@ -15,6 +15,7 @@ pub mod execution;
 pub mod latch;
 mod ledger;
 pub mod occupant;
+pub mod origin;
 pub mod preview;
 pub mod reconcile;
 mod status;
@@ -65,6 +66,12 @@ pub use latch::{
 };
 pub use ledger::{advance_agent_hijack_record, AgentHijackLedgerError};
 pub use occupant::{agent_hijack_select_occupant, AgentHijackOccupantError};
+pub use origin::{
+    agent_hijack_provenance, AgentHijackInterruptedTurnWire,
+    AgentHijackOriginWire, AgentHijackProvenanceWire, HIJACK_ORIGIN_PERSON,
+    HIJACK_ORIGIN_REBOOT, HIJACK_ORIGIN_UNCERTAIN, HIJACK_SAVE_FAILED,
+    HIJACK_SAVE_VERIFIED,
+};
 pub use preview::{
     hijack_recovery_preview, AgentHijackPreviewError,
     AgentHijackRecoveryActionWire, AgentHijackRecoveryHeaderWire,

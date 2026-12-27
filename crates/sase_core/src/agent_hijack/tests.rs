@@ -1,6 +1,7 @@
 use super::agent_hijack_wire_schema_version;
 use super::eligibility::agent_hijack_eligibility;
-use super::ledger::advance_agent_hijack_record;
+use super::ledger::{advance_agent_hijack_record, AgentHijackLedgerError};
+use super::origin::*;
 use super::status::*;
 use super::wire::*;
 use crate::agent_auto_restart::AgentRecoveryWire;
@@ -161,6 +162,249 @@ fn legacy_hijack_records_default_new_latch_fields() {
     assert!(!record.forced);
     assert_eq!(record.owner_pid, None);
     assert_eq!(record.owner_identity, None);
+}
+
+fn reboot_hold(state: &str) -> AgentHijackRecordWire {
+    AgentHijackRecordWire {
+        origin: AgentHijackOriginWire::Reboot,
+        restart_id: Some("restart-1".to_owned()),
+        interrupted_turn: Some(AgentHijackInterruptedTurnWire {
+            turn_dir: "/artifacts/3".to_owned(),
+            artifacts_dir: "/artifacts/1".to_owned(),
+            pid: Some(42),
+            process_identity: Some("boot-1:99".to_owned()),
+            claim: Some("#4 | claim".to_owned()),
+            turn_phase: Some("finalizing".to_owned()),
+            finalizer_phase: Some("executing".to_owned()),
+        }),
+        ..record(state)
+    }
+}
+
+fn save(state: &str, reason: Option<&str>) -> AgentHijackEventWire {
+    AgentHijackEventWire {
+        at: Some("2026-12-27T15:00:00Z".to_owned()),
+        save_result: Some(AgentHijackSaveResultWire {
+            state: state.to_owned(),
+            reason: reason.map(str::to_owned),
+            checked_at: None,
+            snapshots: vec![AgentHijackSnapshotWire {
+                repo: "/ws".to_owned(),
+                reference: "snap-1".to_owned(),
+                fingerprint: "tree-1".to_owned(),
+                manifest: Some("/snapshots/1/manifest.json".to_owned()),
+            }],
+        }),
+        ..event(HIJACK_EVENT_RECORD_SAVE)
+    }
+}
+
+#[test]
+fn records_from_before_the_origin_field_are_personal() {
+    let legacy = r#"{"schema_version":1,"hijack_id":"old","agent_name":"agent.old","state":"held"}"#;
+    let old: AgentHijackRecordWire = serde_json::from_str(legacy).unwrap();
+    assert_eq!(old.origin, AgentHijackOriginWire::Person);
+    assert_eq!(old.restart_id, None);
+    assert_eq!(old.interrupted_turn, None);
+    assert_eq!(old.save_result, None);
+
+    let written = serde_json::to_value(&old).unwrap();
+    assert_eq!(written["origin"], "person");
+    let expired =
+        advance_agent_hijack_record(&old, &event(HIJACK_EVENT_EXPIRE)).unwrap();
+    assert_eq!(expired.origin, AgentHijackOriginWire::Person);
+
+    let null = legacy.replace("\"state\"", "\"origin\":null,\"state\"");
+    let null: AgentHijackRecordWire = serde_json::from_str(&null).unwrap();
+    assert_eq!(null.origin, AgentHijackOriginWire::Person);
+}
+
+#[test]
+fn an_unknown_origin_survives_a_rewrite() {
+    let foreign = r#"{"schema_version":1,"state":"held","origin":"comet","restart_id":"c-1"}"#;
+    let foreign: AgentHijackRecordWire = serde_json::from_str(foreign).unwrap();
+    let mut dismiss = event(HIJACK_EVENT_BEGIN_RESOLUTION);
+    dismiss.action = Some(HIJACK_ACTION_DISMISS.to_owned());
+    // A person can still settle it.
+    let resolving = advance_agent_hijack_record(&foreign, &dismiss).unwrap();
+    let written = serde_json::to_value(&resolving).unwrap();
+    assert_eq!(written["origin"], "comet");
+    assert_eq!(written["restart_id"], "c-1");
+}
+
+#[test]
+fn provenance_trusts_only_a_consistent_origin() {
+    let held_by = |origin, restart_id| {
+        let verdict = agent_hijack_provenance(origin, restart_id);
+        assert_eq!(
+            verdict.restart_id.is_some(),
+            verdict.held_by == HIJACK_ORIGIN_REBOOT
+        );
+        assert_eq!(
+            verdict.problem.is_some(),
+            verdict.held_by == HIJACK_ORIGIN_UNCERTAIN
+        );
+        verdict.held_by
+    };
+    assert_eq!(held_by(None, None), HIJACK_ORIGIN_PERSON);
+    assert_eq!(held_by(Some("person"), None), HIJACK_ORIGIN_PERSON);
+    assert_eq!(held_by(Some("person"), Some(" ")), HIJACK_ORIGIN_PERSON);
+    assert_eq!(held_by(Some("reboot"), Some("r-1")), HIJACK_ORIGIN_REBOOT);
+    for (origin, restart_id) in [
+        (Some("reboot"), None),
+        (Some("reboot"), Some("  ")),
+        (Some("person"), Some("r-1")),
+        (None, Some("r-1")),
+        (Some("comet"), Some("r-1")),
+        (Some("comet"), None),
+        (Some(""), None),
+        (Some("Reboot"), Some("r-1")),
+        (Some("uncertain"), Some("r-1")),
+    ] {
+        assert_eq!(
+            held_by(origin, restart_id),
+            HIJACK_ORIGIN_UNCERTAIN,
+            "{origin:?} {restart_id:?}"
+        );
+    }
+}
+
+#[test]
+fn a_new_hold_must_say_whose_it_is() {
+    let latch = AgentHijackEventWire {
+        owner_pid: Some(42),
+        owner_identity: Some("boot:123".to_owned()),
+        latched_at: Some(10_000),
+        ..event(HIJACK_EVENT_LATCH)
+    };
+    let with = |origin, restart_id: Option<&str>| AgentHijackRecordWire {
+        target_key: "target-1".to_owned(),
+        origin,
+        restart_id: restart_id.map(str::to_owned),
+        ..record(HIJACK_REQUESTED)
+    };
+    let begin = event(HIJACK_EVENT_BEGIN_STOP);
+    for start in [&begin, &latch] {
+        for refused in [
+            with(AgentHijackOriginWire::Reboot, None),
+            with(AgentHijackOriginWire::Reboot, Some(" ")),
+            with(AgentHijackOriginWire::Person, Some("restart-1")),
+            with(AgentHijackOriginWire::Other("comet".to_owned()), None),
+        ] {
+            assert!(matches!(
+                advance_agent_hijack_record(&refused, start),
+                Err(AgentHijackLedgerError::UncertainOrigin(_))
+            ));
+        }
+        for allowed in [
+            with(AgentHijackOriginWire::Person, None),
+            with(AgentHijackOriginWire::Reboot, Some("restart-1")),
+        ] {
+            assert!(advance_agent_hijack_record(&allowed, start).is_ok());
+        }
+    }
+}
+
+#[test]
+fn a_reboot_hold_keeps_its_evidence_through_every_transition() {
+    let requested = reboot_hold(HIJACK_REQUESTED);
+    let turn = requested.interrupted_turn.clone();
+    assert!(turn.as_ref().unwrap().was_finishing());
+    let mut resolve = event(HIJACK_EVENT_BEGIN_RESOLUTION);
+    resolve.action = Some(HIJACK_ACTION_CONTINUE.to_owned());
+    let mut current = requested;
+    for (step, state) in [
+        (event(HIJACK_EVENT_BEGIN_STOP), HIJACK_STOPPING),
+        (event(HIJACK_EVENT_STOP_BLOCKED), HIJACK_STOP_BLOCKED),
+        (event(HIJACK_EVENT_RETRY_STOP), HIJACK_STOPPING),
+        (save(HIJACK_SAVE_VERIFIED, None), HIJACK_STOPPING),
+        (event(HIJACK_EVENT_CONFIRMED_STOP), HIJACK_HELD),
+        (resolve.clone(), HIJACK_RESOLVING),
+        (event(HIJACK_EVENT_RESOLUTION_FAILED), HIJACK_HELD),
+        (resolve, HIJACK_RESOLVING),
+        (event(HIJACK_EVENT_COMPLETE_RESOLUTION), HIJACK_RESOLVED),
+    ] {
+        let revision = current.revision;
+        current = advance_agent_hijack_record(&current, &step).unwrap();
+        // The host stores the record as JSON between two transitions.
+        let stored = serde_json::to_string(&current).unwrap();
+        current = serde_json::from_str(&stored).unwrap();
+        assert_eq!(current.state, state);
+        assert_eq!(current.revision, revision + 1);
+        assert_eq!(current.origin, AgentHijackOriginWire::Reboot);
+        assert_eq!(current.restart_id.as_deref(), Some("restart-1"));
+        assert_eq!(current.interrupted_turn, turn);
+    }
+    let saved = current.save_result.unwrap();
+    assert_eq!(saved.state, HIJACK_SAVE_VERIFIED);
+    assert_eq!(saved.checked_at.as_deref(), Some("2026-12-27T15:00:00Z"));
+    assert_eq!(
+        saved.snapshots[0].manifest.as_deref(),
+        Some("/snapshots/1/manifest.json")
+    );
+}
+
+#[test]
+fn a_save_result_is_recorded_apart_from_the_stop() {
+    let held = reboot_hold(HIJACK_HELD);
+    let failed = advance_agent_hijack_record(
+        &held,
+        &save(HIJACK_SAVE_FAILED, Some("the pack is corrupt")),
+    )
+    .unwrap();
+    // Custody stays, and a failed save is not a failed stop.
+    assert_eq!(failed.state, HIJACK_HELD);
+    assert_eq!(failed.error, None);
+    let result = failed.save_result.clone().unwrap();
+    assert_eq!(result.reason.as_deref(), Some("the pack is corrupt"));
+    assert_eq!(result.snapshots.len(), 1);
+
+    let retried =
+        advance_agent_hijack_record(&failed, &save(HIJACK_SAVE_VERIFIED, None))
+            .unwrap();
+    assert_eq!(retried.save_result.unwrap().reason, None);
+}
+
+#[test]
+fn a_save_result_that_misleads_is_refused() {
+    let held = reboot_hold(HIJACK_HELD);
+    let mut missing = save(HIJACK_SAVE_VERIFIED, None);
+    missing.save_result = None;
+    for refused in [
+        missing,
+        save(HIJACK_SAVE_FAILED, None),
+        save(HIJACK_SAVE_FAILED, Some("  ")),
+        save(HIJACK_SAVE_VERIFIED, Some("the pack is corrupt")),
+        save("maybe", None),
+    ] {
+        assert!(matches!(
+            advance_agent_hijack_record(&held, &refused),
+            Err(AgentHijackLedgerError::InvalidSaveResult(_))
+        ));
+    }
+    let good = save(HIJACK_SAVE_VERIFIED, None);
+    let mut unbound = reboot_hold(HIJACK_HELD);
+    unbound.restart_id = None;
+    for not_a_reboot_hold in [record(HIJACK_HELD), unbound] {
+        assert!(matches!(
+            advance_agent_hijack_record(&not_a_reboot_hold, &good),
+            Err(AgentHijackLedgerError::InvalidSaveResult(_))
+        ));
+    }
+    for state in [
+        HIJACK_REQUESTED,
+        HIJACK_LATCHED,
+        HIJACK_STOP_BLOCKED,
+        HIJACK_RESOLVING,
+        HIJACK_RESOLVED,
+        HIJACK_DISMISSED,
+        HIJACK_EXPIRED,
+    ] {
+        assert!(matches!(
+            advance_agent_hijack_record(&reboot_hold(state), &good),
+            Err(AgentHijackLedgerError::IllegalTransition { .. })
+        ));
+    }
 }
 
 fn resolution(state: &str, action: &str) -> AgentHijackRecordWire {

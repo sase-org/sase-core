@@ -13,6 +13,7 @@ use sase_core::agent_hijack::{
     agent_hijack_eligibility_wire_schema_version as core_eligibility_version,
     agent_hijack_escalation_target as core_escalation,
     agent_hijack_latch_observe as core_latch_observe,
+    agent_hijack_provenance as core_provenance,
     agent_hijack_select_occupant as core_select_occupant,
     agent_hijack_status_for_done_marker as core_done_status,
     agent_hijack_wire_schema_version as core_wire_version,
@@ -74,6 +75,18 @@ fn py_advance_agent_hijack_record<'py>(
     let updated = core_advance_record(&record, &event)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     serialize_to_py(py, &updated)
+}
+
+/// Decide whose hold a record, done marker or list row describes.
+#[pyfunction]
+#[pyo3(name = "agent_hijack_provenance")]
+#[pyo3(signature = (origin = None, restart_id = None))]
+fn py_agent_hijack_provenance(
+    py: Python<'_>,
+    origin: Option<&str>,
+    restart_id: Option<&str>,
+) -> PyResult<PyObject> {
+    serialize_to_py(py, &core_provenance(origin, restart_id))
 }
 
 /// Return the Agent Hijack latch facts/decision schema version.
@@ -515,6 +528,8 @@ pub(crate) fn register_agent_hijack(
         py_advance_agent_hijack_record,
         module
     )?)?;
+    module
+        .add_function(wrap_pyfunction!(py_agent_hijack_provenance, module)?)?;
     module.add_function(wrap_pyfunction!(
         py_agent_hijack_latch_wire_schema_version,
         module

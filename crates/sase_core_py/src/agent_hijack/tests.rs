@@ -216,6 +216,93 @@ fn continuation_binding_builds_prompt() {
 }
 
 #[test]
+fn reboot_hold_round_trips_from_the_ledger_to_the_prompt() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        register_agent_hijack(&module).unwrap();
+        assert!(module.getattr("agent_hijack_provenance").is_ok());
+
+        let turn = json!({
+            "turn_dir": "/artifacts/3",
+            "artifacts_dir": "/artifacts/1",
+            "pid": 42,
+            "process_identity": "boot-1:99",
+            "claim": null,
+            "turn_phase": "finalizing",
+            "finalizer_phase": null,
+        });
+        let record = dict(
+            py,
+            json!({
+                "schema_version": 1,
+                "state": "stopping",
+                "revision": 1,
+                "origin": "reboot",
+                "restart_id": "restart-1",
+                "interrupted_turn": turn,
+            }),
+        );
+        let event = dict(
+            py,
+            json!({
+                "event": "record_save",
+                "save_result": {
+                    "state": "failed",
+                    "reason": "the pack is corrupt",
+                },
+            }),
+        );
+        let updated =
+            py_advance_agent_hijack_record(py, &record, &event).unwrap();
+        let value = py_to_json_value(updated.bind(py)).unwrap();
+        assert_eq!(value["state"], json!("stopping"));
+        assert_eq!(value["revision"], json!(2));
+        assert_eq!(value["origin"], json!("reboot"));
+        assert_eq!(value["restart_id"], json!("restart-1"));
+        assert_eq!(value["interrupted_turn"], turn);
+        assert_eq!(
+            value["save_result"]["reason"],
+            json!("the pack is corrupt")
+        );
+
+        let held_by = |value: &serde_json::Value| {
+            let verdict = py_agent_hijack_provenance(
+                py,
+                value["origin"].as_str(),
+                value["restart_id"].as_str(),
+            )
+            .unwrap();
+            py_to_json_value(verdict.bind(py)).unwrap()["held_by"].clone()
+        };
+        assert_eq!(held_by(&value), json!("reboot"));
+        assert_eq!(held_by(&json!({})), json!("person"));
+        assert_eq!(held_by(&json!({"origin": "reboot"})), json!("uncertain"));
+
+        let mut request = continuation_request();
+        for field in ["origin", "restart_id", "interrupted_turn", "save_result"]
+        {
+            request[field] = value[field].clone();
+        }
+        let prompt =
+            py_agent_hijack_continuation_prompt(py, &dict(py, request))
+                .unwrap();
+        let prompt = py_to_json_value(prompt.bind(py)).unwrap();
+        let prompt = prompt.as_str().unwrap();
+        assert!(prompt.contains("**Restart continuation.**"));
+        assert!(prompt.contains("a commit may be half done"));
+        assert!(prompt.contains("snapshot: the pack is corrupt"));
+
+        let unbound = dict(
+            py,
+            json!({"schema_version": 1, "state": "requested", "origin": "reboot"}),
+        );
+        let begin = dict(py, json!({"event": "begin_stop"}));
+        assert!(py_advance_agent_hijack_record(py, &unbound, &begin).is_err());
+    });
+}
+
+#[test]
 fn strip_binding_preserves_fenced_model() {
     assert_eq!(
         py_strip_hijack_launch_directives(

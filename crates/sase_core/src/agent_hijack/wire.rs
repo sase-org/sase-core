@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::origin::{AgentHijackInterruptedTurnWire, AgentHijackOriginWire};
+
 /// Ledger record schema version. Records already on disk keep advancing:
 /// every field added after v1 carries `#[serde(default)]`.
 pub const AGENT_HIJACK_WIRE_SCHEMA_VERSION: u32 = 1;
@@ -45,6 +47,8 @@ pub const HIJACK_EVENT_RECORD_LAUNCH: &str = "record_launch";
 pub const HIJACK_EVENT_COMPLETE_RESOLUTION: &str = "complete_resolution";
 pub const HIJACK_EVENT_RESOLUTION_FAILED: &str = "resolution_failed";
 pub const HIJACK_EVENT_EXPIRE: &str = "expire";
+/// Records whether the work of a reboot hold was saved. Keeps the state.
+pub const HIJACK_EVENT_RECORD_SAVE: &str = "record_save";
 
 /// Decision modes returned by [`crate::agent_hijack::agent_hijack_decide`].
 pub const HIJACK_DECISION_IMMEDIATE: &str = "immediate";
@@ -138,6 +142,27 @@ pub struct AgentHijackSnapshotWire {
     pub reference: String,
     #[serde(default)]
     pub fingerprint: String,
+    /// Where the snapshot's manifest is, for reading it back.
+    #[serde(default)]
+    pub manifest: Option<String>,
+}
+
+/// Whether the work of a reboot hold was saved and read back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentHijackSaveResultWire {
+    /// `verified` or `failed`.
+    #[serde(default)]
+    pub state: String,
+    /// Why the save failed. Set exactly when `state` is `failed`.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// Set by the ledger.
+    #[serde(default)]
+    pub checked_at: Option<String>,
+    /// The snapshots that were read back and matched. A failed save keeps the
+    /// ones that did, and a save without changes has none.
+    #[serde(default)]
+    pub snapshots: Vec<AgentHijackSnapshotWire>,
 }
 
 /// A staged follow-up suppressed when a latch wins at a safe boundary.
@@ -284,6 +309,19 @@ pub struct AgentHijackRecordWire {
     pub owner_pid: Option<i64>,
     #[serde(default)]
     pub owner_identity: Option<String>,
+    /// Who asked for the hold. No event changes it, `restart_id` or
+    /// `interrupted_turn`. Read it with
+    /// [`crate::agent_hijack::agent_hijack_provenance`].
+    #[serde(default)]
+    pub origin: AgentHijackOriginWire,
+    /// The restart that made a reboot hold.
+    #[serde(default)]
+    pub restart_id: Option<String>,
+    #[serde(default)]
+    pub interrupted_turn: Option<AgentHijackInterruptedTurnWire>,
+    /// The newest attempt to save the work. Absent means none ended yet.
+    #[serde(default)]
+    pub save_result: Option<AgentHijackSaveResultWire>,
 }
 
 /// Event payload consumed by [`crate::agent_hijack::advance_agent_hijack_record`].
@@ -338,6 +376,8 @@ pub struct AgentHijackEventWire {
     pub owner_pid: Option<i64>,
     #[serde(default)]
     pub owner_identity: Option<String>,
+    #[serde(default)]
+    pub save_result: Option<AgentHijackSaveResultWire>,
 }
 
 /// Facts needed to decide whether a running row supports v1 hijack.

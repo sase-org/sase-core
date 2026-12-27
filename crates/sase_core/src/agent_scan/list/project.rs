@@ -391,6 +391,8 @@ fn project_recovery(
         updated_at: recovery.updated_at.clone(),
         episode_id: recovery.episode_id.clone(),
         hijack_id: recovery.hijack_id.clone(),
+        origin: recovery.origin.clone(),
+        restart_id: recovery.restart_id.clone(),
     }
 }
 

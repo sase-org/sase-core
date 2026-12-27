@@ -2918,6 +2918,8 @@ fn coerce_recovery(value: Option<&Value>) -> Option<AgentRecoveryWire> {
         action: coerce_str(obj.get("action")),
         successor: coerce_str(obj.get("successor")),
         model_changed: obj.get("model_changed").and_then(Value::as_bool),
+        origin: coerce_str(obj.get("origin")),
+        restart_id: coerce_str(obj.get("restart_id")),
     })
 }
 
