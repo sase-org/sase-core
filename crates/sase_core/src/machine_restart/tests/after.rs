@@ -345,6 +345,47 @@ fn a_repeated_restart_holds_everything_that_would_come_back() {
 }
 
 #[test]
+fn an_agent_that_was_left_to_the_user_stays_there() {
+    for repeated in [false, true] {
+        let left = |facts: RestartAgentFactsWire| RestartAgentFactsWire {
+            left_to_user: true,
+            ..facts
+        };
+        let answers = machine_restart_after(&RestartAfterRequestWire {
+            repeated,
+            continue_after_unplanned: true,
+            ..request(vec![
+                left(dead(waiting("waiting"))),
+                left(paused(working("paused"), true)),
+                left(dead(command("command"))),
+                left(dead(finishing("committing"))),
+                // What happened to it since then counts first.
+                left(dead(stopped(waiting("stopped")))),
+                left(dead(canceled(waiting("canceled")))),
+                left(working("continued-by-hand")),
+            ])
+        })
+        .unwrap();
+        let seen: Vec<_> = answers
+            .iter()
+            .map(|answer| (answer.verdict, answer.how, answer.reason))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (After::Hold, Some(How::Start), Reason::LeftToUser),
+                (After::Hold, Some(How::Continue), Reason::LeftToUser),
+                (After::Hold, Some(How::HandOver), Reason::LeftToUser),
+                (After::Hold, Some(How::Continue), Reason::Finishing),
+                (After::StayStopped, None, Reason::StopRequested),
+                (After::StayStopped, None, Reason::BeadCanceled),
+                (After::Unchanged, None, Reason::StillRunning),
+            ]
+        );
+    }
+}
+
+#[test]
 fn an_unreadable_fact_never_starts_anything() {
     let mut rows: Vec<(RestartAgentFactsWire, RestartFactWire)> = Vec::new();
     for facts in [

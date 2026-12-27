@@ -22,6 +22,7 @@ fn agent(key: &str, work: RestartWorkWire) -> RestartAgentFactsWire {
         stop_requested: Some(false),
         bead_canceled: Some(false),
         pause: RestartPauseWire::NotPaused,
+        left_to_user: false,
         continue_agreed: None,
         work_saved: None,
         started: None,

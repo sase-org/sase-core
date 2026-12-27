@@ -86,6 +86,10 @@ pub struct RestartAgentFactsWire {
     pub bead_canceled: Option<bool>,
     #[serde(default)]
     pub pause: RestartPauseWire,
+    /// An earlier restart put it on hold or listed it for the user, and nobody
+    /// continued it since. The host knows this from its own records.
+    #[serde(default)]
+    pub left_to_user: bool,
     /// For a restart's pause: the user agreed in `sase reboot` that this agent
     /// continues by itself.
     #[serde(default)]

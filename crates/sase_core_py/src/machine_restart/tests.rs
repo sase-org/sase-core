@@ -152,6 +152,25 @@ fn the_preview_binding_judges_agents() {
 }
 
 #[test]
+fn an_agent_left_to_the_user_is_held_again() {
+    with_module(|py, module| {
+        let mut agent = waiting_agent();
+        agent["left_to_user"] = json!(true);
+        let request = json!({
+            "current_boot_id": "boot-new",
+            "ended_boot_ids": ["boot-old"],
+            "repeated": false,
+            "agents": [agent],
+        });
+        let verdicts =
+            call(py, module, "machine_restart_after", &[request]).unwrap();
+        assert_eq!(verdicts[0]["verdict"], "hold");
+        assert_eq!(verdicts[0]["how"], "start");
+        assert_eq!(verdicts[0]["reason"], "left_to_user");
+    });
+}
+
+#[test]
 fn bad_requests_raise_value_error() {
     with_module(|py, module| {
         let refused = |name: &str, args: &[Value], text: &str| {

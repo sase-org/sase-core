@@ -40,6 +40,8 @@ pub enum RestartReasonWire {
     /// Nothing was saved that could start it again.
     NoSavedStart,
     WorkNotSaved,
+    /// An earlier restart left it to the user, who has not continued it.
+    LeftToUser,
     /// The machine restarted again right after a recovery.
     RepeatedRestart,
     /// The host could not read `missing_fact`.

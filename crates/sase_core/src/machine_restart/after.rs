@@ -118,14 +118,13 @@ pub fn machine_restart_after(
             let mut answer = judged.unwrap_or_else(|fact| {
                 NeedsUser.because(Reason::MissingFact, missing_fact_text(fact))
             });
-            if request.repeated && answer.verdict.how().is_some() {
-                answer = Answer {
-                    how: answer.verdict.how(),
-                    ..Hold.because(
-                        Reason::RepeatedRestart,
-                        "is on hold because the machine restarted again so soon",
-                    )
-                };
+            if let Some(how) = answer.verdict.how() {
+                if let Some(held) = hold_back(request, agent) {
+                    answer = Answer {
+                        how: Some(how),
+                        ..held
+                    };
+                }
             }
             RestartAfterVerdictWire {
                 key: agent.key.clone(),
@@ -171,6 +170,25 @@ impl RestartAfterWire {
             text,
         }
     }
+}
+
+/// Why an agent that could come back by itself is held for the user anyway.
+fn hold_back(
+    request: &RestartAfterRequestWire,
+    agent: &RestartAgentFactsWire,
+) -> Option<Answer> {
+    if agent.left_to_user {
+        return Some(Hold.because(
+            Reason::LeftToUser,
+            "still waits for you since an earlier restart",
+        ));
+    }
+    request.repeated.then(|| {
+        Hold.because(
+            Reason::RepeatedRestart,
+            "is on hold because the machine restarted again so soon",
+        )
+    })
 }
 
 /// Keep an agent that had started work until the user continues it.
