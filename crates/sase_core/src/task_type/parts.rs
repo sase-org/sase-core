@@ -11,6 +11,10 @@
 //! info string follows the opening fence directly and may itself start with
 //! backticks, so an opener can fit closers of several lengths. The reading
 //! that leaves the fewest fence lines unmatched wins, then the longest fence.
+//!
+//! An info string can also hold a run as long as the opening one, and then the
+//! line looks like prose that starts with an inline code span. It opens a block
+//! only when that leaves fewer fence lines unmatched than reading it as prose.
 
 const MIN_FENCE_LEN: usize = 3;
 
@@ -27,6 +31,8 @@ struct Fence<'a> {
     indent: &'a str,
     ticks: usize,
     info: &'a str,
+    /// An equal run follows on the line, so this may be an inline code span.
+    maybe_span: bool,
 }
 
 /// Split `value` into `(heading, text)` parts, in order.
@@ -82,14 +88,11 @@ fn fence(line: &str) -> Option<Fence<'_>> {
     let body = line.trim_start_matches(' ');
     let info = body.trim_start_matches('`');
     let ticks = body.len() - info.len();
-    // An equal run later on the line closes an inline code span instead.
-    if ticks < MIN_FENCE_LEN || backtick_runs(info).any(|run| run == ticks) {
-        return None;
-    }
-    Some(Fence {
+    (ticks >= MIN_FENCE_LEN).then(|| Fence {
         indent: &line[..line.len() - body.len()],
         ticks,
         info,
+        maybe_span: backtick_runs(info).any(|run| run == ticks),
     })
 }
 
@@ -138,16 +141,21 @@ fn headings<'a>(lines: &[Line<'a>]) -> Vec<(usize, &'a str)> {
     let mut best = vec![(0, lines.len()); lines.len() + 1];
     for index in (1..lines.len()).rev() {
         let mut choice = (best[index + 1].0, index + 1);
-        if heading(lines, index).is_none() {
+        let fence = lines[index].fence.as_ref();
+        if let Some(open) = fence.filter(|_| heading(lines, index).is_none()) {
             // Prose can start with backticks when more follow on the line.
-            let unmatched = lines[index]
-                .fence
-                .as_ref()
-                .is_some_and(|fence| !fence.info.contains('`'));
-            choice.0 += usize::from(unmatched);
-            for closer in closers(lines, index) {
-                if best[closer + 1].0 <= choice.0 {
-                    choice = (best[closer + 1].0, closer + 1);
+            choice.0 += usize::from(!open.info.contains('`'));
+            // Of equally good closers, the last one has the longest fence.
+            let block = closers(lines, index)
+                .into_iter()
+                .map(|closer| (best[closer + 1].0, closer + 1))
+                .reduce(
+                    |kept, next| if next.0 <= kept.0 { next } else { kept },
+                );
+            if let Some(block) = block {
+                // On a tie, only a possible inline span stays prose.
+                if block.0 + usize::from(open.maybe_span) <= choice.0 {
+                    choice = block;
                 }
             }
         }
@@ -296,7 +304,19 @@ mod tests {
         let decoy = "a\n\nNotes:\n- x";
         let nested = "````md\n```\na\n```\n\nNotes:\n````\n\nNotes:";
         for body in [decoy, nested, "", "\n\nNotes:", "```\n\nNotes:\n```"] {
-            for info in ["", "sh", "sh:", "x`y", "`", "`x", "```"] {
+            for info in [
+                "",
+                "sh",
+                "sh:",
+                "x`y",
+                "`",
+                "`x",
+                "```",
+                "foo```bar",
+                "foo```bar```",
+                "`x````y",
+                "a````b`````c",
+            ] {
                 for indent in ["", "  ", "    "] {
                     let block = code(indent, info, body);
                     let adjacent = format!("{block}\n{block}");
@@ -346,6 +366,80 @@ mod tests {
     }
 
     #[test]
+    fn a_language_that_looks_like_an_inline_span_still_opens_a_block() {
+        let body = "bar a\n\nNotes: b\n\nNotes:\n- decoy\n";
+        for info in ["sh", "`x", "x`y", "foo```bar"] {
+            for indent in ["", "  "] {
+                let block = code(indent, info, body);
+                assert_round_trip(vec![
+                    (None, "Line up the badges"),
+                    (Some("Notes"), &format!("- Look\n{block}")),
+                    (Some("The Goal"), "- One line"),
+                ]);
+                // Adjacent blocks, and sections without text around them.
+                assert_round_trip(vec![
+                    (None, "Line up the badges"),
+                    (Some("Notes"), ""),
+                    (Some("The Goal"), &format!("{block}\n{block}\n{block}")),
+                    (Some("Later"), ""),
+                    (Some("Last"), &block),
+                ]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_inline_span_stays_prose_above_another_block() {
+        let block = "a\n\nNotes:\n- decoy";
+        for prose in ["```make``` runs it", "````a```` and ```b```"] {
+            for info in ["", "sh", "`x", "foo```bar"] {
+                for (above, below) in [("", ""), ("", "  "), ("  ", "")] {
+                    let text =
+                        format!("{above}{prose}\n{}", code(below, info, block));
+                    assert_round_trip(vec![
+                        (None, "Title"),
+                        (Some("The Goal"), &text),
+                        (Some("Notes"), "- real"),
+                    ]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_possible_span_needs_a_closer_that_fits() {
+        // No closer, one at another indent, one too long, and one no longer
+        // than a run in the body: each leaves the line prose.
+        for text in [
+            "```foo```bar\nnever closed",
+            "```foo```bar\nclosed deeper\n  ```",
+            "```foo```bar\ntoo long\n````",
+            "```foo```bar\na ``` run\n```",
+        ] {
+            assert_round_trip(vec![
+                (None, "Title"),
+                (Some("Notes"), text),
+                (Some("The Goal"), "- real"),
+            ]);
+        }
+    }
+
+    #[test]
+    fn a_possible_span_is_prose_when_both_readings_fit() {
+        // Either reading leaves one fence unmatched: `sh` when the first line
+        // opens a block, and the last line when it does not.
+        let rest = "````\n```sh\n````\nx\n````";
+        let split = |first: &str| {
+            let value =
+                format!("Title\n\nNotes:\n{first}\n\nThe Goal:\n{rest}");
+            split_headed(&value).len()
+        };
+        assert_eq!(split("````foo````bar"), 3);
+        // This one is no inline span, so the block wins and hides the heading.
+        assert_eq!(split("````foo```bar"), 2);
+    }
+
+    #[test]
     fn every_mix_of_rows_splits_as_it_was_joined() {
         let rows = [
             "- note".to_string(),
@@ -359,6 +453,7 @@ mod tests {
             code("  ", "x`y", "a\n\nThe Goal:"),
             code("", "`x", "a\n\nThe Goal:"),
             code("", "```", "````\n\nThe Goal:"),
+            code("", "foo```bar", "a\n\nThe Goal:"),
         ];
         for first in &rows {
             for second in &rows {
