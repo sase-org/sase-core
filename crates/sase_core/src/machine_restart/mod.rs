@@ -3,6 +3,7 @@
 //! [`before`] says what a planned restart will do to each agent, [`after`]
 //! says what to do with each agent once the machine is back, and [`record`]
 //! with [`boot`] and [`transition`] keep the durable account of one restart.
+//! [`claims`] and [`epic`] say what everybody else has to leave alone.
 //!
 //! Nothing here reads a file, a clock or a process. The host collects
 //! [`facts`], asks, and carries out the answer. A fact it could not read
@@ -11,6 +12,8 @@
 mod after;
 mod before;
 mod boot;
+mod claims;
+mod epic;
 mod error;
 mod facts;
 mod reason;
@@ -31,6 +34,14 @@ pub use before::{
 pub use boot::{
     machine_restart_boot, RestartBootOutcomeWire, RestartBootRequestWire,
     RestartBootWire, REPEATED_RESTART_SECONDS,
+};
+pub use claims::{
+    machine_restart_claims, RestartClaimFactsWire, RestartClaimOwnerWire,
+    RestartClaimsRequestWire,
+};
+pub use epic::{
+    machine_restart_epic_hold, RestartEpicHoldWire, RestartEpicWaiter,
+    RestartHistoryWire,
 };
 pub use error::MachineRestartError;
 pub use facts::{

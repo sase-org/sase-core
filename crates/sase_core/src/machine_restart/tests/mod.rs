@@ -2,6 +2,8 @@
 
 mod after;
 mod before;
+mod claims;
+mod epic;
 mod record;
 
 use super::*;
@@ -128,6 +130,23 @@ fn paused(facts: RestartAgentFactsWire, agreed: bool) -> RestartAgentFactsWire {
         continue_agreed: Some(agreed),
         work_saved: Some(true),
         ..dead(facts)
+    }
+}
+
+/// Someone's row in a restart record.
+fn row(state: RestartAgentStateWire) -> RestartAgentRecordWire {
+    RestartAgentRecordWire {
+        name: None,
+        state,
+        before: None,
+        after: None,
+        how: None,
+        reason: RestartReasonWire::NotStarted,
+        text: String::new(),
+        note: None,
+        launch_id: None,
+        launches: 0,
+        updated_at: NOW,
     }
 }
 

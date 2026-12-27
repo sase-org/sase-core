@@ -350,6 +350,29 @@ fn zombie_plan_binding_round_trips_relaunch_in_flight() {
 }
 
 #[test]
+fn epic_rearm_binding_reads_the_restart_account() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let evaluate = module.getattr("epic_rearm_evaluate").unwrap();
+        let mut request = epic_rearm_request();
+        request["restarts"] = json!({
+            "recovers": true,
+            "scan_complete": true,
+            "handled_boot_ids": ["boot-old"],
+            "records": [],
+        });
+        let request_obj = json_value_to_py(py, &request).unwrap();
+        let result = evaluate.call1((request_obj,)).unwrap();
+        let value = py_to_json_value(&result).unwrap();
+        assert_eq!(value["verdicts"][1]["action"], json!("skip"));
+        assert_eq!(value["verdicts"][1]["reason"], json!("left_to_restart"));
+        assert_eq!(value["counts"]["epic_left_to_restart"], json!(1));
+    });
+}
+
+#[test]
 fn epic_rearm_binding_rejects_bad_requests() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {

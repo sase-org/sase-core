@@ -26,11 +26,21 @@
 //!    guard mode makes none.
 //! 7. `same_boot`: it died in the current boot (a crash).
 //! 8. `previous_boot`: it died with a previous boot, so it is re-armable.
+//!
+//! A restart brings the waiting agents of an epic back one by one. The re-arm
+//! is the fallback for those that it cannot start in place, so an epic with
+//! re-armable slots still waits or stays down when
+//! [`machine_restart_epic_hold`] says so.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::machine_restart::{
+    machine_restart_epic_hold, MachineRestartError, RestartEpicHoldWire,
+    RestartEpicWaiter, RestartHistoryWire,
+};
 
 pub const EPIC_REARM_WIRE_SCHEMA_VERSION: u32 = 1;
 
@@ -137,6 +147,12 @@ pub enum EpicRearmEpicReasonWire {
     NoPreviousBootWaiters,
     PreCutoff,
     AlreadyRearmed,
+    /// Bringing agents back after a restart is switched off.
+    RecoveryOff,
+    /// A restart still decides about agents of the epic. Ask again later.
+    RestartActive,
+    /// A restart brought agents of the epic back, or left them to the user.
+    LeftToRestart,
     LiveOwner,
     UnknownLiveness,
     Eligible,
@@ -144,7 +160,7 @@ pub enum EpicRearmEpicReasonWire {
 
 impl EpicRearmEpicReasonWire {
     /// Every epic reason, in precedence order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::NoBootId,
         Self::EpicClosed,
         Self::EpicUnknown,
@@ -153,6 +169,9 @@ impl EpicRearmEpicReasonWire {
         Self::NoPreviousBootWaiters,
         Self::PreCutoff,
         Self::AlreadyRearmed,
+        Self::RecoveryOff,
+        Self::RestartActive,
+        Self::LeftToRestart,
         Self::LiveOwner,
         Self::UnknownLiveness,
         Self::Eligible,
@@ -169,6 +188,9 @@ impl EpicRearmEpicReasonWire {
             Self::NoPreviousBootWaiters => "no_previous_boot_waiters",
             Self::PreCutoff => "pre_cutoff",
             Self::AlreadyRearmed => "already_rearmed",
+            Self::RecoveryOff => "recovery_off",
+            Self::RestartActive => "restart_active",
+            Self::LeftToRestart => "left_to_restart",
             Self::LiveOwner => "live_owner",
             Self::UnknownLiveness => "unknown_liveness",
             Self::Eligible => "eligible",
@@ -178,6 +200,16 @@ impl EpicRearmEpicReasonWire {
     /// The key this reason uses in [`EpicRearmReportWire::counts`].
     pub fn count_key(self) -> String {
         format!("epic_{}", self.as_str())
+    }
+}
+
+impl From<RestartEpicHoldWire> for EpicRearmEpicReasonWire {
+    fn from(hold: RestartEpicHoldWire) -> Self {
+        match hold {
+            RestartEpicHoldWire::RecoveryOff => Self::RecoveryOff,
+            RestartEpicHoldWire::RestartActive => Self::RestartActive,
+            RestartEpicHoldWire::LeftToRestart => Self::LeftToRestart,
+        }
     }
 }
 
@@ -274,6 +306,9 @@ pub struct EpicRearmSlotFactsWire {
     /// A post-cutoff pass saw this runner alive (`cutoff_basis = observed`).
     #[serde(default)]
     pub observed_alive_after_cutoff: bool,
+    /// Its key in the restart records, if a restart knows it.
+    #[serde(default)]
+    pub restart_key: Option<String>,
 }
 
 /// One epic's facts.
@@ -293,6 +328,10 @@ pub struct EpicRearmEpicFactsWire {
     pub already_rearmed: bool,
     #[serde(default)]
     pub slots: Vec<EpicRearmSlotFactsWire>,
+    /// Every agent of the epic that a restart record names, session members
+    /// and agents without a slot included.
+    #[serde(default)]
+    pub restart_keys: Vec<String>,
 }
 
 /// One evaluation request.
@@ -309,6 +348,10 @@ pub struct EpicRearmInputWire {
     /// The execution-time recheck. Ignores the cutoff and `already_rearmed`.
     #[serde(default)]
     pub guard: bool,
+    /// The host's account of its restarts. `None` means that it never kept
+    /// one, so no restart brings any agent back.
+    #[serde(default)]
+    pub restarts: Option<RestartHistoryWire>,
     #[serde(default)]
     pub epics: Vec<EpicRearmEpicFactsWire>,
 }
@@ -369,6 +412,8 @@ pub enum EpicRearmError {
         "unsupported epic re-arm schema_version {found} (expected {expected})"
     )]
     UnsupportedSchema { found: u32, expected: u32 },
+    #[error(transparent)]
+    Restart(#[from] MachineRestartError),
 }
 
 fn default_schema_version() -> u32 {
@@ -485,12 +530,36 @@ fn skip_verdict(
     }
 }
 
+/// What the restarts of the machine say about re-arming `epic`.
+fn restart_hold(
+    input: &EpicRearmInputWire,
+    epic: &EpicRearmEpicFactsWire,
+    classes: &[SlotClass<'_>],
+) -> Result<Option<EpicRearmEpicReasonWire>, EpicRearmError> {
+    let Some(history) = &input.restarts else {
+        return Ok(None);
+    };
+    let waiters: Vec<RestartEpicWaiter<'_>> = classes
+        .iter()
+        .filter(|class| class.reason == EpicRearmSlotReasonWire::PreviousBoot)
+        .map(|class| RestartEpicWaiter {
+            boot_id: class.slot.identity_boot_id.as_deref().unwrap_or(""),
+            key: non_empty(class.slot.restart_key.as_deref()),
+        })
+        .collect();
+    let hold =
+        machine_restart_epic_hold(history, &epic.restart_keys, &waiters)?;
+    Ok(hold.map(Into::into))
+}
+
+type EpicVerdict = (EpicRearmVerdictWire, Vec<EpicRearmSlotReasonWire>);
+
 /// The verdict for one epic plus the reasons of its classified slots.
 fn evaluate_epic(
     input: &EpicRearmInputWire,
     current_boot_id: Option<&str>,
     epic: &EpicRearmEpicFactsWire,
-) -> (EpicRearmVerdictWire, Vec<EpicRearmSlotReasonWire>) {
+) -> Result<EpicVerdict, EpicRearmError> {
     use EpicRearmEpicReasonWire as Reason;
     use EpicRearmSlotReasonWire as SlotReason;
     let skip = |reason| {
@@ -500,7 +569,7 @@ fn evaluate_epic(
             reason,
             land_agent(&epic.slots),
         );
-        (verdict, Vec::new())
+        Ok((verdict, Vec::new()))
     };
 
     let Some(current_boot_id) = current_boot_id else {
@@ -551,6 +620,8 @@ fn evaluate_epic(
         }
     } else if epic.already_rearmed && !input.guard {
         Reason::AlreadyRearmed
+    } else if let Some(hold) = restart_hold(input, epic, &classes)? {
+        hold
     } else if !live_slots.is_empty() {
         Reason::LiveOwner
     } else if has(SlotReason::UnknownLiveness) {
@@ -596,7 +667,7 @@ fn evaluate_epic(
         slot_skips,
     };
     let slot_reasons = classes.iter().map(|class| class.reason).collect();
-    (verdict, slot_reasons)
+    Ok((verdict, slot_reasons))
 }
 
 fn empty_counts() -> BTreeMap<String, u64> {
@@ -641,7 +712,7 @@ pub fn evaluate_epic_rearm(
     let mut verdicts = Vec::with_capacity(groups.len());
     for ((project_id, epic_id), facts) in groups {
         let (verdict, slot_reasons) = match facts.as_slice() {
-            [epic] => evaluate_epic(input, current_boot_id, epic),
+            [epic] => evaluate_epic(input, current_boot_id, epic)?,
             _ => {
                 let reason = if current_boot_id.is_none() {
                     EpicRearmEpicReasonWire::NoBootId

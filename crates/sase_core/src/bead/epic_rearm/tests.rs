@@ -55,6 +55,7 @@ fn request(epics: Vec<EpicRearmEpicFactsWire>) -> EpicRearmInputWire {
         current_boot_id: NOW_BOOT.to_string(),
         cutoff: Some(CUTOFF),
         guard: false,
+        restarts: None,
         epics,
     }
 }
@@ -764,4 +765,89 @@ fn wire_round_trips_and_rejects_unknown_fields() {
     assert_eq!(value["verdicts"][0]["reason"], "eligible");
     let parsed: EpicRearmReportWire = serde_json::from_value(value).unwrap();
     assert_eq!(parsed, report);
+}
+
+/// The account of a machine whose old boot was handled without a word about
+/// the epic, so that no waiter from it may be relaunched.
+fn passed_over() -> RestartHistoryWire {
+    RestartHistoryWire {
+        recovers: true,
+        scan_complete: true,
+        handled_boot_ids: vec![OLD_BOOT.to_string()],
+        records: vec![],
+    }
+}
+
+#[test]
+fn a_restart_keeps_an_eligible_epic_down_in_both_modes() {
+    let off = RestartHistoryWire {
+        recovers: false,
+        ..passed_over()
+    };
+    let searching = RestartHistoryWire {
+        scan_complete: false,
+        ..passed_over()
+    };
+    for guard in [false, true] {
+        for (history, reason) in [
+            (off.clone(), EpicRearmEpicReasonWire::RecoveryOff),
+            (searching.clone(), EpicRearmEpicReasonWire::RestartActive),
+            (passed_over(), EpicRearmEpicReasonWire::LeftToRestart),
+        ] {
+            let mut input = request(vec![epic("e", vec![land("e")])]);
+            input.guard = guard;
+            input.restarts = Some(history);
+            let verdict = only(&input);
+            assert_eq!(verdict.action, EpicRearmActionWire::Skip);
+            assert_eq!(verdict.reason, reason);
+            assert!(verdict.rearm_slots.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_restart_hides_a_live_owner_but_no_crash() {
+    let slots = vec![land("e"), live(phase("e", 1)), same_boot(phase("e", 2))];
+    let mut input = request(vec![epic("e", slots)]);
+    input.restarts = Some(passed_over());
+    let verdict = only(&input);
+    assert_eq!(verdict.reason, EpicRearmEpicReasonWire::LeftToRestart);
+    assert_eq!(verdict.crashed_slots.len(), 1);
+    assert_eq!(verdict.live_slots, vec!["e.1"]);
+}
+
+#[test]
+fn a_restart_has_no_say_about_an_epic_without_re_armable_waiters() {
+    let mut input = request(vec![epic("e", vec![same_boot(land("e"))])]);
+    input.restarts = Some(RestartHistoryWire::default());
+    let verdict = only(&input);
+    assert_eq!(
+        verdict.reason,
+        EpicRearmEpicReasonWire::NoPreviousBootWaiters
+    );
+}
+
+#[test]
+fn a_restart_record_of_another_version_is_an_error() {
+    let mut record: crate::machine_restart::RestartRecordWire =
+        serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "restart_id": "r",
+            "kind": "unplanned",
+            "state": "settled",
+            "revision": 1,
+            "created_at": 1.0,
+            "updated_at": 1.0,
+        }))
+        .unwrap();
+    record.schema_version = 99;
+    let mut input = request(vec![epic("e", vec![land("e")])]);
+    input.restarts = Some(RestartHistoryWire {
+        records: vec![record],
+        ..passed_over()
+    });
+    assert!(matches!(
+        evaluate_epic_rearm(&input),
+        Err(EpicRearmError::Restart(_))
+    ));
 }

@@ -7,6 +7,7 @@ use sase_core::machine_restart::{
     machine_restart_advance as core_advance,
     machine_restart_after as core_after, machine_restart_before as core_before,
     machine_restart_begin as core_begin, machine_restart_boot as core_boot,
+    machine_restart_claims as core_claims,
     machine_restart_is_active as core_is_active,
     machine_restart_outstanding as core_outstanding, MachineRestartError,
     MACHINE_RESTART_WIRE_SCHEMA_VERSION,
@@ -115,6 +116,17 @@ fn py_machine_restart_outstanding(
     core_outstanding(&parse(record, "record")?).map_err(map_error)
 }
 
+/// Return who decides about the claims of each turn whose process is gone.
+#[pyfunction]
+#[pyo3(name = "machine_restart_claims")]
+fn py_machine_restart_claims(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let out = core_claims(&parse(request, "request")?).map_err(map_error)?;
+    serialize_to_py(py, &out)
+}
+
 pub(crate) fn register_machine_restart(
     m: &Bound<'_, PyModule>,
 ) -> PyResult<()> {
@@ -129,6 +141,7 @@ pub(crate) fn register_machine_restart(
     m.add_function(wrap_pyfunction!(py_machine_restart_advance, m)?)?;
     m.add_function(wrap_pyfunction!(py_machine_restart_is_active, m)?)?;
     m.add_function(wrap_pyfunction!(py_machine_restart_outstanding, m)?)?;
+    m.add_function(wrap_pyfunction!(py_machine_restart_claims, m)?)?;
     Ok(())
 }
 

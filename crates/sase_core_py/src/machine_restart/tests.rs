@@ -208,3 +208,33 @@ fn bad_requests_raise_value_error() {
         );
     });
 }
+
+#[test]
+fn the_claims_of_a_dead_turn_get_an_owner_through_the_binding() {
+    with_module(|py, module| {
+        let request = json!({
+            "current_boot_id": "boot-new",
+            "unhandled_boot_ids": ["boot-old"],
+            "turns": [
+                {"boot_id": "boot-old"},
+                {"boot_id": "boot-older"},
+                {
+                    "boot_id": "boot-older",
+                    "same_process": true,
+                    "agent": {
+                        "state": "held",
+                        "how": "start",
+                        "reason": "repeated_restart",
+                        "updated_at": 1.5,
+                    },
+                },
+            ],
+        });
+        let owners = call(py, module, "machine_restart_claims", &[request]);
+        assert_eq!(owners.unwrap(), json!(["restart", "nobody", "user"]));
+
+        let unknown = json!({"current_boot_id": "boot-new", "surprise": 1});
+        let error = call(py, module, "machine_restart_claims", &[unknown]);
+        assert!(error.unwrap_err().to_string().contains("surprise"));
+    });
+}
