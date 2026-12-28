@@ -89,6 +89,9 @@ pub struct AgentHijackContinuationRequestWire {
     pub interrupted_turn: Option<AgentHijackInterruptedTurnWire>,
     #[serde(default)]
     pub save_result: Option<AgentHijackSaveResultWire>,
+    /// A planned pause can be undone before the machine actually reboots.
+    #[serde(default)]
+    pub current_boot_id: Option<String>,
 }
 
 fn is_fence_line(line: &str) -> bool {
@@ -348,7 +351,22 @@ fn interrupted_frame(
     let name = request.hijacked_name.trim();
     let diff = diff_summary(&request.evidence);
     let saved = saved_work_text(request.save_result.as_ref());
-    let (title, cause) = if by_restart {
+    let same_boot = request
+        .interrupted_turn
+        .as_ref()
+        .and_then(|turn| turn.process_identity.as_deref())
+        .and_then(|token| token.split_once(':'))
+        .is_some_and(|(boot, ticks)| {
+            !boot.is_empty()
+                && ticks.parse::<u64>().is_ok()
+                && request.current_boot_id.as_deref() == Some(boot)
+        });
+    let (title, cause) = if by_restart && same_boot {
+        (
+            "Restart continuation",
+            "This machine has not restarted. To prepare for a restart, SASE paused",
+        )
+    } else if by_restart {
         (
             "Restart continuation",
             "A restart of this machine interrupted",
@@ -551,6 +569,7 @@ mod tests {
             restart_id: None,
             interrupted_turn: None,
             save_result: None,
+            current_boot_id: None,
         }
     }
 

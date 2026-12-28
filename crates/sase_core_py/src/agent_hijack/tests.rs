@@ -285,13 +285,23 @@ fn reboot_hold_round_trips_from_the_ledger_to_the_prompt() {
             request[field] = value[field].clone();
         }
         let prompt =
-            py_agent_hijack_continuation_prompt(py, &dict(py, request))
+            py_agent_hijack_continuation_prompt(py, &dict(py, request.clone()))
                 .unwrap();
         let prompt = py_to_json_value(prompt.bind(py)).unwrap();
         let prompt = prompt.as_str().unwrap();
         assert!(prompt.contains("**Restart continuation.**"));
         assert!(prompt.contains("a commit may be half done"));
         assert!(prompt.contains("snapshot: the pack is corrupt"));
+
+        request["current_boot_id"] = json!("boot-1");
+        let same_boot =
+            py_agent_hijack_continuation_prompt(py, &dict(py, request))
+                .unwrap();
+        let same_boot = py_to_json_value(same_boot.bind(py)).unwrap();
+        let same_boot = same_boot.as_str().unwrap();
+        assert!(same_boot.contains("This machine has not restarted"));
+        assert!(!same_boot.contains("A restart of this machine interrupted"));
+        assert!(same_boot.contains("a commit may be half done"));
 
         let unbound = dict(
             py,
