@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::after::{RestartAfterWire, RestartHowWire};
 use super::before::RestartBeforeWire;
 use super::error::MachineRestartError;
+use super::hold::RestartHoldWire;
 use super::reason::RestartReasonWire;
 
 /// Version of the saved record and of every request in this module.
@@ -146,6 +147,18 @@ pub struct RestartAgentRecordWire {
     pub launch_id: Option<String>,
     #[serde(default)]
     pub launches: u32,
+    /// The original restart while custody is being transferred across boots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_restart_id: Option<String>,
+    /// Absent on legacy rows and until the ledger confirms custody.
+    #[serde(default)]
+    pub hold: Option<RestartHoldWire>,
+    /// Earned only by agent_paused during the particular planned restart.
+    #[serde(default)]
+    pub continue_agreed: bool,
+    /// Earned only by agent_resumed, retained while that request is deferred.
+    #[serde(default)]
+    pub resume_requested: bool,
     pub updated_at: f64,
 }
 

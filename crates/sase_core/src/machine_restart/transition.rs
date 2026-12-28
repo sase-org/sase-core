@@ -3,16 +3,24 @@
 use serde::{Deserialize, Serialize};
 
 use super::after::{RestartAfterVerdictWire, RestartAfterWire, RestartHowWire};
-use super::before::RestartBeforeVerdictWire;
+use super::before::{RestartBeforeVerdictWire, RestartBeforeWire};
 use super::error::MachineRestartError;
+use super::hold::{
+    machine_restart_hold, RestartConsentWire, RestartHoldRequestWire,
+    RestartHoldWire,
+};
 use super::record::{
     check_schema, required, usable_time, RestartAgentRecordWire,
     RestartAgentStateWire as Agent, RestartRecordWire,
     RestartStateWire as Restart,
 };
+use super::{RestartKindWire, RestartReasonWire};
+use crate::agent_hijack::{
+    AgentHijackRecordWire, HIJACK_DISMISSED, HIJACK_EXPIRED, HIJACK_RESOLVED,
+};
 
 /// Something that happened to the restart or to one of its agents.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RestartEventWire {
     /// The password is in and commits had their time. Start pausing agents.
@@ -39,6 +47,7 @@ pub enum RestartEventWire {
     /// The agent stopped and its snapshot was read back.
     AgentPaused {
         key: String,
+        hold: RestartHoldWire,
     },
     AgentPauseFailed {
         key: String,
@@ -61,6 +70,8 @@ pub enum RestartEventWire {
     /// Written before the launch that `launch_id` identifies.
     AgentStarting {
         key: String,
+        #[serde(default)]
+        hold: Option<RestartHoldWire>,
         launch_id: String,
     },
     /// The launch was found alive, or found finished.
@@ -85,6 +96,21 @@ pub enum RestartEventWire {
         key: String,
         #[serde(default)]
         how: Option<RestartHowWire>,
+        /// A fresh observation for a continuation. Never infer consent
+        /// from an old row or turn name.
+        #[serde(default)]
+        observation: Option<Box<RestartHoldRequestWire>>,
+    },
+    /// Adopt the exact outstanding row from the host's carried map. Keep
+    /// any launch identity until agent_back/not_started/unclear settles it.
+    AgentCarried {
+        key: String,
+        agent: Box<RestartAgentRecordWire>,
+    },
+    /// Ordinary recovery or the expiry sweep settled this hold independently.
+    AgentHoldEnded {
+        key: String,
+        hijack: Box<AgentHijackRecordWire>,
     },
 }
 
@@ -107,6 +133,8 @@ impl RestartEventWire {
             Self::AgentNotStarted { .. } => "agent_not_started",
             Self::AgentUnclear { .. } => "agent_unclear",
             Self::AgentResumed { .. } => "agent_resumed",
+            Self::AgentCarried { .. } => "agent_carried",
+            Self::AgentHoldEnded { .. } => "agent_hold_ended",
         }
     }
 }
@@ -192,30 +220,48 @@ fn apply(
                 key,
                 RestartAgentRecordWire {
                     name: name.clone(),
-                    state: Agent::Listed,
                     before: Some(verdict.verdict),
-                    after: None,
-                    how: None,
-                    reason: verdict.reason,
                     text: verdict.text.clone(),
                     note,
-                    launch_id: None,
-                    launches: 0,
-                    updated_at: at,
+                    ..new_agent(verdict.reason, at)
                 },
             );
         }
         Event::AgentPausing { key } => {
+            if record.state == Restart::Recovering
+                && !record.agents.contains_key(key)
+            {
+                let key = required(key, "key")?;
+                record
+                    .agents
+                    .insert(key, new_agent(RestartReasonWire::Working, at));
+            }
+            let restart_id = record.restart_id.clone();
             let agent = change(record, key, event, &[Agent::Listed], at)?;
+            agent.pause_restart_id = Some(restart_id);
             agent.state = Agent::Pausing;
             agent.note = None;
         }
-        Event::AgentPaused { key } => {
+        Event::AgentPaused { key, hold } => {
+            if record.kind != RestartKindWire::Planned
+                || hold.restart_id != record.restart_id
+                || !hold.valid_for(key)
+                || !hold.work_saved
+            {
+                return Err(illegal(key, "unverified pause", event));
+            }
             let agent = change(record, key, event, &[Agent::Pausing], at)?;
+            if agent.before != Some(RestartBeforeWire::Pause) {
+                return Err(illegal(key, "not agreed", event));
+            }
+            agent.pause_restart_id = None;
             agent.state = Agent::Paused;
+            agent.hold = Some(hold.clone());
+            agent.continue_agreed = true;
         }
         Event::AgentPauseFailed { key, note } => {
             let agent = change(record, key, event, &[Agent::Pausing], at)?;
+            agent.pause_restart_id = None;
             agent.state = Agent::Listed;
             agent.note = Some(note.clone());
         }
@@ -227,9 +273,28 @@ fn apply(
             let agent = change(record, key, event, &[Agent::Pending], at)?;
             agent.note = Some(note.clone());
         }
-        Event::AgentStarting { key, launch_id } => {
+        Event::AgentStarting {
+            key,
+            launch_id,
+            hold,
+        } => {
             let launch_id = required(launch_id, "launch_id")?;
             let agent = change(record, key, event, &[Agent::Pending], at)?;
+            if agent.how == Some(RestartHowWire::Continue) {
+                if agent.after != Some(RestartAfterWire::Continue)
+                    || !hold.as_ref().is_some_and(|h| h.valid_for(key))
+                    || &agent.hold != hold
+                    || agent.launch_id.as_ref() == Some(&launch_id)
+                {
+                    return Err(illegal(
+                        key,
+                        "unconfirmed continuation",
+                        event,
+                    ));
+                }
+            } else if hold.is_some() || agent.hold.is_some() {
+                return Err(illegal(key, "wrong launch kind", event));
+            }
             agent.state = Agent::Starting;
             agent.launch_id = Some(launch_id);
             agent.launches = agent.launches.saturating_add(1);
@@ -239,6 +304,7 @@ fn apply(
         Event::AgentBack { key, launch_id } => {
             let agent = settle_launch(record, key, launch_id, event, at)?;
             agent.state = Agent::Back;
+            agent.resume_requested = false;
         }
         Event::AgentNotStarted {
             key,
@@ -247,6 +313,10 @@ fn apply(
         } => {
             let agent = settle_launch(record, key, launch_id, event, at)?;
             agent.state = Agent::Pending;
+            // Rejudge the live hold before another attempt, even in this boot.
+            if agent.hold.is_some() {
+                agent.after = Some(RestartAfterWire::Hold);
+            }
             agent.note = Some(note.clone());
         }
         Event::AgentUnclear {
@@ -256,9 +326,78 @@ fn apply(
         } => {
             let agent = settle_launch(record, key, launch_id, event, at)?;
             agent.state = Agent::NeedsYou;
+            agent.resume_requested = false;
             agent.note = Some(note.clone());
         }
-        Event::AgentResumed { key, how } => {
+        Event::AgentCarried { key, agent } => {
+            carry(record, key, agent, event, at)?
+        }
+        Event::AgentHoldEnded { key, hijack } => {
+            let agent = change(
+                record,
+                key,
+                event,
+                &[Agent::Paused, Agent::Held, Agent::NeedsYou, Agent::Pending],
+                at,
+            )?;
+            if !agent.hold.as_ref().is_some_and(|hold| {
+                hold.valid_for(key)
+                    && hold.matches_ledger(hijack)
+                    && hijack.revision > hold.revision
+            }) {
+                return Err(illegal(key, "different hold", event));
+            }
+            let (state, reason, text) = match hijack.state.as_str() {
+                HIJACK_RESOLVED => (
+                    Agent::Back,
+                    RestartReasonWire::HoldResolved,
+                    "was continued separately",
+                ),
+                HIJACK_DISMISSED => (
+                    Agent::LeftAlone,
+                    RestartReasonWire::HoldDismissed,
+                    "was dismissed",
+                ),
+                HIJACK_EXPIRED => (
+                    Agent::LeftAlone,
+                    RestartReasonWire::HoldExpired,
+                    "had its pause expire",
+                ),
+                _ => return Err(illegal(key, "hold still active", event)),
+            };
+            agent.state = state;
+            agent.reason = reason;
+            agent.text = text.into();
+            agent.note = None;
+            agent.resume_requested = false;
+            agent.after = Some(if state == Agent::Back {
+                RestartAfterWire::Continue
+            } else {
+                RestartAfterWire::StayStopped
+            });
+        }
+        Event::AgentResumed {
+            key,
+            how,
+            observation,
+        } => {
+            let continuing = record.agents.get(key).is_some_and(|agent| {
+                agent.how == Some(RestartHowWire::Continue)
+                    || agent.hold.is_some()
+            }) || *how == Some(RestartHowWire::Continue);
+            if continuing {
+                let Some(request) = observation else {
+                    return Err(illegal(key, "no live hold", event));
+                };
+                if request.agent.key != *key
+                    || how.is_some_and(|h| h != RestartHowWire::Continue)
+                    || !machine_restart_hold(record, request)?.eligible
+                {
+                    return Err(illegal(key, "ineligible hold", event));
+                }
+            } else if observation.is_some() {
+                return Err(illegal(key, "not a continuation", event));
+            }
             let agent = change(
                 record,
                 key,
@@ -266,6 +405,7 @@ fn apply(
                 &[Agent::Held, Agent::NeedsYou],
                 at,
             )?;
+            agent.resume_requested = continuing;
             agent.how = how.or(agent.how);
             if agent.how.is_none() {
                 return Err(MachineRestartError::MissingField("how"));
@@ -293,7 +433,10 @@ fn accepts(state: Restart, event: &RestartEventWire) -> bool {
         Event::AgentListed { .. } => {
             matches!(state, Restart::Preparing | Restart::Pausing)
         }
-        Event::AgentPausing { .. } => state == Restart::Pausing,
+        Event::AgentPausing { .. } => {
+            matches!(state, Restart::Pausing | Restart::Recovering)
+        }
+        Event::AgentCarried { .. } => state == Restart::Recovering,
         // A cancel does not take back a pause that is under way.
         Event::AgentPaused { .. } | Event::AgentPauseFailed { .. } => {
             matches!(state, Restart::Pausing | Restart::Canceling)
@@ -304,6 +447,7 @@ fn accepts(state: Restart, event: &RestartEventWire) -> bool {
         | Event::AgentBack { .. }
         | Event::AgentNotStarted { .. }
         | Event::AgentUnclear { .. }
+        | Event::AgentHoldEnded { .. }
         | Event::AgentResumed { .. } => matches!(
             state,
             Restart::Recovering
@@ -313,6 +457,78 @@ fn accepts(state: Restart, event: &RestartEventWire) -> bool {
                 | Restart::Canceled
         ),
     }
+}
+
+fn new_agent(reason: RestartReasonWire, at: f64) -> RestartAgentRecordWire {
+    RestartAgentRecordWire {
+        name: None,
+        state: Agent::Listed,
+        before: None,
+        after: None,
+        how: None,
+        reason,
+        text: String::new(),
+        note: None,
+        launch_id: None,
+        launches: 0,
+        pause_restart_id: None,
+        hold: None,
+        continue_agreed: false,
+        resume_requested: false,
+        updated_at: at,
+    }
+}
+
+fn carry(
+    record: &mut RestartRecordWire,
+    key: &str,
+    agent: &RestartAgentRecordWire,
+    event: &RestartEventWire,
+    at: f64,
+) -> Result<(), MachineRestartError> {
+    let outstanding = match agent.state {
+        Agent::Pausing => {
+            agent.hold.is_none()
+                && agent.pause_restart_id.as_deref().is_some_and(|id| {
+                    !id.trim().is_empty() && id != record.restart_id
+                })
+        }
+        Agent::Paused
+        | Agent::Starting
+        | Agent::Pending
+        | Agent::Held
+        | Agent::NeedsYou => {
+            agent.hold.as_ref().is_some_and(|hold| {
+                hold.valid_for(key) && hold.restart_id != record.restart_id
+            }) && (agent.state == Agent::Paused
+                || agent.how == Some(RestartHowWire::Continue))
+        }
+        _ => false,
+    };
+    if key.trim().is_empty()
+        || record.agents.contains_key(key)
+        || !outstanding
+        || (agent.state == Agent::Starting
+            && (agent.launches == 0
+                || agent
+                    .launch_id
+                    .as_deref()
+                    .is_none_or(|id| id.trim().is_empty())))
+    {
+        return Err(illegal(key, "not an outstanding continuation", event));
+    }
+    let mut carried = agent.clone();
+    carried.updated_at = at;
+    // A pending continuation needs a fresh decision in this boot. A launch
+    // that was in flight must settle against its original id first.
+    if matches!(agent.state, Agent::Pending | Agent::Starting) {
+        carried.after = Some(RestartAfterWire::Hold);
+        if record.repeated {
+            carried.resume_requested = false;
+        }
+    }
+    record.agents.insert(key.into(), carried);
+    Ok(())
 }
 
 fn decide(
@@ -341,29 +557,71 @@ fn decide(
         if record.state != Restart::Recovering {
             return Err(illegal(&key, "unlisted", event));
         }
-        record.agents.insert(
-            key.clone(),
-            RestartAgentRecordWire {
-                name: None,
-                state: Agent::Listed,
-                before: None,
-                after: None,
-                how: None,
-                reason: verdict.reason,
-                text: String::new(),
-                note: None,
-                launch_id: None,
-                launches: 0,
-                updated_at: at,
-            },
-        );
+        record
+            .agents
+            .insert(key.clone(), new_agent(verdict.reason, at));
     }
     let mut from =
         vec![Agent::Listed, Agent::Pausing, Agent::Paused, Agent::Pending];
     if state != Agent::Pending {
         from.extend([Agent::Held, Agent::NeedsYou]);
     }
+    let repeated = record.repeated;
+    let restart_id = record.restart_id.clone();
     let agent = change(record, &key, event, &from, at)?;
+    if agent.state == Agent::NeedsYou
+        && agent.launches > 0
+        && agent.hold.is_some()
+    {
+        return Err(illegal(&key, "launch unclear", event));
+    }
+    if agent.pause_restart_id.is_some() && verdict.needs_pause {
+        return Err(illegal(&key, "pause incomplete", event));
+    }
+    if let Some(hold) = &verdict.hold {
+        let current = agent.hold.as_ref();
+        if !hold.valid_for(&key)
+            || verdict.needs_pause
+            || verdict.how != Some(RestartHowWire::Continue)
+            || !matches!(
+                verdict.verdict,
+                RestartAfterWire::Continue | RestartAfterWire::Hold
+            )
+            || !hold.follows(agent, &restart_id)
+        {
+            return Err(illegal(&key, "stale hold", event));
+        }
+        if current != Some(hold) {
+            agent.continue_agreed = false;
+            agent.resume_requested = false;
+        }
+        agent.hold = Some(hold.clone());
+    } else if agent.hold.is_some()
+        && matches!(state, Agent::Pending | Agent::Held)
+    {
+        return Err(illegal(&key, "missing hold", event));
+    }
+    if verdict.verdict == RestartAfterWire::Continue {
+        let Some(hold) = &verdict.hold else {
+            return Err(illegal(&key, "needs custody", event));
+        };
+        let automatic = !repeated && hold.work_saved && !hold.finishing;
+        let authorized = match verdict.consent {
+            Some(RestartConsentWire::Explicit) => agent.resume_requested,
+            Some(RestartConsentWire::Planned) => {
+                automatic && agent.continue_agreed
+            }
+            Some(RestartConsentWire::UnplannedSetting) => automatic,
+            None => false,
+        };
+        if !authorized {
+            return Err(illegal(&key, "missing consent", event));
+        }
+    }
+    if state != Agent::Pending {
+        agent.resume_requested = false;
+    }
+    agent.pause_restart_id = None;
     agent.state = state;
     agent.after = Some(verdict.verdict);
     agent.how = verdict.how;

@@ -22,6 +22,9 @@ pub enum RestartReasonWire {
     PausedByPerson,
     /// An earlier restart paused it.
     AlreadyPaused,
+    HoldResolved,
+    HoldDismissed,
+    HoldExpired,
     /// It ended after the restart, so the restart did not cut it off.
     EndedThisBoot,
     /// It died in a boot that is not being recovered.

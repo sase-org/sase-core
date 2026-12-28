@@ -67,7 +67,7 @@ fn each_decision_names_the_owner() {
         (row(Agent::Pending), Restart),
         (row(Agent::Starting), Restart),
         (held(RestartHowWire::Start), User),
-        (held(RestartHowWire::Continue), Nobody),
+        (held(RestartHowWire::Continue), Restart),
         (unclear, User),
         (row(Agent::NeedsYou), Nobody),
         (row(Agent::Back), Nobody),

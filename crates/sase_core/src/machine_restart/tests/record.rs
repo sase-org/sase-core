@@ -82,14 +82,45 @@ fn pausing(key: &str) -> Event {
     }
 }
 
+fn planned_hold(key: &str) -> RestartHoldWire {
+    RestartHoldWire {
+        restart_id: "planned".into(),
+        hijack_id: format!("h-{key}"),
+        turn_dir: key.into(),
+        project_file: "/project".into(),
+        revision: 4,
+        work_saved: true,
+        finishing: false,
+    }
+}
+
+fn continued(key: &str) -> Event {
+    let mut event = decided(paused(working(key), true));
+    if let Event::AgentDecided { verdict, .. } = &mut event {
+        verdict.hold = Some(planned_hold(key));
+        verdict.consent = Some(RestartConsentWire::Planned);
+    }
+    event
+}
+
+fn continue_launch(key: &str, launch_id: &str) -> Event {
+    Event::AgentStarting {
+        key: key.into(),
+        launch_id: launch_id.into(),
+        hold: Some(planned_hold(key)),
+    }
+}
+
 fn agent_paused(key: &str) -> Event {
     Event::AgentPaused {
+        hold: planned_hold(key),
         key: key.to_string(),
     }
 }
 
 fn starting(key: &str, launch_id: &str) -> Event {
     Event::AgentStarting {
+        hold: None,
         key: key.to_string(),
         launch_id: launch_id.to_string(),
     }
@@ -104,6 +135,7 @@ fn back(key: &str, launch_id: &str) -> Event {
 
 fn resumed(key: &str, how: Option<RestartHowWire>) -> Event {
     Event::AgentResumed {
+        observation: None,
         key: key.to_string(),
         how,
     }
@@ -153,8 +185,8 @@ fn a_planned_restart_pauses_reboots_and_brings_the_agent_back() {
     let record = advance(
         &boot.record,
         &[
-            decided(paused(working("a"), true)),
-            starting("a", LAUNCH),
+            continued("a"),
+            continue_launch("a", LAUNCH),
             back("a", LAUNCH),
             Event::Settled,
         ],
@@ -195,10 +227,10 @@ fn a_canceled_restart_continues_paused_agents_in_place() {
         &record,
         &[
             agent_paused("in-flight"),
-            decided(paused(working("paused"), true)),
-            decided(paused(working("in-flight"), true)),
-            starting("paused", "launch-a"),
-            starting("in-flight", "launch-b"),
+            continued("paused"),
+            continued("in-flight"),
+            continue_launch("paused", "launch-a"),
+            continue_launch("in-flight", "launch-b"),
             back("paused", "launch-a"),
             back("in-flight", "launch-b"),
             Event::Canceled,
@@ -410,7 +442,7 @@ fn an_interrupted_launch_is_looked_for_before_it_is_tried_again() {
 }
 
 #[test]
-fn a_held_agent_comes_back_only_when_the_user_says_so() {
+fn a_legacy_hold_without_ledger_evidence_cannot_be_resumed() {
     let settled = advance(
         &recovering(),
         &[
@@ -431,19 +463,20 @@ fn a_held_agent_comes_back_only_when_the_user_says_so() {
         machine_restart_advance(&settled, &[resumed("homeless", None)], NOW);
     assert_eq!(how, Err(MachineRestartError::MissingField("how")));
 
+    assert!(
+        machine_restart_advance(&settled, &[resumed("held", None)], NOW)
+            .is_err()
+    );
     let record = advance(
         &settled,
         &[
-            resumed("held", None),
-            starting("held", LAUNCH),
-            back("held", LAUNCH),
             resumed("homeless", Some(RestartHowWire::Start)),
             // Its bead was canceled while it waited.
             decided(canceled(dead(working("homeless")))),
         ],
     );
     assert_eq!(record.state, State::Settled);
-    assert_eq!(record.agents["held"].state, Agent::Back);
+    assert_eq!(record.agents["held"].state, Agent::Held);
     assert_eq!(record.agents["homeless"].state, Agent::LeftAlone);
 }
 
@@ -538,7 +571,12 @@ fn illegal_agent_changes_are_refused() {
     // the agent state it leads to.
     let rows: Vec<(Event, Vec<State>, Vec<Agent>, Agent)> = vec![
         (listed("a"), before.to_vec(), vec![Listed], Listed),
-        (pausing("a"), vec![State::Pausing], vec![Listed], Pausing),
+        (
+            pausing("a"),
+            vec![State::Pausing, State::Recovering],
+            vec![Listed],
+            Pausing,
+        ),
         (
             agent_paused("a"),
             vec![State::Pausing, State::Canceling],
@@ -609,7 +647,7 @@ fn illegal_agent_changes_are_refused() {
             NeedsYou,
         ),
         (
-            resumed("a", Some(RestartHowWire::Continue)),
+            resumed("a", Some(RestartHowWire::Start)),
             returning.to_vec(),
             vec![Held, NeedsYou],
             Pending,

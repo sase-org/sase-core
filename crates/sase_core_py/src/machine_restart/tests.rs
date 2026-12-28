@@ -256,3 +256,54 @@ fn the_claims_of_a_dead_turn_get_an_owner_through_the_binding() {
         assert!(error.unwrap_err().to_string().contains("surprise"));
     });
 }
+
+#[test]
+fn a_hold_is_bound_to_the_pausing_turn_through_the_binding() {
+    with_module(|py, module| {
+        let boot = call(
+            py,
+            module,
+            "machine_restart_boot",
+            &[json!({
+                "restart_id":"r", "boot_id":"new", "booted_at":10, "at":20,
+            })],
+        )
+        .unwrap();
+        let record = call(
+            py,
+            module,
+            "machine_restart_advance",
+            &[
+                boot["record"].clone(),
+                json!([{"event":"agent_pausing","key":"/artifacts/a"}]),
+                json!(21),
+            ],
+        )
+        .unwrap();
+        let turn = json!({
+            "turn_dir":"/artifacts/a","artifacts_dir":"/runs/20261226121512",
+            "project_file":"/project","pid":42,"process_identity":"boot-old:22",
+            "claim":"#7 | 42 | run | demo | 20261226121512", "turn_phase":"provider_running"
+        });
+        let mut agent = waiting_agent();
+        agent["started"] = json!(true);
+        agent["own_workspace"] = json!(true);
+        agent["pause"] = json!("restart");
+        let request = json!({
+            "agent":agent, "turn":turn, "pinned_claim":"#7 | 42 | run | demo | 20261226121512 | PINNED",
+            "hijack":{"schema_version":1,"hijack_id":"h","revision":3,"state":"held","origin":"reboot",
+                "restart_id":"r","project_file":"/project","artifacts_dir":"/artifacts/a",
+                "expected_claim_owner_pid":42,"workspace_num":7,"interrupted_turn":turn,
+                "save_result":{"state":"verified"}}
+        });
+        let check = |row, facts| {
+            call(py, module, "machine_restart_hold", &[row, facts]).unwrap()
+        };
+        let decision = check(record.clone(), request.clone());
+        assert_eq!(decision["eligible"], false);
+        let record = call(py,module,"machine_restart_advance",&[
+            record,json!([{"event":"agent_decided","verdict":decision["verdict"]}]),json!(22),
+        ]).unwrap();
+        assert_eq!(check(record, request)["eligible"], true);
+    });
+}

@@ -13,7 +13,8 @@ use sase_core::agent_hijack::{
     agent_hijack_eligibility_wire_schema_version as core_eligibility_version,
     agent_hijack_escalation_target as core_escalation,
     agent_hijack_latch_observe as core_latch_observe,
-    agent_hijack_provenance as core_provenance,
+    agent_hijack_provenance as core_provenance, agent_hijack_reboot_expiry,
+    agent_hijack_reboot_pause,
     agent_hijack_select_occupant as core_select_occupant,
     agent_hijack_status_for_done_marker as core_done_status,
     agent_hijack_wire_schema_version as core_wire_version,
@@ -87,6 +88,38 @@ fn py_agent_hijack_provenance(
     restart_id: Option<&str>,
 ) -> PyResult<PyObject> {
     serialize_to_py(py, &core_provenance(origin, restart_id))
+}
+
+#[pyfunction]
+#[pyo3(name = "agent_hijack_reboot_pause")]
+fn py_agent_hijack_reboot_pause(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let request = serde_json::from_value(py_to_json_value(request)?).map_err(
+        |error| {
+            PyValueError::new_err(format!(
+                "invalid reboot pause request: {error}"
+            ))
+        },
+    )?;
+    serialize_to_py(py, &agent_hijack_reboot_pause(&request))
+}
+
+#[pyfunction]
+#[pyo3(name = "agent_hijack_reboot_expiry")]
+fn py_agent_hijack_reboot_expiry(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let request = serde_json::from_value(py_to_json_value(request)?).map_err(
+        |error| {
+            PyValueError::new_err(format!(
+                "invalid reboot expiry request: {error}"
+            ))
+        },
+    )?;
+    serialize_to_py(py, &agent_hijack_reboot_expiry(&request))
 }
 
 /// Return the Agent Hijack latch facts/decision schema version.
@@ -551,6 +584,14 @@ pub(crate) fn register_agent_hijack(
         module
     )?)?;
     module.add_function(wrap_pyfunction!(py_agent_hijack_decide, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        py_agent_hijack_reboot_pause,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        py_agent_hijack_reboot_expiry,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(
         py_agent_hijack_select_occupant,
         module

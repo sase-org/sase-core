@@ -16,6 +16,7 @@ mod claims;
 mod epic;
 mod error;
 mod facts;
+mod hold;
 mod reason;
 mod record;
 mod transition;
@@ -47,6 +48,10 @@ pub use error::MachineRestartError;
 pub use facts::{
     RestartAgentFactsWire, RestartFactWire, RestartLivenessWire,
     RestartPauseWire, RestartWorkWire,
+};
+pub use hold::{
+    machine_restart_hold, RestartConsentWire, RestartHoldDecisionWire,
+    RestartHoldReasonWire, RestartHoldRequestWire, RestartHoldWire,
 };
 pub use reason::RestartReasonWire;
 pub use record::{

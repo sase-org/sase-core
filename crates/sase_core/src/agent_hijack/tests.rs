@@ -1,3 +1,5 @@
+mod expiry;
+
 use super::agent_hijack_wire_schema_version;
 use super::eligibility::agent_hijack_eligibility;
 use super::ledger::{advance_agent_hijack_record, AgentHijackLedgerError};

@@ -94,6 +94,15 @@ fn owner(
         // The launch may have given the turn a new process already.
         return Restart;
     }
+    // Old scans could settle a working row before a hijack held it. The
+    // restart must keep protecting that turn until the transfer is durable.
+    if turn.agent.as_ref().is_some_and(|agent| {
+        agent.state == Agent::Held
+            && agent.how == Some(RestartHowWire::Continue)
+            && agent.hold.is_none()
+    }) {
+        return Restart;
+    }
     let boot = text(&turn.boot_id);
     if boot == Some(current_boot) {
         // It ended after the restart.

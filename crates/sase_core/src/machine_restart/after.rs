@@ -10,6 +10,7 @@ use super::facts::{
     RestartFactWire as Fact, RestartLivenessWire, RestartPauseWire,
     RestartWorkWire,
 };
+use super::hold::{RestartConsentWire, RestartHoldWire};
 use super::reason::{
     missing_fact_text, RestartReasonWire as Reason, AMBIGUOUS_KEY_TEXT,
 };
@@ -83,6 +84,13 @@ pub struct RestartAfterVerdictWire {
     pub missing_fact: Option<Fact>,
     /// The reason in plain words. It reads on from the agent's name.
     pub text: String,
+    /// A preliminary verdict. Acquire custody and judge the live hold first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_pause: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<RestartHoldWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<RestartConsentWire>,
 }
 
 /// Return one verdict per agent, in request order.
@@ -133,6 +141,10 @@ pub fn machine_restart_after(
                 reason: answer.reason,
                 missing_fact,
                 text: answer.text.to_string(),
+                needs_pause: answer.how == Some(RestartHowWire::Continue)
+                    && agent.pause == RestartPauseWire::NotPaused,
+                hold: None,
+                consent: None,
             }
         })
         .collect())

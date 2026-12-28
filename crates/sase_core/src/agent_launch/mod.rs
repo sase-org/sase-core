@@ -92,6 +92,7 @@ pub use wires::{
     AGENT_LAUNCH_WIRE_SCHEMA_VERSION, BATCH_PREDECESSOR_CONTEXT_SCHEMA_VERSION,
     LAUNCH_PLAN_WIRE_SCHEMA_VERSION,
 };
+pub(crate) use workspace_claims::parse_workspace_claim;
 pub use workspace_claims::{
     allocate_and_claim_workspace_from_content,
     decide_workspace_occupant_conflict, list_workspace_claims_from_content,

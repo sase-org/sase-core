@@ -106,7 +106,7 @@ pub enum AgentHijackDecideError {
     UnsupportedSchema(u32),
 }
 
-fn refused(
+pub(super) fn refused(
     code: &str,
     message: &str,
     next_action: &str,
@@ -143,7 +143,7 @@ fn redirect(
     }
 }
 
-fn immediate(adapter: &str) -> AgentHijackEligibilityDecisionV2Wire {
+pub(super) fn immediate(adapter: &str) -> AgentHijackEligibilityDecisionV2Wire {
     AgentHijackEligibilityDecisionV2Wire {
         schema_version: AGENT_HIJACK_ELIGIBILITY_WIRE_SCHEMA_VERSION,
         mode: HIJACK_DECISION_IMMEDIATE.to_string(),

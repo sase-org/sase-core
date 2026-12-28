@@ -7,6 +7,11 @@ use super::wires::{
 };
 use std::collections::BTreeSet;
 
+/// Parse the exact claim row saved with an interrupted turn.
+pub(crate) fn parse_workspace_claim(line: &str) -> Option<WorkspaceClaimWire> {
+    WorkspaceClaimLine::parse(line).map(WorkspaceClaimLine::into_wire)
+}
+
 pub fn list_workspace_claims_from_content(
     content: &str,
 ) -> Vec<WorkspaceClaimWire> {
@@ -24,8 +29,8 @@ pub fn list_workspace_claims_from_content(
         if !is_running_continuation_line(line) {
             break;
         }
-        if let Some(claim) = WorkspaceClaimLine::parse(line) {
-            claims.push(claim.into_wire());
+        if let Some(claim) = parse_workspace_claim(line) {
+            claims.push(claim);
         }
     }
 

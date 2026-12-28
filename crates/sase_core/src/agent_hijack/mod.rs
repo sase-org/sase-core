@@ -17,6 +17,7 @@ mod ledger;
 pub mod occupant;
 pub mod origin;
 pub mod preview;
+mod reboot;
 pub mod reconcile;
 mod status;
 pub mod wire;
@@ -77,6 +78,11 @@ pub use preview::{
     AgentHijackRecoveryActionWire, AgentHijackRecoveryHeaderWire,
     AgentHijackRecoveryPreviewRequestWire, AgentHijackRecoveryPreviewWire,
     AGENT_HIJACK_RECOVERY_PREVIEW_WIRE_SCHEMA_VERSION,
+};
+pub use reboot::{
+    agent_hijack_reboot_expiry, agent_hijack_reboot_pause,
+    RebootExpiryActionWire, RebootExpiryDecisionWire, RebootExpiryRequestWire,
+    RebootPauseRequestWire, RebootTurnWire,
 };
 pub use reconcile::{
     hijack_recovery_reconcile, AgentHijackReconcileDecisionWire,

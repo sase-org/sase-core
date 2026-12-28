@@ -4,6 +4,7 @@ mod after;
 mod before;
 mod claims;
 mod epic;
+mod hold;
 mod record;
 
 use super::*;
@@ -146,6 +147,10 @@ fn row(state: RestartAgentStateWire) -> RestartAgentRecordWire {
         note: None,
         launch_id: None,
         launches: 0,
+        pause_restart_id: None,
+        hold: None,
+        continue_agreed: false,
+        resume_requested: false,
         updated_at: NOW,
     }
 }

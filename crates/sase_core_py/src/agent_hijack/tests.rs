@@ -665,3 +665,43 @@ fn execution_bindings_round_trip() {
         assert_eq!(value["outcome"], json!("return_to_held"));
     });
 }
+
+#[test]
+fn reboot_pause_and_missed_warning_round_trip() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        register_agent_hijack(&module).unwrap();
+        let call = |name: &str, facts| {
+            let answer = module
+                .getattr(name)
+                .unwrap()
+                .call1((dict(py, facts),))
+                .unwrap();
+            py_to_json_value(&answer).unwrap()
+        };
+        let turn = json!({
+            "turn_dir":"/turn","artifacts_dir":"/runs/20261226121512",
+            "project_file":"/project","pid":42,"process_identity":"old:22",
+            "claim":"#7 | 42 | run | demo | 20261226121512"
+        });
+        let request = json!({
+            "restart_id":"r", "turn":turn, "observed":turn, "current_boot_id":"new",
+            "ended_boot_ids":["old"], "finalizer_alive":false, "has_staged_handoff":false,
+            "agent":{"key":"/turn","work":"agent","remote":false,"liveness":"dead",
+                "finished":false,"boot_id":"old","stop_requested":false,"bead_canceled":false,
+                "pause":"not_paused","started":true,"own_workspace":true,"turn_phase":"provider_running"}
+        });
+        assert_eq!(
+            call("agent_hijack_reboot_pause", request)["adapter"],
+            "processless"
+        );
+        let request = json!({
+            "record":{"schema_version":1,"hijack_id":"h","origin":"reboot","restart_id":"r","state":"held"},
+            "hijacked_at":10, "ttl_days":2,"now":200000
+        });
+        let expiry = call("agent_hijack_reboot_expiry", request);
+        assert_eq!(expiry["action"], "warn");
+        assert_eq!(expiry["warn_at"], 86410.0);
+    });
+}
