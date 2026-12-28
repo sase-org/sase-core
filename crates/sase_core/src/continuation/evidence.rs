@@ -234,22 +234,34 @@ fn auto_selection(
             vec!["timeout_auto_includes_bounded_tail".to_string()],
             vec![],
         )),
-        MonitorOutcomeWire::Stopped | MonitorOutcomeWire::Lost => {
-            Ok(selection(
-                ContinuationEvidencePolicyWire::Auto,
-                result.outcome,
-                ContinuationEvidenceContextKindWire::RecoveryRefs,
-                false,
-                0,
-                0,
-                compact_result_refs(&result),
-                vec![],
-                log_locators(&result),
-                vec!["cancelled_or_lost_auto_does_not_launch_successor"
-                    .to_string()],
-                vec![],
-            ))
-        }
+        // A lost command only has a reader if a restart cut it off. How far it
+        // got shows nowhere but in its output.
+        MonitorOutcomeWire::Lost => Ok(selection(
+            ContinuationEvidencePolicyWire::Auto,
+            result.outcome,
+            ContinuationEvidenceContextKindWire::RecoveryRefs,
+            true,
+            limits.fallback_tail_bytes,
+            limits.raw_tail_lines,
+            compact_result_refs(&result),
+            vec![],
+            log_locators(&result),
+            vec!["lost_auto_includes_bounded_tail".to_string()],
+            vec![],
+        )),
+        MonitorOutcomeWire::Stopped => Ok(selection(
+            ContinuationEvidencePolicyWire::Auto,
+            result.outcome,
+            ContinuationEvidenceContextKindWire::RecoveryRefs,
+            false,
+            0,
+            0,
+            compact_result_refs(&result),
+            vec![],
+            log_locators(&result),
+            vec!["cancelled_auto_does_not_launch_successor".to_string()],
+            vec![],
+        )),
         MonitorOutcomeWire::Unknown => Ok(selection(
             ContinuationEvidencePolicyWire::Auto,
             result.outcome,
@@ -416,6 +428,30 @@ mod tests {
                 complete: true,
                 drain_confirmed: true,
             },
+        }
+    }
+
+    #[test]
+    fn auto_lost_includes_the_saved_output_and_auto_stopped_does_not() {
+        for (outcome, included) in [
+            (MonitorOutcomeWire::Lost, true),
+            (MonitorOutcomeWire::Stopped, false),
+        ] {
+            let selection = select_continuation_evidence(
+                ContinuationEvidenceSelectionRequestWire {
+                    schema_version: CONTINUATION_WIRE_SCHEMA_VERSION,
+                    result: result(outcome, None),
+                    policy: ContinuationEvidencePolicyWire::Auto,
+                    historical_result: false,
+                    diagnostic_manifest: None,
+                    limits: ContinuationEvidenceLimitsWire::default(),
+                },
+            )
+            .unwrap();
+
+            assert_eq!(selection.include_raw_excerpt, included);
+            assert_eq!(selection.max_tail_lines > 0, included);
+            assert!(!selection.log_locators.is_empty());
         }
     }
 

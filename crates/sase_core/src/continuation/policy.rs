@@ -55,8 +55,10 @@ pub struct ContinuationOutcomePolicyWire {
     pub timeout: ContinuationPolicyBranchWire,
     #[serde(default)]
     pub stopped: ContinuationPolicyBranchWire,
-    #[serde(default)]
-    pub lost: ContinuationPolicyBranchWire,
+    /// Absent if the author did not name it. That matters when a restart of
+    /// the machine cuts the command off, because a named branch then wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<ContinuationPolicyBranchWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +130,12 @@ pub struct ContinuationFrozenBranchesWire {
     pub failed: ContinuationPolicyDecisionWire,
     pub timeout: ContinuationPolicyDecisionWire,
     pub stopped: ContinuationPolicyDecisionWire,
+    /// The monitor lost its supervisor while the machine stayed up.
     pub lost: ContinuationPolicyDecisionWire,
+    /// A restart of the machine cut the command off, so its result is unknown.
+    /// Policies that were frozen before this branch existed do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarted: Option<ContinuationPolicyDecisionWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +208,10 @@ pub fn freeze_continuation_policy(
             &normalized,
             MonitorOutcomeWire::Lost,
         ))?,
+        restarted: Some(resolve_restarted_policy(resolution_request(
+            &normalized,
+            MonitorOutcomeWire::Lost,
+        ))?),
     };
     Ok(ContinuationFrozenPolicyWire {
         schema_version: CONTINUATION_WIRE_SCHEMA_VERSION,
@@ -209,6 +220,36 @@ pub fn freeze_continuation_policy(
         profile,
         branches,
     })
+}
+
+/// Resolve what follows a command that a restart of the machine cut off.
+///
+/// Its result is unknown, which is neither a success nor a stop. The `lost`
+/// branch decides if the author named one. Otherwise the command is treated
+/// like any other unknown outcome: its follow-up looks at what happened. This
+/// never selects `complete`, because an unknown result must not be committed.
+fn resolve_restarted_policy(
+    mut request: ContinuationPolicyResolutionRequestWire,
+) -> Result<ContinuationPolicyDecisionWire, ContinuationError> {
+    let policy = request.explicit_policy.as_mut();
+    let named = policy.is_some();
+    let mut branch = "unknown";
+    if let Some(policy) = policy {
+        branch = "failed";
+        if let Some(lost) = policy.lost.take() {
+            branch = "lost";
+            // An unknown outcome takes this branch.
+            policy.failed = lost;
+        }
+    }
+    request.outcome = MonitorOutcomeWire::Unknown;
+    let mut decision = resolve_continuation_policy(request)?;
+    decision.outcome = MonitorOutcomeWire::Lost;
+    if named {
+        decision.branch = branch.to_string();
+    }
+    decision.reasons.push("restart_cut_off_command".to_string());
+    Ok(decision)
 }
 
 pub fn resolve_continuation_policy(
@@ -231,7 +272,7 @@ pub fn resolve_continuation_policy(
             validate_policy(policy)?;
             (
                 branch_name(request.outcome),
-                branch_for_outcome(policy, request.outcome).clone(),
+                branch_for_outcome(policy, request.outcome),
                 vec!["explicit_policy".to_string()],
             )
         } else if request.profile.as_deref() == Some("verify") {
@@ -428,11 +469,16 @@ fn validate_policy(
     validate_authored_branch(&policy.failed, "failed")?;
     validate_authored_branch(&policy.timeout, "timeout")?;
     validate_authored_branch(&policy.stopped, "stopped")?;
-    validate_authored_branch(&policy.lost, "lost")?;
+    if let Some(lost) = &policy.lost {
+        validate_authored_branch(lost, "lost")?;
+    }
     if policy.failed.action == ContinuationActionWire::Complete
         || policy.timeout.action == ContinuationActionWire::Complete
         || policy.stopped.action == ContinuationActionWire::Complete
-        || policy.lost.action == ContinuationActionWire::Complete
+        || policy
+            .lost
+            .as_ref()
+            .is_some_and(|lost| lost.action == ContinuationActionWire::Complete)
     {
         return Err(ContinuationError::validation(
             "complete action is legal only on the completed branch",
@@ -523,14 +569,14 @@ fn validate_effort_value(
 fn branch_for_outcome(
     policy: &ContinuationOutcomePolicyWire,
     outcome: MonitorOutcomeWire,
-) -> &ContinuationPolicyBranchWire {
+) -> ContinuationPolicyBranchWire {
     match outcome {
-        MonitorOutcomeWire::Completed => &policy.completed,
-        MonitorOutcomeWire::Failed => &policy.failed,
-        MonitorOutcomeWire::Timeout => &policy.timeout,
-        MonitorOutcomeWire::Stopped => &policy.stopped,
-        MonitorOutcomeWire::Lost => &policy.lost,
-        MonitorOutcomeWire::Unknown => &policy.failed,
+        MonitorOutcomeWire::Completed => policy.completed.clone(),
+        MonitorOutcomeWire::Failed => policy.failed.clone(),
+        MonitorOutcomeWire::Timeout => policy.timeout.clone(),
+        MonitorOutcomeWire::Stopped => policy.stopped.clone(),
+        MonitorOutcomeWire::Lost => policy.lost.clone().unwrap_or_default(),
+        MonitorOutcomeWire::Unknown => policy.failed.clone(),
     }
 }
 
@@ -828,7 +874,7 @@ mod tests {
             failed,
             timeout,
             stopped: continue_branch("should not launch on stop", None),
-            lost: continue_branch("should not launch on lost", None),
+            lost: Some(continue_branch("should not launch on lost", None)),
         }
     }
 
@@ -1098,6 +1144,134 @@ mod tests {
             ContinuationActionWire::None
         );
         assert_eq!(frozen.branches.lost.action, ContinuationActionWire::None);
+    }
+
+    fn freeze_request() -> ContinuationPolicyFreezeRequestWire {
+        ContinuationPolicyFreezeRequestWire {
+            schema_version: CONTINUATION_WIRE_SCHEMA_VERSION,
+            explicit_policy: None,
+            profile: None,
+            shared_next: None,
+            shared_model: None,
+            cli_next: None,
+            cli_model: None,
+            cli_effort: None,
+            cli_evidence: None,
+            inherited_model: Some("gpt-5-codex".to_string()),
+            inherited_effort: Some("high".to_string()),
+            prepared_completion_ref: None,
+            prepared_completion_accept: None,
+        }
+    }
+
+    fn restarted(
+        request: ContinuationPolicyFreezeRequestWire,
+    ) -> ContinuationPolicyDecisionWire {
+        let branches = freeze_continuation_policy(request).unwrap().branches;
+        // A supervisor that dies while the machine stays up starts nobody.
+        assert_eq!(branches.lost.action, ContinuationActionWire::None);
+        branches.restarted.unwrap()
+    }
+
+    #[test]
+    fn a_command_cut_off_by_a_restart_gets_its_shared_follow_up() {
+        let mut request = freeze_request();
+        request.shared_next = Some("look at the result".to_string());
+
+        let decision = restarted(request);
+
+        assert_eq!(decision.action, ContinuationActionWire::Continue);
+        assert_eq!(decision.next_action.as_deref(), Some("look at the result"));
+        assert_eq!(decision.model.as_deref(), Some("gpt-5-codex"));
+        assert_eq!(decision.outcome, MonitorOutcomeWire::Lost);
+        assert!(decision.launchable);
+        assert_eq!(
+            restarted(freeze_request()).action,
+            ContinuationActionWire::None
+        );
+    }
+
+    #[test]
+    fn a_restart_never_completes_a_prepared_commit() {
+        for accept in [None, Some("no_new_failures")] {
+            let mut request = freeze_request();
+            request.profile = Some("verify".to_string());
+            request.prepared_completion_ref =
+                Some("file:explicit:completion".to_string());
+            request.prepared_completion_accept = accept.map(str::to_string);
+
+            let decision = restarted(request);
+
+            assert_eq!(decision.action, ContinuationActionWire::Continue);
+            assert!(decision.next_action.is_some());
+        }
+    }
+
+    #[test]
+    fn a_policy_that_names_lost_decides_about_a_restart() {
+        let mut policy = policy_with(
+            none_branch(),
+            continue_branch("repair", Some("@small")),
+            none_branch(),
+        );
+        policy.lost = Some(continue_branch("look again", Some("@large")));
+        let mut request = freeze_request();
+        request.explicit_policy = Some(policy.clone());
+        request.shared_next = Some("shared".to_string());
+
+        let decision = restarted(request.clone());
+        assert_eq!(decision.branch, "lost");
+        assert_eq!(decision.next_action.as_deref(), Some("look again"));
+        assert_eq!(decision.model.as_deref(), Some("@large"));
+
+        policy.lost = Some(none_branch());
+        request.explicit_policy = Some(policy.clone());
+        let decision = restarted(request.clone());
+        assert_eq!(decision.branch, "lost");
+        assert_eq!(decision.action, ContinuationActionWire::None);
+
+        // Without that, an unknown result goes where a failure would.
+        policy.lost = None;
+        request.explicit_policy = Some(policy);
+        let decision = restarted(request);
+        assert_eq!(decision.branch, "failed");
+        assert_eq!(decision.next_action.as_deref(), Some("repair"));
+        assert_eq!(decision.model.as_deref(), Some("@small"));
+    }
+
+    #[test]
+    fn a_policy_says_whether_its_author_named_lost() {
+        let branch = serde_json::json!({"action": "none"});
+        let mut authored = serde_json::json!({
+            "completed": branch, "failed": branch, "timeout": branch,
+        });
+        let read = |value: &serde_json::Value| {
+            let policy = serde_json::from_value(value.clone()).unwrap();
+            validate_continuation_policy(policy).unwrap()
+        };
+
+        let unnamed = serde_json::to_value(read(&authored)).unwrap();
+        assert!(unnamed.get("lost").is_none());
+        assert_eq!(read(&unnamed).lost, None);
+
+        authored["lost"] = branch.clone();
+        assert_eq!(read(&authored).lost, Some(none_branch()));
+    }
+
+    #[test]
+    fn a_policy_frozen_before_restarts_had_a_branch_is_still_readable() {
+        let frozen = freeze_continuation_policy(freeze_request()).unwrap();
+        let mut saved = serde_json::to_value(&frozen).unwrap();
+        saved["branches"]
+            .as_object_mut()
+            .unwrap()
+            .remove("restarted");
+
+        let read: ContinuationFrozenPolicyWire =
+            serde_json::from_value(saved).unwrap();
+
+        assert_eq!(read.branches.restarted, None);
+        assert_eq!(read.branches.lost, frozen.branches.lost);
     }
 
     #[test]
