@@ -363,6 +363,45 @@ fn interrupted_launch_carries_its_identity_and_needs_a_new_decision_after_anothe
 }
 
 #[test]
+fn a_canceled_restart_gives_an_earlier_hold_back_to_the_user() {
+    let request = observation();
+    let held = decide(&pausing(), &request);
+    let settled = advance(&held, Event::Settled);
+    let row = settled.agents[KEY].clone();
+    let carry = || Event::AgentCarried {
+        key: KEY.into(),
+        agent: Box::new(row.clone()),
+    };
+    let planned = machine_restart_begin(&RestartBeginRequestWire {
+        schema_version: 1,
+        restart_id: "r2".into(),
+        host: "athena".into(),
+        boot_id: NEW_BOOT.into(),
+        at: NOW + 60.0,
+        previous: Some(settled),
+    })
+    .unwrap();
+    rejects(&planned, carry());
+    let pausing = advance(&planned, Event::PausingBegan);
+    rejects(&pausing, carry());
+    rejects(&advance(&pausing, Event::RebootOrdered), carry());
+
+    let canceling = advance(&pausing, Event::CancelBegan { note: None });
+    let canceled = advance(&canceling, Event::Canceled);
+    for record in [
+        advance(&advance(&canceling, carry()), Event::Canceled),
+        advance(&canceled, carry()),
+    ] {
+        // Calling the restart off is no consent to continue the agent.
+        assert_eq!(record.agents[KEY].state, Agent::Held);
+        assert!(!record.agents[KEY].continue_agreed);
+        assert!(decision(&record, &request).eligible);
+        let due = decide(&advance(&record, resume(&request)), &request);
+        assert_eq!(due.agents[KEY].state, Agent::Pending);
+    }
+}
+
+#[test]
 fn a_terminal_ledger_retires_only_its_own_hold() {
     let request = observation();
     let held = advance(&decide(&pausing(), &request), Event::Settled);

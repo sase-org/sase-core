@@ -617,6 +617,7 @@ fn illegal_agent_changes_are_refused() {
                 note: note(),
             },
             returning.to_vec(),
+            // An unfinished pause also takes a note. See below.
             vec![Pending],
             Pending,
         ),
@@ -691,6 +692,12 @@ fn illegal_agent_changes_are_refused() {
                         ),
                         "{label}"
                     );
+                } else if matches!(event, Event::AgentDeferred { .. })
+                    && matches!(agent_state, Pausing | Paused)
+                {
+                    let row = &result.unwrap().agents["a"];
+                    assert_eq!(row.state, agent_state, "{label}");
+                    assert_eq!(row.note.as_deref(), Some("note"), "{label}");
                 } else if !agent_states.contains(&agent_state) {
                     assert!(
                         matches!(

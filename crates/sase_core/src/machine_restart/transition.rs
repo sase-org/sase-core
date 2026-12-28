@@ -69,7 +69,8 @@ pub enum RestartEventWire {
         #[serde(default)]
         name: Option<String>,
     },
-    /// It cannot start yet, for example because the network is down.
+    /// It cannot go on yet, for example because the network is down. A pause
+    /// that a rollback cannot reconcile stays as it is and says why.
     AgentDeferred {
         key: String,
         note: String,
@@ -270,6 +271,7 @@ fn apply(
             agent.state = Agent::Paused;
             agent.hold = Some(hold.clone());
             agent.continue_agreed = true;
+            agent.note = None;
         }
         Event::AgentPauseUnsaved {
             key,
@@ -307,7 +309,8 @@ fn apply(
             decide(record, event, verdict, name, at)?;
         }
         Event::AgentDeferred { key, note } => {
-            let agent = change(record, key, event, &[Agent::Pending], at)?;
+            let from = [Agent::Pausing, Agent::Paused, Agent::Pending];
+            let agent = change(record, key, event, &from, at)?;
             agent.note = Some(note.clone());
         }
         Event::AgentStarting {
@@ -523,7 +526,12 @@ fn accepts(state: Restart, event: &RestartEventWire) -> bool {
         Event::AgentPausing { .. } => {
             matches!(state, Restart::Pausing | Restart::Recovering)
         }
-        Event::AgentCarried { .. } => state == Restart::Recovering,
+        // A canceled restart gives back what it took over from an earlier one,
+        // so the user can still continue those agents.
+        Event::AgentCarried { .. } => matches!(
+            state,
+            Restart::Recovering | Restart::Canceling | Restart::Canceled
+        ),
         // A cancel does not take back a pause that is under way.
         Event::AgentPaused { .. }
         | Event::AgentPauseUnsaved { .. }
