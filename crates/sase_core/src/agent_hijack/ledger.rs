@@ -168,6 +168,7 @@ pub fn advance_agent_hijack_record(
 
     let mut updated = record.clone();
     updated.state = next.to_string();
+    updated.failed_launch_identity = None;
     updated.revision = updated
         .revision
         .checked_add(1)
@@ -204,6 +205,16 @@ pub fn advance_agent_hijack_record(
         }
         HIJACK_EVENT_RESOLUTION_FAILED => {
             updated.resolution_origin_state = None;
+            // A rollback after child creation is not evidence that the
+            // provider never ran. Do not authorize a reboot retry for it.
+            if record.successor_pid.is_none()
+                && record.successor_artifacts_dir.is_none()
+                && provenance(record).held_by == HIJACK_ORIGIN_REBOOT
+            {
+                updated
+                    .failed_launch_identity
+                    .clone_from(&record.launch_identity);
+            }
             clear_launch_evidence(&mut updated);
             updated.resolver_pid = None;
             updated.resolver_process_identity_token = None;

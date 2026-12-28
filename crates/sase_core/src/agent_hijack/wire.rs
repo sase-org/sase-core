@@ -263,6 +263,10 @@ pub struct AgentHijackRecordWire {
     /// `recovery.successor` after settlement; wait wires are unchanged.
     #[serde(default)]
     pub launch_identity: Option<String>,
+    /// Only on the revision that rolled this reboot attempt back to held.
+    /// Lets the restart recognize its own failure after either writer dies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_launch_identity: Option<String>,
     #[serde(default)]
     pub admission_request_id: Option<String>,
     #[serde(default)]

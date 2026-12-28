@@ -334,6 +334,7 @@ fn interrupted_launch_carries_its_identity_and_needs_a_new_decision_after_anothe
     let pending = advance(
         &carried,
         Event::AgentNotStarted {
+            hijack: None,
             key: KEY.into(),
             launch_id: "l1".into(),
             note: "never launched".into(),
@@ -439,4 +440,59 @@ fn processless_pause_requires_an_exact_dead_local_owner_of_a_numbered_claim() {
         change(&mut bad);
         assert!(!agent_hijack_reboot_pause(&bad).eligible, "{bad:?}");
     }
+}
+
+#[test]
+fn only_our_own_failed_attempt_can_carry_consent_to_the_next_revision() {
+    use crate::agent_hijack::{
+        advance_agent_hijack_record, AgentHijackEventWire,
+    };
+    let mut request = observation();
+    let held = decide(&pausing(), &request);
+    let due = decide(&advance(&held, resume(&request)), &request);
+    let starting = advance(&due, start(&due));
+    let begin: AgentHijackEventWire = serde_json::from_value(json!({
+        "event":"begin_resolution","action":"continue","launch_identity":"l1",
+        "reserved_successor_name":"family--2",
+    }))
+    .unwrap();
+    let resolving =
+        advance_agent_hijack_record(&request.hijack, &begin).unwrap();
+    let fail =
+        serde_json::from_value(json!({"event":"resolution_failed"})).unwrap();
+    request.hijack = advance_agent_hijack_record(&resolving, &fail).unwrap();
+    assert_eq!(request.hijack.launch_identity, None);
+    let failure = |ledger| Event::AgentNotStarted {
+        key: KEY.into(),
+        launch_id: "l1".into(),
+        note: "not dispatched".into(),
+        hijack: Some(Box::new(ledger)),
+    };
+    let mut unrelated = request.hijack.clone();
+    unrelated.failed_launch_identity = Some("other".into());
+    rejects(&starting, failure(unrelated));
+    let retry = advance(&starting, failure(request.hijack.clone()));
+    assert!(decision(&retry, &request).resume_requested);
+    let save = serde_json::from_value(
+        json!({"event":"record_save","save_result":{"state":"verified"}}),
+    )
+    .unwrap();
+    request.hijack =
+        advance_agent_hijack_record(&request.hijack, &save).unwrap();
+    rejects(&starting, failure(request.hijack.clone()));
+    assert!(!decision(&retry, &request).resume_requested);
+
+    let mut ledger = resolving;
+    ledger.state = "resolved".into();
+    ledger.launch_stage = Some("confirmed".into());
+    let end = |record| Event::AgentHoldEnded {
+        key: KEY.into(),
+        hijack: Box::new(record),
+    };
+    rejects(&starting, end(ledger.clone()));
+    ledger.inheritance_acknowledged = Some(true);
+    assert_eq!(
+        advance(&starting, end(ledger)).agents[KEY].state,
+        Agent::Back
+    );
 }

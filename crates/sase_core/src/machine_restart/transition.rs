@@ -81,6 +81,10 @@ pub enum RestartEventWire {
     },
     /// The launch provably never happened, so it may be tried again.
     AgentNotStarted {
+        /// The hijack CAS returned this same attempt to held. A crash
+        /// before reservation leaves the original revision unchanged.
+        #[serde(default)]
+        hijack: Option<Box<AgentHijackRecordWire>>,
         key: String,
         launch_id: String,
         note: String,
@@ -307,11 +311,27 @@ fn apply(
             agent.resume_requested = false;
         }
         Event::AgentNotStarted {
+            hijack,
             key,
             launch_id,
             note,
         } => {
             let agent = settle_launch(record, key, launch_id, event, at)?;
+            if let Some(ledger) = hijack {
+                let Some(hold) = agent.hold.as_mut() else {
+                    return Err(illegal(key, "no hold", event));
+                };
+                if !hold.matches_ledger(ledger)
+                    || ledger.state != crate::agent_hijack::HIJACK_HELD
+                    || ledger.revision <= hold.revision
+                    || ledger.failed_launch_identity.as_ref() != Some(launch_id)
+                {
+                    return Err(illegal(key, "not this failed attempt", event));
+                }
+                // Retain consent only across our own proven rollback. A
+                // subsequent save or resolution invalidates this evidence.
+                hold.revision = ledger.revision;
+            }
             agent.state = Agent::Pending;
             // Rejudge the live hold before another attempt, even in this boot.
             if agent.hold.is_some() {
@@ -337,7 +357,13 @@ fn apply(
                 record,
                 key,
                 event,
-                &[Agent::Paused, Agent::Held, Agent::NeedsYou, Agent::Pending],
+                &[
+                    Agent::Paused,
+                    Agent::Held,
+                    Agent::NeedsYou,
+                    Agent::Pending,
+                    Agent::Starting,
+                ],
                 at,
             )?;
             if !agent.hold.as_ref().is_some_and(|hold| {
@@ -347,7 +373,35 @@ fn apply(
             }) {
                 return Err(illegal(key, "different hold", event));
             }
+            let own = agent.launch_id.is_some()
+                && agent.launch_id == hijack.launch_identity;
+            if hijack.state == HIJACK_RESOLVED
+                && (hijack.launch_identity.is_some()
+                    || matches!(
+                        hijack.resolution_action.as_deref(),
+                        Some("continue" | "instruct" | "escalate")
+                    )
+                    || (agent.state == Agent::Starting
+                        && hijack.resolution_action.is_none()))
+                && (hijack
+                    .launch_identity
+                    .as_deref()
+                    .is_none_or(|id| id.trim().is_empty())
+                    || hijack.inheritance_acknowledged != Some(true)
+                    || hijack.launch_stage.as_deref() != Some("confirmed")
+                    || hijack
+                        .reserved_successor_name
+                        .as_deref()
+                        .is_none_or(|s| s.trim().is_empty()))
+            {
+                return Err(illegal(key, "unconfirmed takeover", event));
+            }
             let (state, reason, text) = match hijack.state.as_str() {
+                HIJACK_RESOLVED if own => (
+                    Agent::Back,
+                    RestartReasonWire::HoldResolved,
+                    "continued in the same workspace",
+                ),
                 HIJACK_RESOLVED => (
                     Agent::Back,
                     RestartReasonWire::HoldResolved,

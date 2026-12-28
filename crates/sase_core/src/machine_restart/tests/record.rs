@@ -410,6 +410,7 @@ fn an_interrupted_launch_is_looked_for_before_it_is_tried_again() {
     let absent = advance(
         &record,
         &[Event::AgentNotStarted {
+            hijack: None,
             key: "a".to_string(),
             launch_id: LAUNCH.to_string(),
             note: note(),
@@ -628,6 +629,7 @@ fn illegal_agent_changes_are_refused() {
         (back("a", LAUNCH), returning.to_vec(), vec![Starting], Back),
         (
             Event::AgentNotStarted {
+                hijack: None,
                 key: key(),
                 launch_id: launch_id(),
                 note: note(),

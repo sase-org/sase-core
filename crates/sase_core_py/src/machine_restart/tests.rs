@@ -304,6 +304,38 @@ fn a_hold_is_bound_to_the_pausing_turn_through_the_binding() {
         let record = call(py,module,"machine_restart_advance",&[
             record,json!([{"event":"agent_decided","verdict":decision["verdict"]}]),json!(22),
         ]).unwrap();
-        assert_eq!(check(record, request)["eligible"], true);
+        assert_eq!(check(record.clone(), request.clone())["eligible"], true);
+        let advance = |record, events| {
+            call(
+                py,
+                module,
+                "machine_restart_advance",
+                &[record, events, json!(23)],
+            )
+            .unwrap()
+        };
+        let resumed = advance(
+            record,
+            json!([{"event":"agent_resumed","key":"/artifacts/a","observation":request}]),
+        );
+        let verdict =
+            check(resumed.clone(), request.clone())["verdict"].clone();
+        let starting = advance(
+            resumed,
+            json!([
+                {"event":"agent_decided","verdict":verdict},
+                {"event":"agent_starting","key":"/artifacts/a","hold":verdict["hold"],"launch_id":"l"}
+            ]),
+        );
+        let mut retry = request;
+        retry["hijack"]["revision"] = json!(6);
+        retry["hijack"]["failed_launch_identity"] = json!("l");
+        let pending = advance(
+            starting,
+            json!([
+                {"event":"agent_not_started","key":"/artifacts/a","launch_id":"l","note":"not sent","hijack":retry["hijack"]}
+            ]),
+        );
+        assert_eq!(check(pending, retry)["resume_requested"], true);
     });
 }

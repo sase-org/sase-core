@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::origin::{agent_hijack_provenance, HIJACK_ORIGIN_REBOOT};
 use super::wire::*;
 
 /// Wire schema version for recovery reconciliation facts/decisions.
@@ -202,7 +203,9 @@ pub fn hijack_recovery_reconcile(
     match successor.kind.as_str() {
         HIJACK_SUCCESSOR_QUEUED => {
             if successor_queued_matches(record, successor) {
-                if facts.dispatch_bound_seconds > 0.0
+                // A reboot may have delayed admission indefinitely. The
+                // coordinator still owns this request until a terminal receipt.
+                if !reboot_hold(record) && facts.dispatch_bound_seconds > 0.0
                     && facts.resolving_age_seconds >= facts.dispatch_bound_seconds
                 {
                     Ok(return_to_held_with_code(
@@ -264,6 +267,11 @@ pub fn hijack_recovery_reconcile(
             "the admission journal proves the reserved request was never dispatched; return to held",
             record,
         )),
+        HIJACK_SUCCESSOR_VACATED if reboot_hold(record) => Ok(retain(
+            "uncertain",
+            "the successor was dispatched but takeover was not confirmed",
+            record,
+        )),
         HIJACK_SUCCESSOR_VACATED => Ok(return_to_held_with_code(
             "successor_vacated",
             "the reserved successor exited without acknowledging and no live process holds the workspace; return to held",
@@ -319,11 +327,32 @@ fn successor_queued_matches(
     }
 }
 
+fn reboot_hold(record: &AgentHijackRecordWire) -> bool {
+    agent_hijack_provenance(
+        Some(record.origin.as_str()),
+        record.restart_id.as_deref(),
+    )
+    .held_by
+        == HIJACK_ORIGIN_REBOOT
+}
+
 fn successor_proven(
     record: &AgentHijackRecordWire,
     observed: &AgentHijackSuccessorObservationWire,
 ) -> bool {
     if observed.name_only {
+        return false;
+    }
+    if reboot_hold(record)
+        && !(observed.inheritance_acknowledged
+            && observed.workspace_matches
+            && observed.lineage_matches
+            && observed.name == record.reserved_successor_name
+            && nonempty(record.launch_identity.as_deref()).is_some()
+            && successor_queued_matches(record, observed)
+            && nonempty(record.admission_identity.as_deref()).is_some()
+            && record.admission_identity == observed.admission_identity)
+    {
         return false;
     }
     if let Some(recorded) = nonempty(record.launch_identity.as_deref()) {
@@ -554,6 +583,41 @@ mod tests {
         let decision = hijack_recovery_reconcile(&record, &observed).unwrap();
         assert_eq!(decision.outcome, HIJACK_RECONCILE_RETURN_TO_HELD);
         assert_eq!(decision.code.as_deref(), Some("dispatch_timeout"));
+    }
+
+    #[test]
+    fn reboot_needs_proof_of_takeover_or_non_dispatch() {
+        let mut record = resolving();
+        record.origin = super::super::origin::AgentHijackOriginWire::Reboot;
+        record.restart_id = Some("r".into());
+        record.launch_identity = Some("id".into());
+        record.admission_request_id = Some("request".into());
+        record.admission_identity = Some("fingerprint".into());
+        let mut observed = facts();
+        observed.dispatch_bound_seconds = 1.0;
+        observed.successor = AgentHijackSuccessorObservationWire {
+            kind: HIJACK_SUCCESSOR_QUEUED.into(),
+            admission_request_id: record.admission_request_id.clone(),
+            admission_identity: record.admission_identity.clone(),
+            launch_identity: record.launch_identity.clone(),
+            name: record.reserved_successor_name.clone(),
+            launch_identity_matches: true,
+            workspace_matches: true,
+            lineage_matches: true,
+            ..Default::default()
+        };
+        let outcome = |obs: &AgentHijackReconcileFactsWire| {
+            hijack_recovery_reconcile(&record, obs).unwrap().outcome
+        };
+        assert_eq!(outcome(&observed), HIJACK_RECONCILE_KEEP_RESOLVING);
+        observed.successor.kind = HIJACK_SUCCESSOR_VACATED.into();
+        assert_eq!(outcome(&observed), HIJACK_RECONCILE_RETAIN_WITH_ERROR);
+        observed.successor.kind = HIJACK_SUCCESSOR_LIVE.into();
+        assert_eq!(outcome(&observed), HIJACK_RECONCILE_RETAIN_WITH_ERROR);
+        observed.successor.inheritance_acknowledged = true;
+        assert_eq!(outcome(&observed), HIJACK_RECONCILE_ADOPT);
+        observed.successor.workspace_matches = false;
+        assert_eq!(outcome(&observed), HIJACK_RECONCILE_RETAIN_WITH_ERROR);
     }
 
     #[test]
