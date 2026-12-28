@@ -242,10 +242,29 @@ pub fn clear_provider_disable(
     sase_home: &Path,
     provider: &str,
 ) -> Result<bool, ProviderDisableError> {
+    clear_disable(sase_home, provider, None)
+}
+
+/// A delayed confirmation must never clear a replacement disable.
+pub fn clear_provider_disable_if_matches(
+    sase_home: &Path,
+    expected: &ProviderDisableWire,
+) -> Result<bool, ProviderDisableError> {
+    clear_disable(sase_home, &expected.provider, Some(expected))
+}
+
+fn clear_disable(
+    sase_home: &Path,
+    provider: &str,
+    expected: Option<&ProviderDisableWire>,
+) -> Result<bool, ProviderDisableError> {
     let provider = validate_provider(provider)?;
     with_lock(sase_home, || {
         let path = provider_disable_state_path(sase_home);
         let mut records = read_records_locked(sase_home, None)?;
+        if expected.is_some() && records.get(&provider) != expected {
+            return Ok(false);
+        }
         let removed = records.remove(&provider).is_some();
         if !removed {
             return Ok(false);
@@ -696,6 +715,43 @@ mod tests {
         assert_eq!(replacement.mode, SOFT);
         let snapshot = get_provider_disables(temp.path(), NOW).unwrap();
         assert_eq!(snapshot.disables, vec![replacement, codex]);
+    }
+
+    #[test]
+    fn conditional_clear_preserves_replacements() {
+        let temp = tempdir().unwrap();
+        let set = |source, now, mode| {
+            set_provider_disable_relative(
+                temp.path(),
+                "claude",
+                None,
+                source,
+                now,
+                mode,
+            )
+            .unwrap()
+        };
+        let preview = set("ace", NOW, SOFT);
+        for (source, mode) in
+            [("ace", SOFT), ("ace", HARD), ("usage_limit", HARD)]
+        {
+            let current = set(source, NOW + 1.0, mode);
+            assert!(!clear_provider_disable_if_matches(temp.path(), &preview)
+                .unwrap());
+            assert_eq!(
+                get_provider_disables(temp.path(), NOW + 1.0)
+                    .unwrap()
+                    .disables,
+                vec![current]
+            );
+        }
+        let renewed = set("ace", NOW + 2.0, SOFT);
+        assert!(
+            clear_provider_disable_if_matches(temp.path(), &renewed).unwrap()
+        );
+        assert!(
+            !clear_provider_disable_if_matches(temp.path(), &renewed).unwrap()
+        );
     }
 
     #[test]

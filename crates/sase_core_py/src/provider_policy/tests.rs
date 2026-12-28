@@ -367,6 +367,13 @@ fn provider_disable_bindings_round_trip_and_replace() {
             json!([replacement_value, codex_value])
         );
 
+        assert!(!py_provider_disable_clear_if_matches(&home, first.bind(py))
+            .unwrap());
+        assert!(py_provider_disable_clear_if_matches(
+            &home,
+            replacement.bind(py)
+        )
+        .unwrap());
         assert!(py_provider_disable_clear(&home, "codex").unwrap());
         assert!(!py_provider_disable_clear(&home, "codex").unwrap());
     });

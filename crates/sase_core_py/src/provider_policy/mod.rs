@@ -412,6 +412,20 @@ fn py_provider_disable_clear(
         .map_err(provider_disable_error_to_pyerr)
 }
 
+#[pyfunction]
+#[pyo3(name = "provider_disable_clear_if_matches")]
+fn py_provider_disable_clear_if_matches(
+    sase_home: &str,
+    expected: &Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    let record = provider_priority_dict_from_py(expected, "expected disable")?;
+    sase_core::provider_disable::clear_provider_disable_if_matches(
+        &PathBuf::from(sase_home),
+        &record,
+    )
+    .map_err(provider_disable_error_to_pyerr)
+}
+
 // --- Temporary LLM provider priority ----------------------------------
 fn provider_priority_error_to_pyerr(err: ProviderPriorityDomainError) -> PyErr {
     match err {
@@ -1338,6 +1352,7 @@ pub(crate) fn register_provider_policy(
     m.add_function(wrap_pyfunction!(py_provider_disable_try_set_relative, m)?)?;
     m.add_function(wrap_pyfunction!(py_provider_disable_try_set_until, m)?)?;
     m.add_function(wrap_pyfunction!(py_provider_disable_clear, m)?)?;
+    m.add_function(wrap_pyfunction!(py_provider_disable_clear_if_matches, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_provider_priority_wire_schema_version,
         m
