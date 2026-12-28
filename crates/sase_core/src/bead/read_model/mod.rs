@@ -19,6 +19,8 @@ mod tail;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_schema_upgrade;
+#[cfg(test)]
 mod tests_version;
 mod triage_owners;
 

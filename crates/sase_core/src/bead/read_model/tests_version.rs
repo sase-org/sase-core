@@ -30,7 +30,7 @@ const SEED_ISSUES_JSONL: &str = concat!(
     "{\"id\":\"beads-1.1\",\"title\":\"Phase\",\"status\":\"open\",\"issue_type\":\"phase\",\"parent_id\":\"beads-1\",\"created_at\":\"2026-01-01T00:01:00Z\"}\n",
 );
 
-fn test_store_path(temp: &tempfile::TempDir) -> (PathBuf, PathBuf) {
+pub(super) fn test_store_path(temp: &tempfile::TempDir) -> (PathBuf, PathBuf) {
     let beads_dir = temp.path().join("beads");
     fs::create_dir_all(&beads_dir).unwrap();
     let cache_path = temp
@@ -40,7 +40,7 @@ fn test_store_path(temp: &tempfile::TempDir) -> (PathBuf, PathBuf) {
     (beads_dir, cache_path)
 }
 
-fn seed_event_store(beads_dir: &Path) {
+pub(super) fn seed_event_store(beads_dir: &Path) {
     fs::create_dir_all(beads_dir.join("events/streams")).unwrap();
     fs::write(beads_dir.join("config.json"), "{}\n").unwrap();
     let outcome = parse_issues_jsonl(SEED_ISSUES_JSONL);
@@ -50,7 +50,7 @@ fn seed_event_store(beads_dir: &Path) {
     write_event_store(beads_dir, &streams).unwrap();
 }
 
-fn committed_meta(cache_path: &Path) -> CacheMeta {
+pub(super) fn committed_meta(cache_path: &Path) -> CacheMeta {
     let connection =
         open_read_only(cache_path, Duration::from_secs(5)).unwrap();
     let meta = read_meta(&connection).unwrap();
@@ -58,7 +58,7 @@ fn committed_meta(cache_path: &Path) -> CacheMeta {
     meta
 }
 
-fn set_meta(cache_path: &Path, key: &str, value: &str) {
+pub(super) fn set_meta(cache_path: &Path, key: &str, value: &str) {
     let connection = open_read_write(cache_path, Duration::from_secs(5))
         .unwrap_or_else(|_| panic!("cache must open to seed {key}"));
     connection
@@ -96,7 +96,7 @@ fn assert_stored_crate_current(cache_path: &Path) {
     );
 }
 
-fn assert_cache_matches_replay(beads_dir: &Path, cache_path: &Path) {
+pub(super) fn assert_cache_matches_replay(beads_dir: &Path, cache_path: &Path) {
     let report = read_model_verify_cache_at(beads_dir, cache_path);
     assert!(report.compared, "{}", report.reason);
     assert!(report.matched, "{}", report.reason);

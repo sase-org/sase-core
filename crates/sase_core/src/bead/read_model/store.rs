@@ -53,7 +53,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::artifact_link::{ArtifactLinkOriginWire, BeadLinkDirectionWire};
@@ -79,6 +79,7 @@ use super::refresh::{refresh_changed_store, RefreshFinish};
 /// Schema version of the read-model SQLite file.
 ///
 /// Any schema change means drop and rebuild: old files are never migrated.
+/// [`ensure_current_schema_in_txn`] drops and recreates the tables in place.
 ///
 /// Version 2 adds the `task_type`, `plus_one`, and `is_flag` issue columns
 /// behind the `read-model-queries` indexed list filters and index
@@ -576,14 +577,50 @@ pub(super) fn newer_cache_version_reason(cache_path: &Path) -> Option<String> {
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .ok()?;
-    let cached: String = connection
-        .query_row(
-            "SELECT value FROM meta NOT INDEXED WHERE key = 'crate_version'",
-            [],
-            |row| row.get(0),
-        )
-        .ok()?;
-    let cached = semver::Version::parse(&cached).ok()?;
+    stored_newer_version_reason(&connection)
+}
+
+/// [`newer_cache_version_reason`] on an already open connection.
+///
+/// Each key is read on its own, so one missing or damaged value never hides
+/// a newer version recorded in another.
+fn stored_newer_version_reason(connection: &Connection) -> Option<String> {
+    let stored = |key: &str| -> Option<String> {
+        connection
+            .query_row(
+                "SELECT value FROM meta NOT INDEXED WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .ok()
+    };
+    newer_version_reason(
+        stored("schema_version").and_then(|value| value.parse().ok()),
+        stored("reducer_version").and_then(|value| value.parse().ok()),
+        stored("crate_version").as_deref(),
+    )
+}
+
+/// Reason a cache with these versions belongs to a newer core, if it does.
+///
+/// The schema and reducer versions count on their own because both can move
+/// between two builds that share one crate version.
+fn newer_version_reason(
+    schema: Option<u32>,
+    reducer: Option<u32>,
+    crate_text: Option<&str>,
+) -> Option<String> {
+    for (name, cached, reader) in [
+        ("schema", schema, READ_MODEL_SCHEMA_VERSION),
+        ("reducer", reducer, READ_MODEL_REDUCER_VERSION),
+    ] {
+        if let Some(cached) = cached.filter(|cached| *cached > reader) {
+            return Some(format!(
+                "cache {name} version {cached} is newer than reader {reader}: replay without modifying the cache"
+            ));
+        }
+    }
+    let cached = semver::Version::parse(crate_text?).ok()?;
     let reader = semver::Version::parse(&crate_version()).ok()?;
     (cached > reader).then(|| {
         format!(
@@ -1511,6 +1548,13 @@ fn meta_counter(values: &BTreeMap<String, String>, key: &str) -> u64 {
 
 /// Reason the cached rows must be dropped, or `None` when versions match.
 fn version_mismatch_reason(meta: &CacheMeta) -> Option<String> {
+    if let Some(reason) = newer_version_reason(
+        Some(meta.schema_version),
+        Some(meta.reducer_version),
+        Some(&meta.crate_version),
+    ) {
+        return Some(reason);
+    }
     if meta.schema_version != READ_MODEL_SCHEMA_VERSION {
         return Some(format!(
             "schema version {} != {READ_MODEL_SCHEMA_VERSION}: the next read rebuilds",
@@ -1870,69 +1914,7 @@ fn recreate_cache_tables_in_place(
     connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(WriteFault::from_sqlite)?;
-    let outcome = (|| {
-        let mut counters = BTreeMap::new();
-        let mut statement = connection
-            .prepare("SELECT key, value FROM meta NOT INDEXED")
-            .map_err(WriteFault::from_sqlite)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(WriteFault::from_sqlite)?;
-        for row in rows {
-            let (key, value) = row.map_err(WriteFault::from_sqlite)?;
-            if matches!(
-                key.as_str(),
-                "generation" | "content_generation" | "invalidated_generation"
-            ) {
-                counters.insert(key, value.parse::<u64>().unwrap_or(0));
-            }
-        }
-        drop(statement);
-        for table in [
-            "alloc_child",
-            "alloc_top",
-            "suffix_catalog",
-            "link_provenance",
-            "edges",
-            "issues",
-            "streams",
-            "meta",
-        ] {
-            connection
-                .execute_batch(&format!("DROP TABLE IF EXISTS {table}"))
-                .map_err(WriteFault::from_sqlite)?;
-        }
-        connection
-            .execute_batch(CACHE_SCHEMA_DDL)
-            .map_err(WriteFault::from_sqlite)?;
-        for (key, value) in super::meta_keys::tail_meta_defaults() {
-            connection
-                .execute(
-                    "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-                    rusqlite::params![key, value],
-                )
-                .map_err(WriteFault::from_sqlite)?;
-        }
-        for key in
-            ["generation", "content_generation", "invalidated_generation"]
-        {
-            let value = counters
-                .get(key)
-                .copied()
-                .unwrap_or_default()
-                .saturating_add(1);
-            connection
-                .execute(
-                    "UPDATE meta SET value = ?1 WHERE key = ?2",
-                    rusqlite::params![value.to_string(), key],
-                )
-                .map_err(WriteFault::from_sqlite)?;
-        }
-        Ok::<(), WriteFault>(())
-    })();
-    match outcome {
+    match recreate_cache_tables_in_txn(connection) {
         Ok(()) => connection
             .execute_batch("COMMIT")
             .map_err(WriteFault::from_sqlite),
@@ -1941,6 +1923,72 @@ fn recreate_cache_tables_in_place(
             Err(error)
         }
     }
+}
+
+/// Drop and recreate every cache table inside the caller's open write
+/// transaction, moving the generation counters forward so any in-flight
+/// writer's compare-and-swap loses.
+fn recreate_cache_tables_in_txn(
+    connection: &Connection,
+) -> Result<(), WriteFault> {
+    let mut counters = BTreeMap::new();
+    let mut statement = connection
+        .prepare("SELECT key, value FROM meta NOT INDEXED")
+        .map_err(WriteFault::from_sqlite)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(WriteFault::from_sqlite)?;
+    for row in rows {
+        let (key, value) = row.map_err(WriteFault::from_sqlite)?;
+        if matches!(
+            key.as_str(),
+            "generation" | "content_generation" | "invalidated_generation"
+        ) {
+            counters.insert(key, value.parse::<u64>().unwrap_or(0));
+        }
+    }
+    drop(statement);
+    for table in [
+        "alloc_child",
+        "alloc_top",
+        "suffix_catalog",
+        "link_provenance",
+        "edges",
+        "issues",
+        "streams",
+        "meta",
+    ] {
+        connection
+            .execute_batch(&format!("DROP TABLE IF EXISTS {table}"))
+            .map_err(WriteFault::from_sqlite)?;
+    }
+    connection
+        .execute_batch(CACHE_SCHEMA_DDL)
+        .map_err(WriteFault::from_sqlite)?;
+    for (key, value) in super::meta_keys::tail_meta_defaults() {
+        connection
+            .execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value],
+            )
+            .map_err(WriteFault::from_sqlite)?;
+    }
+    for key in ["generation", "content_generation", "invalidated_generation"] {
+        let value = counters
+            .get(key)
+            .copied()
+            .unwrap_or_default()
+            .saturating_add(1);
+        connection
+            .execute(
+                "UPDATE meta SET value = ?1 WHERE key = ?2",
+                rusqlite::params![value.to_string(), key],
+            )
+            .map_err(WriteFault::from_sqlite)?;
+    }
+    Ok(())
 }
 
 /// Manifest content plus parsed config the tail gate compares.
@@ -2666,6 +2714,67 @@ fn apply_schema_ddl(connection: &Connection) -> Result<(), WriteFault> {
     Ok(())
 }
 
+/// Schema version an existing file records, or `None` for a file with no
+/// `meta` table or no version. An unreadable value counts as version 0, as
+/// in [`read_meta`].
+fn stored_schema_version(
+    connection: &Connection,
+) -> Result<Option<u32>, WriteFault> {
+    let has_meta: bool = connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(WriteFault::from_sqlite)?;
+    if !has_meta {
+        return Ok(None);
+    }
+    let value: Option<String> = connection
+        .query_row(
+            "SELECT value FROM meta NOT INDEXED WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(WriteFault::from_sqlite)?;
+    Ok(value.map(|value| value.parse().unwrap_or(0)))
+}
+
+/// What [`ensure_current_schema_in_txn`] did to an existing file.
+#[derive(PartialEq, Eq)]
+enum SchemaOutcome {
+    /// Missing objects and meta keys were added; the rows are untouched.
+    Healed,
+    /// An older schema was replaced by empty current tables.
+    Recreated,
+}
+
+/// Bring an existing file to the running schema inside the caller's open
+/// write transaction.
+///
+/// The stored version decides before any DDL runs: `CREATE TABLE IF NOT
+/// EXISTS` keeps an older table as it is, so an index on a newer column
+/// would fail and the file could never upgrade. Deciding under the write
+/// lock means a process that loses the race sees the winner's version and
+/// leaves the winner's tables alone, including when the winner is newer.
+fn ensure_current_schema_in_txn(
+    connection: &Connection,
+) -> Result<SchemaOutcome, WriteFault> {
+    if let Some(reason) = stored_newer_version_reason(connection) {
+        return Err(WriteFault::Other(reason));
+    }
+    if stored_schema_version(connection)?
+        .is_some_and(|stored| stored < READ_MODEL_SCHEMA_VERSION)
+    {
+        recreate_cache_tables_in_txn(connection)?;
+        return Ok(SchemaOutcome::Recreated);
+    }
+    apply_schema_ddl(connection)?;
+    backfill_meta_keys(connection)?;
+    Ok(SchemaOutcome::Healed)
+}
+
 /// Insert any missing meta default without touching existing keys.
 fn insert_meta_defaults(connection: &Connection) -> Result<(), WriteFault> {
     for (key, value) in tail_meta_defaults() {
@@ -2758,20 +2867,21 @@ fn create_cache_atomically(cache_path: &Path) -> Result<(), Fault> {
 }
 
 /// Heal an existing database file in place: create any missing schema
-/// object and backfill any missing meta key, without touching rows.
+/// object and backfill any missing meta key, without touching rows. A file
+/// from an older schema gets empty current tables instead, and the
+/// freshness pass that follows rebuilds them.
 ///
 /// A valid-but-schema-less or partially initialized file left by an
 /// older build heals on the next freshness pass instead of staying
 /// `Fault::Cache` forever. Never unlinks: a concurrent connection may
 /// hold the file open.
-fn heal_schema_in_place(cache_path: &Path) -> Result<(), Fault> {
+pub(super) fn heal_schema_in_place(cache_path: &Path) -> Result<(), Fault> {
     let connection = open_read_write(cache_path, REBUILD_BUSY_TIMEOUT)?;
     match run_cache_write_with_repair(cache_path, &connection, || {
         connection
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(WriteFault::from_sqlite)?;
-        apply_schema_ddl(&connection)?;
-        backfill_meta_keys(&connection)?;
+        ensure_current_schema_in_txn(&connection)?;
         connection
             .execute_batch("COMMIT")
             .map_err(WriteFault::from_sqlite)?;
@@ -2829,8 +2939,15 @@ fn invalidate_cache_in_place(cache_path: &Path) -> Result<(), WriteFault> {
         connection
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(WriteFault::from_sqlite)?;
-        apply_schema_ddl(&connection)?;
-        backfill_meta_keys(&connection)?;
+        if ensure_current_schema_in_txn(&connection)?
+            == SchemaOutcome::Recreated
+        {
+            // The recreated tables are empty, carry the running versions
+            // and a moved generation: nothing is left to invalidate.
+            return connection
+                .execute_batch("COMMIT")
+                .map_err(WriteFault::from_sqlite);
+        }
         let generation = meta_counter_value(&connection, "generation")?;
         let content = meta_counter_value(&connection, "content_generation")?;
         let invalidated =
