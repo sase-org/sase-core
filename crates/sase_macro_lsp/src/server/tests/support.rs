@@ -968,6 +968,20 @@ pub(super) fn write_v5_project_tag_catalog_with_state(path: &Path) {
                     "tag": "+old",
                     "accent_index": 3,
                     "current": false
+                },
+                {
+                    "name": "fleet",
+                    "vcs_prefix": "gh",
+                    "display_tag": "#gh:fleet",
+                    "provider_display": "GitHub",
+                    "description": "",
+                    "aliases": [],
+                    "entry_kind": "project",
+                    "kind": "project",
+                    "project": "fleet",
+                    "status": "",
+                    "key": "gh_org__fleet",
+                    "tag": "+fleet"
                 }
             ],
             "accent_palette": ["#111111", "#222222", "#333333", "#444444", "#555555", "#666666"],
@@ -987,6 +1001,12 @@ pub(super) fn write_v5_project_tag_catalog_with_state(path: &Path) {
                     "workflow_type": "gh",
                     "state": "disabled",
                     "workspace_dir": "/tmp/old"
+                },
+                {
+                    "key": "gh_org__fleet",
+                    "name": "fleet",
+                    "workflow_type": "gh",
+                    "state": "not_set_up"
                 },
                 {
                     "key": "git_orphan",

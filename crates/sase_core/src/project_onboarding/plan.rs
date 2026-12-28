@@ -227,7 +227,7 @@ fn preview_identity(
     }
 }
 
-fn preview_key(
+pub(super) fn preview_key(
     target: &ProjectOnboardingTargetWire,
     record: Option<&ProjectOnboardingRecordFactsWire>,
     projects: &[ProjectOnboardingProjectFactsWire],
@@ -951,7 +951,7 @@ fn is_managed(facts: &ProjectOnboardingFactsWire) -> bool {
             || facts.local_managed == Some(true))
 }
 
-fn occupied_refs(
+pub(super) fn occupied_refs(
     projects: &[ProjectOnboardingProjectFactsWire],
     exclude_key: Option<&str>,
 ) -> BTreeSet<String> {
@@ -1024,7 +1024,7 @@ fn allocate_name(base: &str, occupied: &BTreeSet<String>) -> String {
     }
 }
 
-fn fold_ref(value: &str) -> String {
+pub(super) fn fold_ref(value: &str) -> String {
     value.trim().case_fold().collect()
 }
 
@@ -1066,7 +1066,7 @@ fn step(
     }
 }
 
-fn blocker(
+pub(super) fn blocker(
     code: &str,
     message: impl Into<String>,
     hint: impl Into<String>,

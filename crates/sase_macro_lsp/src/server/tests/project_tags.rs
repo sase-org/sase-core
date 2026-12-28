@@ -455,6 +455,25 @@ async fn hover_shows_state_and_workspace_dir() {
         "{}",
         markup.value
     );
+
+    let hover = server
+        .hover_for_text("+fleet fix".to_string(), Position::new(0, 2))
+        .await
+        .expect("configured tag hover");
+    let lsp_types::HoverContents::Markup(markup) = hover.contents else {
+        panic!("expected markdown hover");
+    };
+    assert_first_launch_explained(&markup.value);
+}
+
+fn assert_first_launch_explained(markdown: &str) {
+    assert!(
+        markdown.contains(
+            "not set up on this machine. The first launch sets it up"
+        ),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("not_set_up"), "{markdown}");
 }
 
 #[tokio::test]
@@ -504,6 +523,16 @@ async fn completion_docs_show_state_and_workspace_dir() {
         documentation.value.contains("workspace `/tmp/sase`"),
         "{documentation:?}"
     );
+    let fleet = items
+        .iter()
+        .find(|item| item.label == "+fleet")
+        .expect("fleet row");
+    let Some(Documentation::MarkupContent(documentation)) =
+        &fleet.documentation
+    else {
+        panic!("expected configured tag documentation");
+    };
+    assert_first_launch_explained(&documentation.value);
 }
 
 fn quickfix_actions(

@@ -135,6 +135,122 @@ fn default_schema_version() -> u32 {
     PROJECT_ONBOARDING_WIRE_SCHEMA_VERSION
 }
 
+/// One declaration from user config. Provider parsing is an observation,
+/// so a bad ref is a per-entry error, never a failed catalog request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ConfiguredProjectEntryWire {
+    pub name: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub target: Option<ProjectOnboardingTargetWire>,
+    #[serde(default)]
+    pub parse_error: Option<String>,
+}
+
+/// Observations about one registration, including disabled projects.
+/// The host normalizes both workspace_dir and target.checkout_dir.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ConfiguredProjectRecordWire {
+    #[serde(flatten)]
+    pub project: ProjectOnboardingProjectFactsWire,
+    #[serde(default)]
+    pub system_managed: bool,
+    #[serde(default)]
+    pub launchable: bool,
+    #[serde(default)]
+    pub workflow_type: Option<String>,
+    #[serde(default)]
+    pub workspace_dir: Option<String>,
+    /// Only the parsed checkout origin, never a key-derived identity.
+    /// None means absent, Some("") means present but unrecognized.
+    #[serde(default)]
+    pub origin_identity: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfiguredProjectsInputWire {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub entries: Vec<ConfiguredProjectEntryWire>,
+    pub records: Vec<ConfiguredProjectRecordWire>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfiguredProjectStatusWire {
+    Ready,
+    Update,
+    NotSetUp,
+    Conflict,
+    Invalid,
+}
+
+/// One result per declaration, in input order. Only Ready, Update and
+/// NotSetUp carry applicable aliases. A conflict can still identify a
+/// registration, for example when its requested new name is taken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfiguredProjectRowWire {
+    pub status: ConfiguredProjectStatusWire,
+    pub record_index: Option<usize>,
+    pub project_key: String,
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub extra_spellings: Vec<String>,
+    pub skipped_aliases: Vec<String>,
+    pub message: String,
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfiguredProjectsWire {
+    pub schema_version: u32,
+    pub rows: Vec<ConfiguredProjectRowWire>,
+}
+
+/// Record selection for gathering apply facts, independent of naming.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectOnboardingMatchInputWire {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub target: ProjectOnboardingTargetWire,
+    pub records: Vec<ConfiguredProjectRecordWire>,
+}
+
+/// The binding the caller locked before gathering fresh observations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfiguredProjectBindingWire {
+    pub name: String,
+    pub workflow_type: String,
+    pub identity_key: String,
+    pub project_key: String,
+}
+
+/// Re-read config and records under the apply locks. Remote and local
+/// marker observations are independent and may be inconclusive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomaticProjectAddInputWire {
+    #[serde(flatten)]
+    pub catalog: ConfiguredProjectsInputWire,
+    pub expected: ConfiguredProjectBindingWire,
+    pub requires_management: bool,
+    #[serde(default)]
+    pub remote: ProjectOnboardingRemoteFactsWire,
+    #[serde(default)]
+    pub local_managed: Option<bool>,
+}
+
+/// The index is into the original records, including any skipped siblings.
+/// A blocker must stop apply even when a record was identified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectOnboardingMatchWire {
+    pub schema_version: u32,
+    pub record_index: Option<usize>,
+    pub blocker: Option<ProjectOnboardingBlockerWire>,
+}
+
 /// One owner/account namespace the host already observed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProjectCandidateNamespaceWire {

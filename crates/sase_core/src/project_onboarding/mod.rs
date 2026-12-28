@@ -1,4 +1,4 @@
-//! Shared project-onboarding classification, creation-form, and plan policy.
+//! Shared project-onboarding matching, classification, form and plan policy.
 //!
 //! Python gathers provider observations, project records, and form
 //! values. This module owns the pure ranking, hide/group rules,
@@ -6,10 +6,14 @@
 //! frontend agrees.
 
 mod classify;
+mod configured;
 mod form;
+mod matching;
 mod plan;
 mod wire;
 
+#[cfg(test)]
+mod configured_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]
@@ -18,8 +22,17 @@ mod tests;
 use thiserror::Error;
 
 pub use classify::classify_project_candidates;
+pub use configured::{check_automatic_project_add, match_configured_projects};
 pub use form::evaluate_repo_creation_form;
+pub use matching::match_project_onboarding_record;
 pub use plan::plan_project_onboarding;
+pub use wire::{
+    AutomaticProjectAddInputWire, ConfiguredProjectBindingWire,
+    ConfiguredProjectEntryWire, ConfiguredProjectRecordWire,
+    ConfiguredProjectRowWire, ConfiguredProjectStatusWire,
+    ConfiguredProjectsInputWire, ConfiguredProjectsWire,
+    ProjectOnboardingMatchInputWire, ProjectOnboardingMatchWire,
+};
 pub use wire::{
     CreationFormErrorWire, CreationFormFieldStateWire, CreationFormRequestWire,
     CreationFormStateWire, ProjectCandidateGroupWire,

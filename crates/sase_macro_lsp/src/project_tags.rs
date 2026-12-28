@@ -147,6 +147,23 @@ pub(crate) fn is_disabled_target(target: &ProjectTagTargetWire) -> bool {
     target.state.as_deref() == Some("disabled")
 }
 
+fn add_target_details(meta: &mut Vec<String>, target: &ProjectTagTargetWire) {
+    match target.state.as_deref() {
+        Some("not_set_up") => meta.push(
+            "not set up on this machine. The first launch sets it up".into(),
+        ),
+        None | Some("") => {}
+        Some(state) => meta.push(format!("state `{state}`")),
+    }
+    if let Some(dir) = target
+        .workspace_dir
+        .as_deref()
+        .filter(|dir| !dir.is_empty())
+    {
+        meta.push(format!("workspace `{dir}`"));
+    }
+}
+
 /// Markdown documentation for a project completion row: the description,
 /// then the ref, key, aliases, current marker, and — when the catalog
 /// target carries them — the lifecycle state and workspace dir.
@@ -176,16 +193,8 @@ pub(crate) fn project_entry_documentation(
     if entry.current == Some(true) {
         meta.push("current".to_string());
     }
-    if let Some(state) = target.and_then(|target| target.state.as_deref()) {
-        if !state.is_empty() {
-            meta.push(format!("state `{state}`"));
-        }
-    }
-    if let Some(dir) = target.and_then(|target| target.workspace_dir.as_deref())
-    {
-        if !dir.is_empty() {
-            meta.push(format!("workspace `{dir}`"));
-        }
+    if let Some(target) = target {
+        add_target_details(&mut meta, target);
     }
     blocks.push(meta.join(" · "));
     blocks.join("\n\n")
@@ -226,16 +235,7 @@ fn resolved_tag_markdown(
     if entry.is_some_and(|entry| entry.current == Some(true)) {
         meta.push("current".to_string());
     }
-    if let Some(state) = target.state.as_deref() {
-        if !state.is_empty() {
-            meta.push(format!("state `{state}`"));
-        }
-    }
-    if let Some(dir) = target.workspace_dir.as_deref() {
-        if !dir.is_empty() {
-            meta.push(format!("workspace `{dir}`"));
-        }
-    }
+    add_target_details(&mut meta, target);
     if target.workflow_type.is_none() {
         meta.push("no VCS provider detected".to_string());
     }

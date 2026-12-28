@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::editor::CompletionAcceptStatusWire;
 
 /// One project the tag catalog knows about: every non-sibling project record
-/// (enabled or disabled) plus the system `home` project.
+/// (enabled or disabled), configured projects still awaiting setup, and
+/// the system `home` project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectTagTargetWire {
     /// Directory key, e.g. `gh_sase-org__sase`.
@@ -22,7 +23,7 @@ pub struct ProjectTagTargetWire {
     /// detected; such targets resolve but never expand.
     #[serde(default)]
     pub workflow_type: Option<String>,
-    /// Lifecycle state (`enabled` | `disabled` | `system`). Older catalogs
+    /// Tag state (`enabled` | `disabled` | `system` | `not_set_up`). Older catalogs
     /// omit it and deserialize to `None`.
     #[serde(default)]
     pub state: Option<String>,
