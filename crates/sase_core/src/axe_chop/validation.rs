@@ -5,10 +5,10 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::wire::{
-    ChopEngineError, ChopLaunchProposalWire, ChopReportBlockWire,
-    ChopReportBulletWire, ChopReportKvItemWire, ChopReportRowWire,
-    ChopReportWire, ChopResultDocumentWire, ChopResultStatusWire,
-    ProposalWaitOnWire, CHOP_RESULT_SCHEMA_VERSION,
+    ChopEngineError, ChopFindingWire, ChopLaunchProposalWire,
+    ChopReportBlockWire, ChopReportBulletWire, ChopReportKvItemWire,
+    ChopReportRowWire, ChopReportWire, ChopResultDocumentWire,
+    ChopResultStatusWire, ProposalWaitOnWire, CHOP_RESULT_SCHEMA_VERSION,
 };
 
 const CLAN_SUMMARY_MAX_BYTES: usize = 32 * 1024;
@@ -119,11 +119,25 @@ pub fn validate_chop_result(
         ));
     }
 
+    let findings = result
+        .findings
+        .as_deref()
+        .map(validate_findings)
+        .transpose()?;
     let mut prior_ids = Vec::new();
     let mut all_ids = BTreeSet::new();
     let mut clan_summaries: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
     for (index, proposal) in result.proposed_launches.iter().enumerate() {
         validate_chop_proposal(proposal, index, &prior_ids)?;
+        if let (Some(items), Some(item)) = (&findings, &proposal.item) {
+            if !items.contains(item.as_str()) {
+                return Err(ChopEngineError::new(
+                    "unknown_finding",
+                    format!("$.proposed_launches[{index}].item"),
+                    "proposal item must appear in findings when supplied",
+                ));
+            }
+        }
         if let (Some(clan), Some(summary)) =
             (proposal.clan.as_deref(), proposal.clan_summary.as_deref())
         {
@@ -153,6 +167,47 @@ pub fn validate_chop_result(
         }
     }
     Ok(())
+}
+
+pub(super) fn validate_item(
+    item: &str,
+    path: &str,
+) -> Result<(), ChopEngineError> {
+    // Run beads store one item per line. File names may contain spaces.
+    if item.trim().is_empty() || item.contains(['\r', '\n', '\0']) {
+        return Err(ChopEngineError::new(
+            "invalid_item",
+            path,
+            "item must be a non-blank single line without NUL bytes",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_findings(
+    findings: &[ChopFindingWire],
+) -> Result<BTreeSet<&str>, ChopEngineError> {
+    let mut items = BTreeSet::new();
+    for (index, finding) in findings.iter().enumerate() {
+        let base = format!("$.findings[{index}]");
+        validate_item(&finding.item, &format!("{base}.item"))?;
+        if !items.insert(finding.item.as_str()) {
+            return Err(ChopEngineError::new(
+                "duplicate_finding",
+                format!("{base}.item"),
+                "finding item is duplicated",
+            ));
+        }
+        validate_optional_text(
+            Some(&finding.evidence),
+            &format!("{base}.evidence"),
+        )?;
+        validate_optional_text(
+            finding.title.as_deref(),
+            &format!("{base}.title"),
+        )?;
+    }
+    Ok(items)
 }
 
 fn validate_chop_report(
@@ -498,6 +553,9 @@ pub fn validate_chop_proposal(
     prior_ids: &[String],
 ) -> Result<(), ChopEngineError> {
     let base = format!("$.proposed_launches[{index}]");
+    if let Some(item) = proposal.item.as_deref() {
+        validate_item(item, &format!("{base}.item"))?;
+    }
     if let Some(id) = proposal.id.as_deref() {
         validate_token(id, &format!("{base}.id"), "proposal id")?;
     }

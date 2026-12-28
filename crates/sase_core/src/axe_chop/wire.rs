@@ -59,6 +59,9 @@ pub enum ProposalWaitOnWire {
 pub struct ChopLaunchProposalWire {
     #[serde(default)]
     pub id: Option<String>,
+    /// The finding addressed by this proposal. Several agents may share it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
     pub prompt: String,
     #[serde(alias = "workspace_ref")]
     pub workspace: String,
@@ -177,6 +180,17 @@ pub enum ChopReportToneWire {
     Accent,
 }
 
+/// One item that is false now, even if the script defers proposing a fix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChopFindingWire {
+    pub item: String,
+    /// Human-readable proof, distinct from the result's evidence paths.
+    pub evidence: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
 /// Versioned document written to `SASE_CHOP_RESULT_FILE`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -193,6 +207,9 @@ pub struct ChopResultDocumentWire {
     pub counters: BTreeMap<String, i64>,
     #[serde(default)]
     pub evidence: Vec<String>,
+    /// Absent on older scripts. An explicit empty list is a clean check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<Vec<ChopFindingWire>>,
     #[serde(default)]
     pub proposed_launches: Vec<ChopLaunchProposalWire>,
 }
@@ -737,4 +754,118 @@ pub struct AxeConfigValidationRequestWire {
     /// Dotted config path to source/provenance label.
     #[serde(default)]
     pub provenance: BTreeMap<String, String>,
+}
+
+/// The four verdicts stored on a run bead. A person canceling a run writes
+/// no verdict. An interruption has a verdict even though it closes as canceled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StandingVerdictWire {
+    Fixed,
+    Missed,
+    Interrupted,
+    AlreadyTrue,
+}
+
+/// A recent run on this task. Timestamps are offset-aware RFC 3339. Only
+/// started runs consume the day's budget, including starts later canceled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StandingRunWire {
+    Ready,
+    Open {
+        started_at: String,
+    },
+    Canceled {
+        started_at: Option<String>,
+    },
+    Settled {
+        started_at: String,
+        ended_at: String,
+        verdict: StandingVerdictWire,
+        items: Vec<String>,
+        /// For a partial fix, only these items count toward the item limit.
+        /// Omit for an all-or-nothing verdict.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        missed_items: Option<Vec<String>>,
+    },
+}
+
+fn default_standing_per_day() -> u64 {
+    12
+}
+
+/// The scheduler supplies one standing task's history in either order.
+/// Unknown history or an inconclusive check is null, never an empty list.
+/// The host supplies a project finding for a check without item support.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandingStartRequestWire {
+    pub schema_version: u32,
+    pub now: String,
+    /// IANA zone for the daily boundary.
+    pub timezone: String,
+    pub recent_runs: Option<Vec<StandingRunWire>>,
+    pub findings: Option<Vec<ChopFindingWire>>,
+    /// Omit to ask about all findings. Supply the surviving proposal items
+    /// to exclude findings the script hasn't proposed yet.
+    pub proposed_items: Option<Vec<String>>,
+    #[serde(default = "default_standing_per_day")]
+    pub per_day: u64,
+    pub paused: bool,
+    pub resumed_at: Option<String>,
+    #[serde(default)]
+    pub closed: bool,
+    /// A person's explicit start bypasses the daily limit only.
+    #[serde(default)]
+    pub manual: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandingStartDecisionWire {
+    pub schema_version: u32,
+    pub may_start: bool,
+    pub items: Vec<String>,
+    /// Includes items absent from this check, for the next script context.
+    pub set_aside: Vec<String>,
+    pub started_today: u64,
+    pub reason: String,
+}
+
+/// What the host observed before running the fresh check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StandingEndWire {
+    Completed,
+    Interrupted,
+    Canceled,
+    /// A waiting request whose check is repeated before approval.
+    Unstarted,
+}
+
+/// The current run is excluded from recent_runs. Findings describe the
+/// whole project, not just the items the run attempted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandingVerdictRequestWire {
+    pub schema_version: u32,
+    pub now: String,
+    pub recent_runs: Option<Vec<StandingRunWire>>,
+    pub findings: Option<Vec<ChopFindingWire>>,
+    pub paused: bool,
+    pub resumed_at: Option<String>,
+    pub items: Vec<String>,
+    pub end: StandingEndWire,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandingVerdictDecisionWire {
+    pub schema_version: u32,
+    /// None means do not settle (including a run already canceled by a person).
+    pub verdict: Option<StandingVerdictWire>,
+    pub missed_items: Vec<String>,
+    pub pause: bool,
+    /// Only items newly set aside by this run, for one-time notices.
+    pub newly_set_aside: Vec<String>,
+    pub reason: String,
 }

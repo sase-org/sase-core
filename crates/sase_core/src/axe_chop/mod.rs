@@ -11,6 +11,7 @@ mod bookkeeping;
 mod config;
 mod decision;
 mod diagnostics;
+mod standing;
 mod targets;
 mod validation;
 mod wire;
@@ -39,6 +40,7 @@ pub use diagnostics::{
     ChopSubprocessDiagnosticWire, ChopSubprocessOutputStatusWire,
     CHOP_SUBPROCESS_DIAGNOSTIC_MAX_BYTES, CHOP_SUBPROCESS_DIAGNOSTIC_MAX_LINES,
 };
+pub use standing::{decide_standing_start, decide_standing_verdict};
 pub use targets::expand_chop_targets;
 pub use validation::{
     derive_chop_agent_name, parse_chop_result, validate_chop_proposal,

@@ -1,3 +1,5 @@
+mod standing;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
@@ -50,6 +52,8 @@ const CHOP_KEYS: &[&str] = &[
     "trigger",
     "once_per",
     "for_each",
+    "standing",
+    "runs",
     "vars",
 ];
 const AXE_DESCRIPTION_SUMMARY_MAX: usize = 100;
@@ -637,18 +641,7 @@ fn validate_chop_config(
             diagnostics,
         );
     }
-    if let Some(value) = config.get("for_each") {
-        if let Err(error) =
-            serde_json::from_value::<ChopForEachConfigWire>(value.clone())
-        {
-            diagnostics.push(diagnostic(
-                request,
-                "invalid_for_each",
-                &child_path(path, "for_each"),
-                &error.to_string(),
-            ));
-        }
-    }
+    standing::validate_targets(request, config, path, diagnostics);
     if let Some(value) = config.get("vars") {
         validate_optional_type(
             request,

@@ -309,6 +309,33 @@ fn py_evaluate_chop_decision<'py>(
     chop_result_to_py(py, &result)
 }
 
+/// Decide whether this task may start one run and which items it covers.
+#[pyfunction]
+#[pyo3(name = "decide_standing_start")]
+fn py_decide_standing_start<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request = chop_request_from_pydict(request, "standing start request")?;
+    let result = sase_core::axe_chop::decide_standing_start(&request)
+        .map_err(chop_error_to_pyerr)?;
+    chop_result_to_py(py, &result)
+}
+
+/// Judge an ended run from the host's fresh check and previous runs.
+#[pyfunction]
+#[pyo3(name = "decide_standing_verdict")]
+fn py_decide_standing_verdict<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request =
+        chop_request_from_pydict(request, "standing verdict request")?;
+    let result = sase_core::axe_chop::decide_standing_verdict(&request)
+        .map_err(chop_error_to_pyerr)?;
+    chop_result_to_py(py, &result)
+}
+
 /// Transform a runner-owned checkpoint document.
 #[pyfunction]
 #[pyo3(name = "apply_chop_checkpoint_update")]
@@ -497,6 +524,8 @@ pub(crate) fn register_axe(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_validate_chop_proposal, m)?)?;
     m.add_function(wrap_pyfunction!(py_derive_chop_agent_name, m)?)?;
     m.add_function(wrap_pyfunction!(py_evaluate_chop_decision, m)?)?;
+    m.add_function(wrap_pyfunction!(py_decide_standing_start, m)?)?;
+    m.add_function(wrap_pyfunction!(py_decide_standing_verdict, m)?)?;
     m.add_function(wrap_pyfunction!(py_apply_chop_checkpoint_update, m)?)?;
     m.add_function(wrap_pyfunction!(py_check_and_record_chop_once_per, m)?)?;
     m.add_function(wrap_pyfunction!(py_release_chop_once_per, m)?)?;

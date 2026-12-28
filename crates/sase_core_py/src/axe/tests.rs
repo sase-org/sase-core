@@ -935,3 +935,49 @@ fn digest_standing_binding_maps_schema_and_structural_errors_to_value_error() {
         }
     });
 }
+
+#[test]
+fn standing_job_contracts_round_trip_through_registered_bindings() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let call = |name: &str, value: &JsonValue| {
+            let input = json_value_to_py(py, value).unwrap();
+            let result = module.getattr(name).unwrap().call1((input,))?;
+            py_to_json_value(&result)
+        };
+        let findings = json!([{"item":"a.py", "evidence":"715 lines", "title":"Split a.py"}]);
+        let result = call("validate_chop_result", &json!({
+            "schema_version":1, "status":"ok", "findings":findings,
+            "proposed_launches":[{"prompt":"Split it", "workspace":"git:sase", "item":"a.py"}]
+        })).unwrap();
+        assert_eq!(result["findings"], findings);
+        assert_eq!(result["proposed_launches"][0]["item"], "a.py");
+
+        let mut request = json!({
+            "schema_version":1, "now":"2026-12-27T15:00:00Z", "timezone":"America/New_York",
+            "paused":false, "findings":result["findings"], "recent_runs":[{"state":"ready"}]
+        });
+        let start = call("decide_standing_start", &request).unwrap();
+        assert_eq!(start["may_start"], true);
+        assert_eq!(start["items"], json!(["a.py"]));
+        assert_eq!(start["set_aside"], json!([]));
+        request["timezone"] = json!("invalid");
+        let error = call("decide_standing_start", &request).unwrap_err();
+        assert!(error.is_instance_of::<PyValueError>(py));
+        assert!(error.to_string().contains("invalid_timezone"));
+
+        request.as_object_mut().unwrap().remove("timezone");
+        request["items"] = start["items"].clone();
+        request["end"] = json!("completed");
+        request["findings"] = JsonValue::Null;
+        let unknown = call("decide_standing_verdict", &request).unwrap();
+        assert_eq!(unknown["verdict"], JsonValue::Null);
+        assert_eq!(unknown["pause"], false);
+        request["findings"] = json!([]);
+        let fixed = call("decide_standing_verdict", &request).unwrap();
+        assert_eq!(fixed["verdict"], "fixed");
+        assert_eq!(fixed["pause"], false);
+    });
+}
