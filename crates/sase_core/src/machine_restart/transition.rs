@@ -6,8 +6,8 @@ use super::after::{RestartAfterVerdictWire, RestartAfterWire, RestartHowWire};
 use super::before::{RestartBeforeVerdictWire, RestartBeforeWire};
 use super::error::MachineRestartError;
 use super::hold::{
-    machine_restart_hold, RestartConsentWire, RestartHoldRequestWire,
-    RestartHoldWire,
+    machine_restart_hold, planned_hold, RestartConsentWire,
+    RestartHoldRequestWire, RestartHoldWire,
 };
 use super::record::{
     check_schema, required, usable_time, RestartAgentRecordWire,
@@ -48,6 +48,13 @@ pub enum RestartEventWire {
     AgentPaused {
         key: String,
         hold: RestartHoldWire,
+    },
+    /// Complete custody without agreeing to a continuation. The observation
+    /// must still prove the exact failed save that was presented for review.
+    AgentPauseUnsaved {
+        key: String,
+        hold: RestartHoldWire,
+        observation: Box<RestartHoldRequestWire>,
     },
     AgentPauseFailed {
         key: String,
@@ -129,6 +136,7 @@ impl RestartEventWire {
             Self::AgentListed { .. } => "agent_listed",
             Self::AgentPausing { .. } => "agent_pausing",
             Self::AgentPaused { .. } => "agent_paused",
+            Self::AgentPauseUnsaved { .. } => "agent_pause_unsaved",
             Self::AgentPauseFailed { .. } => "agent_pause_failed",
             Self::AgentDecided { .. } => "agent_decided",
             Self::AgentDeferred { .. } => "agent_deferred",
@@ -262,6 +270,31 @@ fn apply(
             agent.state = Agent::Paused;
             agent.hold = Some(hold.clone());
             agent.continue_agreed = true;
+        }
+        Event::AgentPauseUnsaved {
+            key,
+            hold,
+            observation,
+        } => {
+            if hold.work_saved
+                || !hold.valid_for(key)
+                || planned_hold(record, observation)?.as_ref() != Some(hold)
+            {
+                return Err(illegal(key, "unproven failed save", event));
+            }
+            let agent = change(record, key, event, &[Agent::Pausing], at)?;
+            agent.pause_restart_id = None;
+            agent.state = Agent::Paused;
+            agent.hold = Some(hold.clone());
+            agent.continue_agreed = false;
+            agent.resume_requested = false;
+            agent.reason = RestartReasonWire::WorkNotSaved;
+            agent.text = super::after::WORK_NOT_SAVED.into();
+            agent.note = observation
+                .hijack
+                .save_result
+                .as_ref()
+                .and_then(|save| save.reason.clone());
         }
         Event::AgentPauseFailed { key, note } => {
             let agent = change(record, key, event, &[Agent::Pausing], at)?;
@@ -492,7 +525,9 @@ fn accepts(state: Restart, event: &RestartEventWire) -> bool {
         }
         Event::AgentCarried { .. } => state == Restart::Recovering,
         // A cancel does not take back a pause that is under way.
-        Event::AgentPaused { .. } | Event::AgentPauseFailed { .. } => {
+        Event::AgentPaused { .. }
+        | Event::AgentPauseUnsaved { .. }
+        | Event::AgentPauseFailed { .. } => {
             matches!(state, Restart::Pausing | Restart::Canceling)
         }
         Event::AgentDecided { .. }
@@ -632,6 +667,9 @@ fn decide(
     if agent.pause_restart_id.is_some() && verdict.needs_pause {
         return Err(illegal(&key, "pause incomplete", event));
     }
+    // A verdict computed before the failed-save checkpoint must not grant
+    // automatic consent against the checkpoint, even with a newer save.
+    let was_unsaved = agent.hold.as_ref().is_some_and(|h| !h.work_saved);
     if let Some(hold) = &verdict.hold {
         let current = agent.hold.as_ref();
         if !hold.valid_for(&key)
@@ -659,7 +697,8 @@ fn decide(
         let Some(hold) = &verdict.hold else {
             return Err(illegal(&key, "needs custody", event));
         };
-        let automatic = !repeated && hold.work_saved && !hold.finishing;
+        let automatic =
+            !repeated && !was_unsaved && hold.work_saved && !hold.finishing;
         let authorized = match verdict.consent {
             Some(RestartConsentWire::Explicit) => agent.resume_requested,
             Some(RestartConsentWire::Planned) => {

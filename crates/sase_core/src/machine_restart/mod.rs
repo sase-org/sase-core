@@ -17,6 +17,7 @@ mod epic;
 mod error;
 mod facts;
 mod hold;
+mod next;
 mod reason;
 mod record;
 mod transition;
@@ -52,6 +53,10 @@ pub use facts::{
 pub use hold::{
     machine_restart_hold, RestartConsentWire, RestartHoldDecisionWire,
     RestartHoldReasonWire, RestartHoldRequestWire, RestartHoldWire,
+};
+pub use next::{
+    machine_restart_next, RestartCandidateWire, RestartLiveTurnWire,
+    RestartNextRequestWire, RestartNextWire,
 };
 pub use reason::RestartReasonWire;
 pub use record::{

@@ -496,3 +496,189 @@ fn only_our_own_failed_attempt_can_carry_consent_to_the_next_revision() {
         Agent::Back
     );
 }
+
+fn planned_transfer() -> RestartRecordWire {
+    let verdict = machine_restart_before(&RestartBeforeRequestWire {
+        schema_version: 1,
+        agents: vec![working(KEY)],
+    })
+    .unwrap()
+    .remove(0);
+    machine_restart_advance(
+        &super::next::planned(),
+        &[
+            Event::AgentListed {
+                verdict,
+                name: None,
+            },
+            Event::PausingBegan,
+            Event::AgentPausing { key: KEY.into() },
+        ],
+        NOW,
+    )
+    .unwrap()
+}
+
+fn failed_save() -> RestartHoldRequestWire {
+    let mut request = observation();
+    request.continue_after_unplanned = true;
+    let save = request.hijack.save_result.as_mut().unwrap();
+    save.state = "failed".into();
+    save.reason = Some("broken pack".into());
+    request
+}
+
+fn unsaved(hold: &RestartHoldWire, request: &RestartHoldRequestWire) -> Event {
+    Event::AgentPauseUnsaved {
+        key: KEY.into(),
+        hold: hold.clone(),
+        observation: Box::new(request.clone()),
+    }
+}
+
+#[test]
+fn an_unsaved_pause_requires_the_exact_live_proof() {
+    let r = planned_transfer();
+    let request = failed_save();
+    let hold = decision(&r, &request).verdict.unwrap().hold.unwrap();
+    rejects(
+        &r,
+        Event::AgentPaused {
+            key: KEY.into(),
+            hold: hold.clone(),
+        },
+    );
+    let verified = observation();
+    let saved = decision(&r, &verified).verdict.unwrap().hold.unwrap();
+    rejects(&r, unsaved(&saved, &verified));
+    rejects(&pausing(), unsaved(&hold, &request));
+    let changes: &[fn(&mut RestartHoldRequestWire)] = &[
+        |o| o.hijack.revision += 1,
+        |o| o.hijack.save_result = None,
+        |o| o.hijack.save_result.as_mut().unwrap().reason = None,
+        |o| o.hijack.origin = AgentHijackOriginWire::Person,
+        |o| o.hijack.hijack_id.push('2'),
+        |o| o.hijack.restart_id = Some("r2".into()),
+        |o| o.hijack.state = "stop_blocked".into(),
+        |o| o.hijack.expected_claim_owner_pid = Some(43),
+        |o| o.turn.process_identity.push('1'),
+        |o| o.agent.key.push('2'),
+        |o| o.agent.liveness = RestartLivenessWire::Alive,
+        |o| o.agent.stop_requested = Some(true),
+        |o| o.agent.bead_canceled = None,
+        |o| o.pinned_claim = CLAIM.into(),
+    ];
+    for change in changes {
+        let mut bad = request.clone();
+        change(&mut bad);
+        rejects(&r, unsaved(&hold, &bad));
+    }
+    let mut wrong = r.clone();
+    wrong.ended_boot_id = Some("other".into());
+    rejects(&wrong, unsaved(&hold, &request));
+    let mut wrong = r.clone();
+    wrong.agents.get_mut(KEY).unwrap().before =
+        Some(RestartBeforeWire::FinishFirst);
+    rejects(&wrong, unsaved(&hold, &request));
+    let paused = advance(&r, unsaved(&hold, &request));
+    rejects(&paused, unsaved(&hold, &request));
+    rejects(
+        &paused,
+        Event::AgentPauseFailed {
+            key: KEY.into(),
+            note: "lost".into(),
+        },
+    );
+}
+
+#[test]
+fn cancellation_and_reboot_preserve_the_warning_without_consent() {
+    for cancel in [false, true] {
+        let mut r = planned_transfer();
+        let request = failed_save();
+        let hold = decision(&r, &request).verdict.unwrap().hold.unwrap();
+        if cancel {
+            r = advance(&r, Event::CancelBegan { note: None });
+        }
+        r = advance(&r, unsaved(&hold, &request));
+        assert_eq!(r.agents[KEY].state, Agent::Paused);
+        assert!(!r.agents[KEY].continue_agreed);
+        assert_eq!(r.agents[KEY].hold.as_ref(), Some(&hold));
+        if !cancel {
+            r = boot(Some(advance(&r, Event::RebootOrdered)));
+        }
+        let held = decide(&r, &request);
+        assert_eq!(held.agents[KEY].state, Agent::Held);
+        assert_eq!(held.agents[KEY].note.as_deref(), Some("broken pack"));
+        assert_eq!(held.agents[KEY].reason, RestartReasonWire::WorkNotSaved);
+        let done = advance(
+            &held,
+            if cancel {
+                Event::Canceled
+            } else {
+                Event::Settled
+            },
+        );
+        let resumed = advance(&done, resume(&request));
+        assert_eq!(
+            decision(&resumed, &request).verdict.unwrap().consent,
+            Some(RestartConsentWire::Explicit)
+        );
+        let mut later = observation();
+        later.continue_after_unplanned = true;
+        later.hijack.revision += 1;
+        rejects(&done, resume(&later));
+        let stale = decision(&planned_transfer(), &later).verdict.unwrap();
+        assert_eq!(stale.consent, Some(RestartConsentWire::UnplannedSetting));
+        rejects(
+            &r,
+            Event::AgentDecided {
+                verdict: stale,
+                name: None,
+            },
+        );
+        assert_eq!(decide(&resumed, &later).agents[KEY].state, Agent::Held);
+        assert_eq!(decide(&r, &later).agents[KEY].state, Agent::Held);
+    }
+}
+
+#[test]
+fn only_a_complete_still_matching_pause_can_reach_the_order() {
+    use RestartNextWire::*;
+    let r = planned_transfer();
+    let mut q = super::next::request();
+    assert_eq!(machine_restart_next(&r, &q).unwrap(), Rescan);
+    q.rescanned = true;
+    assert_eq!(machine_restart_next(&r, &q).unwrap(), Cancel);
+    let request = failed_save();
+    let hold = decision(&r, &request).verdict.unwrap().hold.unwrap();
+    q.observations.push(request.clone());
+    assert_eq!(
+        machine_restart_next(&r, &q).unwrap(),
+        AskFailures {
+            holds: vec![hold.clone()]
+        }
+    );
+    q.canceled = true;
+    assert_eq!(machine_restart_next(&r, &q).unwrap(), Cancel);
+    q.canceled = false;
+    q.interactive = false;
+    assert_eq!(machine_restart_next(&r, &q).unwrap(), Cancel);
+    let paused = advance(&r, unsaved(&hold, &request));
+    assert_eq!(machine_restart_next(&paused, &q).unwrap(), ReadyToOrder);
+    q.observations[0].hijack.revision += 1;
+    assert_eq!(machine_restart_next(&paused, &q).unwrap(), Cancel);
+    q.observations.clear();
+    assert_eq!(machine_restart_next(&paused, &q).unwrap(), Cancel);
+    q.observations.push(observation());
+    assert_eq!(machine_restart_next(&r, &q).unwrap(), Cancel);
+    let saved = decision(&r, &observation()).verdict.unwrap().hold.unwrap();
+    let paused = advance(
+        &r,
+        Event::AgentPaused {
+            key: KEY.into(),
+            hold: saved,
+        },
+    );
+    assert_eq!(machine_restart_next(&paused, &q).unwrap(), ReadyToOrder);
+}

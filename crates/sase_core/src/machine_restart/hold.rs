@@ -199,6 +199,36 @@ fn observe(
         .then_some((hold, saved))
 }
 
+/// Check custody before the order, including the original boot and the
+/// transfer that was actually requested. Recovery may also see older holds.
+pub(super) fn planned_hold(
+    record: &RestartRecordWire,
+    request: &RestartHoldRequestWire,
+) -> Result<Option<RestartHoldWire>, MachineRestartError> {
+    let Some(row) = record.agents.get(&request.agent.key) else {
+        return Ok(None);
+    };
+    let transferring = match row.state {
+        Agent::Pausing => {
+            row.pause_restart_id.as_ref() == Some(&record.restart_id)
+                && row.hold.is_none()
+        }
+        Agent::Paused => row.hold.is_some(),
+        _ => false,
+    };
+    if !transferring
+        || record.kind != super::RestartKindWire::Planned
+        || row.before != Some(super::RestartBeforeWire::Pause)
+        || request.turn.boot() != record.ended_boot_id.as_deref()
+    {
+        return Ok(None);
+    }
+    let verdict = machine_restart_hold(record, request)?.verdict;
+    Ok(verdict
+        .and_then(|v| v.hold)
+        .filter(|hold| hold.restart_id == record.restart_id && !hold.finishing))
+}
+
 pub fn machine_restart_hold(
     record: &RestartRecordWire,
     request: &RestartHoldRequestWire,
@@ -269,7 +299,11 @@ pub fn machine_restart_hold(
     agent.finalizer_phase.clone_from(&saved.finalizer_phase);
     agent.continue_agreed = Some(agreed);
     agent.work_saved = Some(hold.work_saved);
-    agent.left_to_user |= row.state == Agent::Held;
+    // A later successful readback cannot turn an unsaved exception into
+    // permission to start, even when unplanned recovery is enabled.
+    agent.left_to_user |= row.state == Agent::Held
+        || (hold.work_saved
+            && row.hold.as_ref().is_some_and(|h| !h.work_saved));
     let current_boot = record
         .boot_id
         .as_ref()

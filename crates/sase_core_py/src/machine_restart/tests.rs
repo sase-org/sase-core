@@ -339,3 +339,38 @@ fn a_hold_is_bound_to_the_pausing_turn_through_the_binding() {
         assert_eq!(check(pending, retry)["resume_requested"], true);
     });
 }
+
+#[test]
+fn the_registered_next_step_accepts_preview_verdicts_and_the_saved_record() {
+    with_module(|py, module| {
+        let record = call(
+            py,
+            module,
+            "machine_restart_begin",
+            &[json!({
+                "restart_id":"r", "boot_id":"boot-old", "at":1.0
+            })],
+        )
+        .unwrap();
+        let mut agent = waiting_agent();
+        agent["liveness"] = json!("alive");
+        agent["started"] = json!(true);
+        agent["turn_phase"] = json!("running");
+        agent["own_workspace"] = json!(true);
+        let before = call(
+            py,
+            module,
+            "machine_restart_before",
+            &[json!({"agents":[agent]})],
+        )
+        .unwrap();
+        let request = json!({
+            "agents":[{"turn":{"turn_dir":"/artifacts/a", "artifacts_dir":"/artifacts/a",
+            "project_file":"/project", "pid":42, "process_identity":"boot-old:22"},
+            "verdict":before[0]}], "interactive":false,"canceled":false,"rescanned":false,
+        });
+        let next = call(py, module, "machine_restart_next", &[record, request])
+            .unwrap();
+        assert_eq!(next, json!({"action":"pause","keys":["/artifacts/a"]}));
+    });
+}

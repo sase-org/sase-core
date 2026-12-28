@@ -323,6 +323,9 @@ fn judge_command(agent: &RestartAgentFactsWire) -> Result<Answer, Fact> {
     })
 }
 
+pub(super) const WORK_NOT_SAVED: &str =
+    "is paused in its workspace, but its snapshot failed";
+
 /// An agent that a restart paused, with its snapshot already taken.
 fn judge_paused(
     context: &Context<'_>,
@@ -333,10 +336,7 @@ fn judge_paused(
         return Ok(finishing());
     }
     if !known(agent.work_saved, Fact::WorkSaved)? {
-        return Ok(hold(
-            Reason::WorkNotSaved,
-            "is paused in its workspace, but its snapshot failed",
-        ));
+        return Ok(hold(Reason::WorkNotSaved, WORK_NOT_SAVED));
     }
     Ok(working(agreed || context.continue_after_unplanned))
 }

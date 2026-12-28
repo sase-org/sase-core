@@ -9,6 +9,7 @@ use sase_core::machine_restart::{
     machine_restart_begin as core_begin, machine_restart_boot as core_boot,
     machine_restart_claims as core_claims, machine_restart_hold as core_hold,
     machine_restart_is_active as core_is_active,
+    machine_restart_next as core_next,
     machine_restart_outstanding as core_outstanding, MachineRestartError,
     MACHINE_RESTART_WIRE_SCHEMA_VERSION,
 };
@@ -45,6 +46,22 @@ fn py_machine_restart_before(
     let request = parse(request, "request")?;
     let out = py
         .allow_threads(|| core_before(&request))
+        .map_err(map_error)?;
+    serialize_to_py(py, &out)
+}
+
+/// Choose the next step of a planned restart from the current inventory.
+#[pyfunction]
+#[pyo3(name = "machine_restart_next")]
+fn py_machine_restart_next(
+    py: Python<'_>,
+    record: &Bound<'_, PyDict>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let record = parse(record, "record")?;
+    let request = parse(request, "request")?;
+    let out = py
+        .allow_threads(|| core_next(&record, &request))
         .map_err(map_error)?;
     serialize_to_py(py, &out)
 }
@@ -148,6 +165,7 @@ pub(crate) fn register_machine_restart(
         m
     )?)?;
     m.add_function(wrap_pyfunction!(py_machine_restart_before, m)?)?;
+    m.add_function(wrap_pyfunction!(py_machine_restart_next, m)?)?;
     m.add_function(wrap_pyfunction!(py_machine_restart_hold, m)?)?;
     m.add_function(wrap_pyfunction!(py_machine_restart_after, m)?)?;
     m.add_function(wrap_pyfunction!(py_machine_restart_begin, m)?)?;
