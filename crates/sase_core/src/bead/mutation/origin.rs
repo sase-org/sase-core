@@ -4,7 +4,7 @@
 //! `run_mutation` on the caller's own thread, so the caller names the
 //! origin once around the call instead of through every entry point's
 //! argument list. The view copies it when it opens and stamps it in
-//! `stage_event`; nothing else reads this scope.
+//! `stage_event`. Standing lifecycle checks use that same captured origin.
 
 use std::cell::Cell;
 

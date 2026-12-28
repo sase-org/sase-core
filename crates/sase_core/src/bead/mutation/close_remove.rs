@@ -70,6 +70,7 @@ fn run_open(
         result.old_issues = vec![old_issue];
         return Ok(MutationStep::Done(result));
     }
+    super::standing::check_reopen(view, &old_issue)?;
     let mut issue = old_issue.clone();
     let was_closed = issue.status == StatusWire::Closed;
     let now = now.unwrap_or_else(now_utc);
@@ -237,6 +238,7 @@ pub fn close_issues_with_note_and_provenance(
             note_attachments.clone(),
             close_provenance.clone(),
             keep_agents,
+            None,
         )
     })
 }
@@ -258,7 +260,7 @@ pub fn close_issues_with_note_and_provenance(
 /// matched by its own bead, so a swept child needs the flag as much as the
 /// bead that was named.
 #[allow(clippy::too_many_arguments)]
-fn run_close(
+pub(super) fn run_close(
     view: &mut MutationView,
     issue_ids: &[String],
     reason: Option<String>,
@@ -272,6 +274,7 @@ fn run_close(
     >,
     close_provenance: Option<BeadCloseProvenanceWire>,
     keep_agents: bool,
+    pause_reason: Option<&str>,
 ) -> Result<MutationStep<BeadMutationOutcomeWire>, BeadError> {
     let resolved_ids: Vec<String> = issue_ids
         .iter()
@@ -485,7 +488,21 @@ fn run_close(
         batch.old_issues.push(old_issue);
         batch.returned.push(issue);
     }
+    let mut changed_standing = BTreeSet::new();
     for event in &batch.event_closed {
+        match super::standing::release_hold(
+            view,
+            &event.issue,
+            pause_reason,
+            &now,
+            &actor,
+        )? {
+            MutationStep::NeedsReplay => return Ok(MutationStep::NeedsReplay),
+            MutationStep::Done(Some(id)) => {
+                changed_standing.insert(id);
+            }
+            MutationStep::Done(None) => {}
+        }
         let Some(event_id) = view.stage_event(
             &event.issue.id,
             BeadEventOperationWire::IssueClosed,
@@ -535,6 +552,11 @@ fn run_close(
             expected_ids.push(issue.id.clone());
         }
     }
+    for id in &changed_standing {
+        if !expected_ids.contains(id) {
+            expected_ids.push(id.clone());
+        }
+    }
     let Some(committed) = view.commit(&expected_ids)? else {
         return Ok(MutationStep::NeedsReplay);
     };
@@ -548,7 +570,7 @@ fn run_close(
     }
 
     let mut affected_ids = closed_ids.clone();
-    for issue_id in &noted_ids {
+    for issue_id in noted_ids.iter().chain(&changed_standing) {
         if !affected_ids.contains(issue_id) {
             affected_ids.push(issue_id.clone());
         }
@@ -637,6 +659,7 @@ fn stage_close(
     batch: &mut CloseBatch,
 ) -> Result<IssueWire, BeadError> {
     let mut issue = old_issue.clone();
+    old_issue.check_close_origin(view.origin())?;
     issue.status = StatusWire::Closed;
     issue.closed_at = Some(closed_at.to_string());
     issue.close_reason = reason;
@@ -707,7 +730,9 @@ fn close_one_and_delegated_parent(
         return Ok(true);
     };
     let delegated_task_parent = parent.issue_type == IssueTypeWire::Task
-        && parent.close_on_delegated_child;
+        && parent.close_on_delegated_child
+        && !parent.is_standing_task()
+        && !parent.is_run_task();
     if (parent.issue_type != IssueTypeWire::Phase && !delegated_task_parent)
         || parent.status == StatusWire::Closed
     {
@@ -789,7 +814,7 @@ fn deliver_named_bead(
         Err(error) if error.kind == "not_found" => return Ok(()),
         Err(error) => return Err(error),
     };
-    if named.status == StatusWire::Closed {
+    if named.status == StatusWire::Closed || named.is_standing_task() {
         return Ok(());
     }
     if run_return.outcome != BeadReturnOutcomeWire::Done {
@@ -945,6 +970,7 @@ pub(super) fn reopen_closed_ancestors_via_view(
         if parent.status != StatusWire::Closed {
             continue;
         }
+        super::standing::check_reopen(view, &parent)?;
         let mut ancestor = parent.clone();
         ancestor.status = StatusWire::Open;
         archive_close_metadata(

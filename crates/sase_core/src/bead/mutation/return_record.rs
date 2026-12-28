@@ -36,6 +36,25 @@ fn run_record_return(
             "cannot record a return on a closed bead {resolved_id}: reopen it with `sase bead open {resolved_id}` first"
         )));
     }
+    if !stage_return(view, &mut issue, request)? {
+        return Ok(MutationStep::NeedsReplay);
+    }
+    let Some(mut rows) = view.commit(std::slice::from_ref(&issue.id))? else {
+        return Ok(MutationStep::NeedsReplay);
+    };
+    let issue = rows.pop().expect("one return row");
+    let mut result = outcome("return", true, vec![resolved_id]);
+    result.issue = Some(issue);
+    Ok(MutationStep::Done(result))
+}
+
+/// Stage the validated return without committing, so settlement can
+/// append its verdict and close in the same mutation. False asks for replay.
+pub(super) fn stage_return(
+    view: &mut MutationView,
+    issue: &mut crate::bead::wire::IssueWire,
+    request: BeadRecordReturnRequestWire,
+) -> Result<bool, BeadError> {
     let owner = view.config()?.owner.clone();
     let recorded_by = request
         .recorded_by
@@ -92,7 +111,7 @@ fn run_record_return(
     issue.validate()?;
     view.stage_issue(issue.clone());
     let Some(_) = view.stage_event(
-        &resolved_id,
+        &issue.id,
         BeadEventOperationWire::ReturnRecorded,
         BeadEventPayloadWire::ReturnRecorded {
             return_record: return_record.clone(),
@@ -101,15 +120,9 @@ fn run_record_return(
         &recorded_by,
     )?
     else {
-        return Ok(MutationStep::NeedsReplay);
+        return Ok(false);
     };
-    let Some(mut rows) = view.commit(std::slice::from_ref(&issue.id))? else {
-        return Ok(MutationStep::NeedsReplay);
-    };
-    let issue = rows.pop().expect("one return row");
-    let mut result = outcome("return", true, vec![resolved_id]);
-    result.issue = Some(issue);
-    Ok(MutationStep::Done(result))
+    Ok(true)
 }
 
 /// Validate one evidence ref on a **new** return record.

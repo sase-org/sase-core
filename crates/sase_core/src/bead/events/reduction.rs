@@ -773,6 +773,11 @@ pub(in crate::bead) fn task_plus_one_reopen_decision(
     issue: &IssueWire,
     evidence: &TaskPlusOneEvidenceWire,
 ) -> Result<TaskPlusOneReopenDecision, BeadError> {
+    // A vote must neither triage a standing task nor turn its active
+    // run into a request (which would free the slot for a second run).
+    if issue.is_standing_task() || issue.is_run_task() {
+        return Ok(TaskPlusOneReopenDecision::Unchanged);
+    }
     match issue.status {
         StatusWire::Open => Ok(TaskPlusOneReopenDecision::Reopen),
         StatusWire::Closed => {

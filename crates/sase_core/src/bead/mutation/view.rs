@@ -47,7 +47,7 @@ use crate::bead::read_model::{
 use crate::bead::target_probe::{
     probe_bead_target_owner, BeadTargetProbeStatusWire,
 };
-use crate::bead::wire::{BeadError, IssueWire};
+use crate::bead::wire::{BeadError, IssueWire, StatusWire};
 
 /// How rows are retrieved: indexed cache rows or a replay slice.
 pub(crate) enum MutationViewBacking {
@@ -988,6 +988,51 @@ impl MutationView {
                         .any(|dependency| dependency.depends_on_id == dst_id)
                 })),
         }
+    }
+
+    /// Pending requests and active runs, including unpublished runs that
+    /// have no dependency yet. Never hydrate the history of ended runs.
+    pub(crate) fn unfinished_runs(
+        &self,
+        named: &str,
+    ) -> Result<Vec<IssueWire>, BeadError> {
+        let mut ids = BTreeSet::new();
+        match &self.backing {
+            MutationViewBacking::Cached { .. } => {
+                let connection = self.open_cached()?;
+                let mut stmt = connection.prepare(
+                    "SELECT id FROM issues WHERE works_on = ?1 AND works_on != '' AND status != 'closed'"
+                ).map_err(|e| self.cache_fault(e.to_string()))?;
+                let rows = stmt
+                    .query_map([named], |row| row.get::<_, String>(0))
+                    .map_err(|e| self.cache_fault(e.to_string()))?;
+                for row in rows {
+                    ids.insert(
+                        row.map_err(|e| self.cache_fault(e.to_string()))?,
+                    );
+                }
+            }
+            MutationViewBacking::Replay => {
+                for issue in &self.replay_issues {
+                    if issue.works_on_id() == Some(named)
+                        && issue.status != StatusWire::Closed
+                    {
+                        ids.insert(issue.id.clone());
+                    }
+                }
+            }
+        }
+        for (id, entry) in &self.overlay {
+            if entry.as_ref().is_some_and(|issue| {
+                issue.works_on_id() == Some(named)
+                    && issue.status != StatusWire::Closed
+            }) {
+                ids.insert(id.clone());
+            } else {
+                ids.remove(id);
+            }
+        }
+        ids.into_iter().map(|id| self.get(&id)).collect()
     }
 
     /// Owner of a normalized external ref, if any.

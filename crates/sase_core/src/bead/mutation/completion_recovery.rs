@@ -188,6 +188,12 @@ fn run_recovery(
             result.skipped.push(with_reason(entry, "close_not_current"));
             continue;
         }
+        if issue.is_standing_task() || issue.is_run_task() {
+            result
+                .skipped
+                .push(with_reason(entry, "standing_lifecycle"));
+            continue;
+        }
         eligible.push((event, provenance, issue, entry));
     }
 
@@ -203,6 +209,7 @@ fn run_recovery(
             failure_code: request.failure_code.clone(),
         };
         failure.validate()?;
+        super::standing::check_reopen(view, &issue)?;
         let mut issue = issue;
         let was_delivered = issue.issue_type == IssueTypeWire::Task
             && bead_delivered_by(issue.close_reason.as_deref()).is_some();

@@ -3046,3 +3046,81 @@ fn bead_create_binding_round_trips_initial_attachments() {
         assert!(notes.is_none_or(|notes| notes.is_empty()));
     });
 }
+
+#[test]
+fn standing_bindings_round_trip_an_open_and_settled_run() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempdir().unwrap();
+    core_bead_init_store(temp.path(), "beads", "sase", "owner").unwrap();
+    let dir = temp.path().join("beads");
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let path = dir.to_str().unwrap();
+        let dict = |value: JsonValue| json_value_to_py(py, &value).unwrap();
+        let create = dict(json!({
+            "issue_type": "task", "task_type": "standing", "title": "Files fit",
+            "size": "small", "external_ref": "standing:files"
+        }));
+        let created = module
+            .getattr("bead_create")
+            .unwrap()
+            .call1((path, create, "human"))
+            .unwrap();
+        let task = py_to_json_value(&created).unwrap();
+        let id = task["issue"]["id"].as_str().unwrap();
+        let pause = module.getattr("bead_standing_pause").unwrap();
+        assert!(pause.call1((path, id, "stop", py.None(), "agent")).is_err());
+        pause.call1((path, id, "stop", py.None(), "host")).unwrap();
+        module
+            .getattr("bead_standing_resume")
+            .unwrap()
+            .call1((path, id, py.None(), "bridge"))
+            .unwrap();
+        let job = "job-run:docs/check/123";
+        let request = dict(json!({
+            "standing_id": id, "title": "Fix docs", "external_ref": job,
+            "size": "small", "item": "docs", "evidence": "docs out of date"
+        }));
+        let started = module
+            .getattr("bead_standing_start")
+            .unwrap()
+            .call1((path, request, "host"))
+            .unwrap();
+        let started = py_to_json_value(&started).unwrap();
+        let run = started["issue"]["id"].as_str().unwrap();
+        assert_eq!(
+            started["issue"]["works_on"],
+            json!({"bead_id": id, "close": "never"})
+        );
+        let held = module
+            .getattr("bead_standing_hold")
+            .unwrap()
+            .call1((path, job, py.None(), "host"))
+            .unwrap();
+        assert_eq!(
+            py_to_json_value(&held).unwrap()["dependency"]["depends_on_id"],
+            run
+        );
+        let finish = dict(json!({
+            "verdict": "fixed", "summary": "Updated", "verify": "Check docs", "evidence": ["abcdef0"]
+        }));
+        module
+            .getattr("bead_standing_settle")
+            .unwrap()
+            .call1((path, run, finish, "host"))
+            .unwrap();
+        let page = module
+            .getattr("bead_runs")
+            .unwrap()
+            .call1((path, id))
+            .unwrap();
+        let page = py_to_json_value(&page).unwrap();
+        assert_eq!(page["total"], 1);
+        let closed = &page["runs"][0];
+        assert_eq!(closed["id"], run);
+        assert_eq!(closed["status"], "closed");
+        assert_eq!(closed["task_type_fields"]["verdict"], "fixed");
+        assert_eq!(closed["return"]["outcome"], "done");
+    });
+}

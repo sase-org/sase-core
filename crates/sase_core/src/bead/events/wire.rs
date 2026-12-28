@@ -106,8 +106,9 @@ pub struct BeadEventRecordWire {
 
 /// What kind of writer made a change, independent of the actor's name.
 ///
-/// The caller decides this: core only records it. An event the host writes
-/// on an agent's behalf is `Host` even though its actor may name the agent.
+/// The caller supplies this. Standing task mutations also check it.
+/// An event the host writes on an agent's behalf is `Host` even when
+/// the actor names the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BeadEventOriginWire {
@@ -123,7 +124,7 @@ pub enum BeadEventOriginWire {
 
 /// Read an origin, treating a value this version does not know as absent.
 ///
-/// The origin only annotates an event. Failing here would make the whole
+/// Origin checks apply to new writes only. Failing here would make the whole
 /// store unreadable to older versions the day a new origin is added.
 fn deserialize_event_origin<'de, D>(
     deserializer: D,

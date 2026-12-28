@@ -31,6 +31,7 @@ mod fingerprint;
 mod read_model;
 mod recovery;
 mod seal_watch;
+mod standing;
 
 use artifact_refs::register_artifact_refs;
 use board::register_board;
@@ -1785,6 +1786,7 @@ fn bead_error_to_pyerr(err: BeadError) -> PyErr {
 }
 
 pub(crate) fn register_beads(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    standing::register_standing(m)?;
     m.add_function(wrap_pyfunction!(
         py_bead_needs_size_check_relax_migration,
         m

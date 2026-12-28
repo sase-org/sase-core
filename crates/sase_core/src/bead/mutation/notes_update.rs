@@ -280,6 +280,11 @@ fn run_update(
         view.stage_issue(issue.clone());
     }
 
+    // Check activations against the final overlay. Two ready bridge runs
+    // promoted in one batch must also see each other.
+    for (current, updated) in currents.iter().zip(&resulting_issues) {
+        super::standing::check_update(view, current, updated)?;
+    }
     let mut changed_ids = Vec::with_capacity(planned.len());
     let mut reopened_ancestors: Vec<IssueWire> = Vec::new();
 
@@ -433,6 +438,7 @@ fn reopen_ancestors_via_view(
         if parent.status != StatusWire::Closed {
             continue;
         }
+        super::standing::check_reopen(view, &parent)?;
         let mut ancestor = parent.clone();
         ancestor.status = StatusWire::Open;
         archive_close_metadata(

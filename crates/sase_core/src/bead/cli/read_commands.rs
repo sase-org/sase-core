@@ -340,6 +340,7 @@ pub(super) fn handle_ready(
         .collect();
     issues.retain(|issue| {
         issue.status == StatusWire::Ready
+            && !issue.is_standing_task()
             && issue.issue_type == IssueTypeWire::Task
             && !has_active_blocker(issue, &status_by_id)
     });

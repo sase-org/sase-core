@@ -1488,6 +1488,7 @@ pub(crate) fn ready_issues_in_issues(
         .filter(|issue| {
             issue.status == StatusWire::Ready
                 && issue.issue_type == IssueTypeWire::Task
+                && !issue.is_standing_task()
         })
         .filter(|issue| !has_active_blocker(issue, &status_by_id))
         .collect())

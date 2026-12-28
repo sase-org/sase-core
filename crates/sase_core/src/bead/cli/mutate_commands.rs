@@ -311,6 +311,7 @@ pub(super) fn handle_dep(
             let active_blockers = outcome.active_blocker_ids.clone();
             let source_is_ready = outcome.issue.as_ref().is_some_and(|issue| {
                 issue.status == StatusWire::Ready
+                    && !issue.is_standing_task()
                     && issue.issue_type == IssueTypeWire::Task
                     && active_blockers.is_empty()
             });

@@ -409,8 +409,9 @@ fn versions_are_current() {
     // adds disposable `alloc_top`/`alloc_child` allocation metadata for
     // index-only ID minting. Reducer 3 adds the bead return record; reducer
     // 4 adds `works_on`, which a row cached by an older core lacks.
-    assert_eq!(READ_MODEL_SCHEMA_VERSION, 3);
-    assert_eq!(READ_MODEL_REDUCER_VERSION, 4);
+    // Schema 4 indexes works_on. Reducer 5 keeps +1 evidence without triage.
+    assert_eq!(READ_MODEL_SCHEMA_VERSION, 4);
+    assert_eq!(READ_MODEL_REDUCER_VERSION, 5);
 }
 
 #[test]

@@ -78,7 +78,7 @@ pub fn create_issue(
             .map_err(|error| BeadError::validation(error.to_string()))?;
     }
     run_mutation(beads_dir, "create", |view| {
-        run_create(view, &request, creation_reason.clone())
+        run_create(view, &request, creation_reason.clone(), StatusWire::Open)
     })
 }
 
@@ -124,10 +124,11 @@ fn resolve_named_bead(
 /// `stage_event`, and finishes with one `commit`. A decline (`Ok(None)`
 /// from staging or the commit) retries the same closure on the replay
 /// backing; errors preserve the replay oracle's kinds and messages.
-fn run_create(
+pub(super) fn run_create(
     view: &mut MutationView,
     request: &BeadCreateRequestWire,
     creation_reason: String,
+    initial_status: StatusWire,
 ) -> Result<MutationStep<BeadMutationOutcomeWire>, BeadError> {
     let mut request = request.clone();
     if let Some(parent_id) = request.parent_id.as_deref() {
@@ -183,7 +184,7 @@ fn run_create(
     let mut issue = IssueWire {
         id: issue_id.clone(),
         title: request.title.clone(),
-        status: StatusWire::Open,
+        status: initial_status,
         issue_type: request.issue_type.clone(),
         tier,
         parent_id: request.parent_id.clone(),
@@ -228,6 +229,7 @@ fn run_create(
         dependencies: Vec::new(),
     };
     issue.validate()?;
+    super::standing::validate_create(view, &issue)?;
     let external_ref = issue.external_ref.trim().to_string();
     if !external_ref.is_empty() {
         if let Some(owner_row) = view.external_ref_owner(&external_ref)? {

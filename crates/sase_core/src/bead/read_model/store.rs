@@ -86,14 +86,17 @@ use super::refresh::{refresh_changed_store, RefreshFinish};
 ///
 /// Version 3 adds disposable `alloc_top`/`alloc_child` allocation metadata
 /// for index-only ID minting (`read-model-mutations`); older caches rebuild.
-pub const READ_MODEL_SCHEMA_VERSION: u32 = 3;
+///
+/// Version 4 indexes works_on independently of active dependencies.
+pub const READ_MODEL_SCHEMA_VERSION: u32 = 4;
 
 /// Reducer version the cached rows were reduced with.
 ///
 /// Every change to merge, apply, or post-pass semantics must bump this
 /// (see `reduce_event_streams`, the single validation point the rebuild
 /// reduces through). A mismatch drops the file and rebuilds.
-pub const READ_MODEL_REDUCER_VERSION: u32 = 4;
+/// Version 5 leaves standing tasks and runs in place on +1.
+pub const READ_MODEL_REDUCER_VERSION: u32 = 5;
 
 /// Cap on differing IDs reported by `--verify-cache`.
 const VERIFY_DIFF_ID_LIMIT: usize = 50;
@@ -2137,7 +2140,7 @@ fn write_snapshot_in_txn(
         .collect();
     let mut issue_stmt = connection
         .prepare(
-            "INSERT INTO issues (id, position, row, status, issue_type, tier, parent, stream, created_at, external_ref, task_type, plus_one, is_flag) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "INSERT INTO issues (id, position, row, status, issue_type, tier, parent, stream, created_at, external_ref, task_type, plus_one, is_flag, works_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )
         .map_err(WriteFault::from_sqlite)?;
     let mut edge_stmt = connection
@@ -2165,6 +2168,7 @@ fn write_snapshot_in_txn(
                 issue.task_type.clone().unwrap_or_default(),
                 issue.plus_one_count() as i64,
                 i64::from(issue.is_flag_task()),
+                issue.works_on_id().unwrap_or_default(),
             ])
             .map_err(WriteFault::from_sqlite)?;
         if let Some(parent) = issue.parent_id.as_deref() {
@@ -2603,8 +2607,11 @@ const CACHE_SCHEMA_DDL: &str = "
                 external_ref TEXT NOT NULL DEFAULT '',
                 task_type TEXT NOT NULL DEFAULT '',
                 plus_one INTEGER NOT NULL DEFAULT 0,
-                is_flag INTEGER NOT NULL DEFAULT 0
+                is_flag INTEGER NOT NULL DEFAULT 0,
+                works_on TEXT NOT NULL DEFAULT ''
             );
+            CREATE INDEX IF NOT EXISTS issues_runs ON issues(works_on, created_at DESC, id DESC) WHERE works_on != '';
+            CREATE INDEX IF NOT EXISTS issues_unfinished_runs ON issues(works_on) WHERE status != 'closed' AND works_on != '';
             CREATE INDEX IF NOT EXISTS issues_status ON issues(status);
             CREATE INDEX IF NOT EXISTS issues_type ON issues(issue_type);
             CREATE INDEX IF NOT EXISTS issues_tier ON issues(tier);

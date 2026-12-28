@@ -80,7 +80,7 @@ pub fn remove_bead_references(
 /// did, with an existence check for the target. The row stages before
 /// its event so stream routing sees it; one `commit` persists both
 /// backings. A decline retries the same closure on the replay backing.
-fn run_add_dependency(
+pub(super) fn run_add_dependency(
     view: &mut MutationView,
     issue_id: &str,
     depends_on_id: &str,

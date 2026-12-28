@@ -151,6 +151,10 @@ fn run_claim_launch(
     launch: &BeadLaunchClaimContextWire,
 ) -> Result<MutationStep<BeadMutationOutcomeWire>, BeadError> {
     let current = view.get(issue_id)?;
+    current.require_ordinary_task_lifecycle()?;
+    if current.status == StatusWire::Ready {
+        super::standing::check_reopen(view, &current)?;
+    }
     if current.status == StatusWire::Closed {
         return run_closed_launch_claim(
             view, issue_id, agent_name, now, launch, current,
@@ -318,6 +322,7 @@ fn run_claim_wait(
     now: Option<String>,
 ) -> Result<MutationStep<BeadMutationOutcomeWire>, BeadError> {
     let current = view.get(issue_id)?;
+    current.require_ordinary_task_lifecycle()?;
     if matches!(current.status, StatusWire::Claimed | StatusWire::InProgress)
         && current.assignee == agent_name
     {
@@ -386,6 +391,7 @@ fn run_claim_release(
     now: Option<String>,
 ) -> Result<MutationStep<BeadMutationOutcomeWire>, BeadError> {
     let current = view.get(issue_id)?;
+    current.require_ordinary_task_lifecycle()?;
     if current.status != StatusWire::Claimed || current.assignee != agent_name {
         let mut result =
             outcome("release_agent_claim", false, vec![current.id.clone()]);

@@ -23,6 +23,7 @@ mod replay_golden_cases;
 mod replay_goldens;
 mod return_record;
 mod snooze_plus_one;
+mod standing;
 mod store;
 mod support;
 mod view_commit;

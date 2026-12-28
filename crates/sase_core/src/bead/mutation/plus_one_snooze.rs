@@ -236,7 +236,10 @@ fn run_plus_one(
 /// `None` covers every other shape — not snoozed, no target, or short of it
 /// — so the caller has exactly one place to ask "did this +1 wake the bead".
 fn plus_one_wake_note(issue: &IssueWire) -> Option<String> {
-    if issue.status != StatusWire::Snoozed {
+    if issue.is_standing_task()
+        || issue.is_run_task()
+        || issue.status != StatusWire::Snoozed
+    {
         return None;
     }
     let snooze = issue.snooze.as_ref()?;
@@ -393,6 +396,10 @@ fn run_snooze(
 ) -> Result<MutationStep<BeadMutationOutcomeWire>, BeadError> {
     let resolved_id = view.resolve(issue_id)?;
     let mut issue = view.get(&resolved_id)?;
+    issue.require_ordinary_task_lifecycle()?;
+    if issue.status == StatusWire::Ready {
+        super::standing::check_reopen(view, &issue)?;
+    }
     if issue.issue_type != IssueTypeWire::Task {
         return Err(BeadError::validation(format!(
             "bead snooze only applies to task beads: {resolved_id}"
@@ -522,6 +529,7 @@ fn run_cancel_snooze(
 ) -> Result<MutationStep<BeadMutationOutcomeWire>, BeadError> {
     let resolved_id = view.resolve(issue_id)?;
     let mut issue = view.get(&resolved_id)?;
+    issue.require_ordinary_task_lifecycle()?;
     if issue.status != StatusWire::Snoozed {
         return Err(BeadError::validation(format!(
             "cannot cancel snooze: {resolved_id} is not snoozed"

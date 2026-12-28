@@ -216,6 +216,47 @@ pub fn cached_show(
     })
 }
 
+/// Count and page from one snapshot, loading only the requested rows.
+pub(crate) fn cached_runs(
+    beads_dir: &Path,
+    issue_id: &str,
+    limit: usize,
+) -> Result<
+    Option<Result<crate::bead::standing::BeadRunsWire, BeadError>>,
+    BeadError,
+> {
+    with_fresh_cache(beads_dir, |connection| {
+        let tx = connection
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        let id = match resolve_in(&tx, issue_id) {
+            Ok(id) => id,
+            Err(error) if error.kind == "io" => return Err(error.message),
+            Err(error) => return Ok(Err(error)),
+        };
+        let total = tx.query_row(
+            "SELECT COUNT(*) FROM issues WHERE works_on = ?1 AND works_on != ''",
+            [&id], |row| row.get(0)
+        ).map_err(|e| e.to_string())?;
+        let mut stmt = tx
+            .prepare(
+                "SELECT row FROM issues WHERE works_on = ?1 AND works_on != ''
+             ORDER BY created_at DESC, id DESC LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![id, i64::try_from(limit).unwrap_or(i64::MAX)],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let runs = rows
+            .map(|row| decode_issue(row.map_err(|e| e.to_string())?))
+            .collect::<Result<_, _>>()?;
+        Ok(Ok(crate::bead::standing::BeadRunsWire { total, runs }))
+    })
+}
+
 /// Serve one issue's detail graph from the indexes, or `None` on fallback.
 ///
 /// Replaces the replay path's full-snapshot scans with a point lookup, the
@@ -733,11 +774,13 @@ pub fn cached_ready(
 fn ready_ids_in(connection: &Connection) -> Result<Vec<String>, BeadError> {
     let mut statement = connection
         .prepare(
-            "SELECT id FROM issues WHERE status = 'ready' AND issue_type = 'task' ORDER BY created_at ASC, position ASC",
+            "SELECT id FROM issues WHERE status = 'ready' AND issue_type = 'task' AND task_type != ?1 ORDER BY created_at ASC, position ASC",
         )
         .map_err(|error| BeadError::io(error.to_string()))?;
     let rows = statement
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map([crate::bead::standing::STANDING_TASK_TYPE], |row| {
+            row.get::<_, String>(0)
+        })
         .map_err(|error| BeadError::io(error.to_string()))?;
     let mut ready = Vec::new();
     for row in rows {
