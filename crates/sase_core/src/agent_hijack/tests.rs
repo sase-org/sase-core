@@ -483,8 +483,41 @@ fn wire_schema_and_done_statuses_are_stable() {
 }
 
 #[test]
+fn only_a_pending_bound_reboot_hold_is_paused() {
+    for (state, restart, expected) in [
+        ("pending", "boot-1", "⏻ PAUSED · reboot"),
+        ("pending", " ", HIJACKED_STATUS),
+        ("unknown", "boot-1", HIJACKED_STATUS),
+        ("expired", "boot-1", HIJACKED_STATUS),
+        ("dismissed", "boot-1", INTERRUPTED_STATUS),
+        ("resolved", "boot-1", CONTINUED_STATUS),
+    ] {
+        let recovery = AgentRecoveryWire {
+            origin: Some("reboot".into()),
+            restart_id: Some(restart.into()),
+            state: Some(state.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            agent_hijack_status_for_done_marker(
+                Some("hijacked"),
+                Some(&recovery)
+            ),
+            Some(expected)
+        );
+        assert_eq!(
+            agent_hijack_status_for_done_marker(
+                Some("failed"),
+                Some(&recovery)
+            ),
+            None
+        );
+    }
+}
+
+#[test]
 fn status_rows_keep_their_archive_buckets() {
-    for status in [HIJACKED_STATUS, INTERRUPTED_STATUS] {
+    for status in [HIJACKED_STATUS, REBOOT_PAUSED_STATUS, INTERRUPTED_STATUS] {
         assert_eq!(
             crate::agent_archive::status_bucket_for_status(status),
             "Stopped"

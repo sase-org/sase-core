@@ -362,6 +362,20 @@ fn eligibility_and_done_status_bindings_share_core_rules() {
         let value = py_to_json_value(decision.bind(py)).unwrap();
         assert_eq!(value["eligible"], json!(true));
 
+        let pause = dict(
+            py,
+            json!({"state": "pending", "origin": "reboot", "restart_id": "restart-1"}),
+        );
+        assert_eq!(
+            py_agent_hijack_status_for_done_marker(
+                Some("hijacked"),
+                Some(&pause)
+            )
+            .unwrap()
+            .as_deref(),
+            Some("⏻ PAUSED · reboot")
+        );
+
         let recovery =
             dict(py, json!({"state": "resolved", "model_changed": true}));
         assert_eq!(

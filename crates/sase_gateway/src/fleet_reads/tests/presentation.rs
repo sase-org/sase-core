@@ -21,6 +21,48 @@ use super::super::*;
 use super::support::*;
 
 #[tokio::test]
+async fn reboot_hold_survives_dead_process_and_terminal_history_window() {
+    let temp = tempdir().unwrap();
+    let home = temp.path().to_path_buf();
+    let projects = home.join("projects");
+    seed_project(&projects, "proj");
+    let old = Utc::now() - chrono::Duration::days(8);
+    let ts = old.format("%Y%m%d%H%M%S").to_string();
+    seed_dead_agent(&projects, &ts, "paused", None);
+    write_json(
+        &projects
+            .join("proj/artifacts/ace-run")
+            .join(&ts)
+            .join("done.json"),
+        json!({
+            "outcome": "hijacked", "finished_at": old.timestamp(),
+            "error": "runner exited", "status_label": "FAILED",
+            "recovery": {"state": "pending", "kind": "hijack", "hijack_id": "h-1",
+                         "origin": "reboot", "restart_id": "restart-1"}
+        }),
+    );
+    sase_core::rebuild_agent_artifact_index(
+        &home.join("agent_artifact_index.sqlite"),
+        &projects,
+        AgentArtifactScanOptionsWire::default(),
+    )
+    .unwrap();
+    let service = FleetReadService::new(home);
+    let catalog = service.catalog(catalog_query()).await.unwrap();
+    let row = catalog.page.rows.first().expect("pending hold is current");
+    assert_eq!(row.status, "⏻ PAUSED · reboot");
+    assert_eq!(row.status_bucket, FleetStatusBucketWire::Stopped);
+    assert!(row.needs_attention);
+    assert!(!row.occupied_runner_slot && !row.current_instance);
+    assert!(!row
+        .capabilities
+        .resource
+        .iter()
+        .any(|cap| cap
+            == sase_core::fleet_mutation::FLEET_MUTATION_CAPABILITY_STOP));
+}
+
+#[tokio::test]
 async fn dead_active_leftovers_are_demoted_and_window_bounded() {
     let temp = tempdir().unwrap();
     let home = temp.path().to_path_buf();

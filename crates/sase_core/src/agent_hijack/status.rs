@@ -1,6 +1,9 @@
+use super::origin::{agent_hijack_provenance, HIJACK_ORIGIN_REBOOT};
 use crate::agent_auto_restart::AgentRecoveryWire;
 
 pub const HIJACKED_STATUS: &str = "HIJACKED";
+/// A presentation label only. The outcome and recovery kind stay hijacked.
+pub const REBOOT_PAUSED_STATUS: &str = "⏻ PAUSED · reboot";
 pub const ESCALATED_STATUS: &str = "ESCALATED";
 pub const CONTINUED_STATUS: &str = "CONTINUED";
 pub const INTERRUPTED_STATUS: &str = "INTERRUPTED";
@@ -24,6 +27,18 @@ pub fn agent_hijack_status_for_done_marker(
         }
         Some("resolved") => Some(CONTINUED_STATUS),
         Some("dismissed") => Some(INTERRUPTED_STATUS),
-        Some("pending" | "expired") | None | Some(_) => Some(HIJACKED_STATUS),
+        Some("pending")
+            if recovery.is_some_and(|value| {
+                agent_hijack_provenance(
+                    value.origin.as_deref(),
+                    value.restart_id.as_deref(),
+                )
+                .held_by
+                    == HIJACK_ORIGIN_REBOOT
+            }) =>
+        {
+            Some(REBOOT_PAUSED_STATUS)
+        }
+        _ => Some(HIJACKED_STATUS),
     }
 }

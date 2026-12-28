@@ -218,6 +218,12 @@ pub fn select_fleet_presentation(
             schema_version: FLEET_CONTRACT_SCHEMA_VERSION,
             identity: record.artifact_dir.clone(),
             liveness: observation.liveness(),
+            paused_for_reboot: record.done.as_ref().is_some_and(|done| {
+                crate::agent_hijack::agent_hijack_status_for_done_marker(
+                    done.outcome.as_deref(),
+                    done.recovery.as_ref(),
+                ) == Some(crate::agent_hijack::REBOOT_PAUSED_STATUS)
+            }),
             protected: record.waiting.is_some()
                 || record.pending_question.is_some(),
             completion_time_unix: completion_time_for_record(record, now_unix),

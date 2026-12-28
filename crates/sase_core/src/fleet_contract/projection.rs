@@ -389,7 +389,8 @@ pub(crate) fn lifecycle_for_record(
             )
         {
             return match status {
-                crate::agent_hijack::HIJACKED_STATUS => {
+                crate::agent_hijack::HIJACKED_STATUS
+                | crate::agent_hijack::REBOOT_PAUSED_STATUS => {
                     FleetLifecycleWire::Asking
                 }
                 crate::agent_hijack::ESCALATED_STATUS
@@ -469,16 +470,25 @@ pub(crate) fn bucket_for_lifecycle(
     }
 }
 
-pub(crate) fn status_for_record(record: &AgentArtifactRecordWire) -> String {
-    if let Some(done) = &record.done {
-        if let Some(status) =
+pub(crate) fn status_for_record(
+    record: &AgentArtifactRecordWire,
+    display_status: Option<&str>,
+) -> String {
+    // A settled hijack outranks stale owner or workflow failure labels.
+    if let Some(status) = record
+        .done
+        .as_ref()
+        .and_then(|done| {
             crate::agent_hijack::agent_hijack_status_for_done_marker(
                 done.outcome.as_deref(),
                 done.recovery.as_ref(),
             )
-        {
-            return status.to_string();
-        }
+        })
+        .or(display_status)
+    {
+        return status.to_string();
+    }
+    if let Some(done) = &record.done {
         if let Some(status) = first_non_empty([done.status_label.as_deref()]) {
             return status.to_string();
         }

@@ -295,9 +295,6 @@ fn unix_times(values: &[String]) -> Vec<f64> {
 
 fn base_status(record: &AgentArtifactRecordWire) -> String {
     if let Some(done) = &record.done {
-        if done.repeat_stopped {
-            return "STOPPED".to_string();
-        }
         if let Some(status) =
             crate::agent_hijack::agent_hijack_status_for_done_marker(
                 done.outcome.as_deref(),
@@ -305,6 +302,9 @@ fn base_status(record: &AgentArtifactRecordWire) -> String {
             )
         {
             return status.to_string();
+        }
+        if done.repeat_stopped {
+            return "STOPPED".to_string();
         }
         if let Some(status) = label(done.status_label.as_deref()) {
             return status;

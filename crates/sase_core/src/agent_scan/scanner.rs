@@ -2825,13 +2825,13 @@ fn agent_session_turn_from_object(
 fn done_marker_from_object(data: &Map<String, Value>) -> DoneMarkerWire {
     let outcome = coerce_str(data.get("outcome"));
     let recovery = coerce_recovery(data.get("recovery"));
-    let status_label = coerce_str(data.get("status_label")).or_else(|| {
+    let status_label =
         crate::agent_hijack::agent_hijack_status_for_done_marker(
             outcome.as_deref(),
             recovery.as_ref(),
         )
         .map(str::to_string)
-    });
+        .or_else(|| coerce_str(data.get("status_label")));
     DoneMarkerWire {
         outcome,
         finished_at: coerce_float(data.get("finished_at")),

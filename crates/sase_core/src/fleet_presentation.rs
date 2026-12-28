@@ -48,6 +48,10 @@ pub struct FleetPresentationCandidateWire {
     /// candidates current; a protected `Dead`/`NotProcess` row retires
     /// through the same bounded terminal path as any other dead leftover.
     pub protected: bool,
+    /// A pending reboot hold remains actionable even after the terminal
+    /// history window closes. It has no live process by design.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused_for_reboot: bool,
     /// Trustworthy completion time used to rank and bound the
     /// recent-terminal tier: `done.finished_at` when present, else a
     /// stopped/record timestamp fallback. The caller always populates this,
@@ -158,10 +162,12 @@ pub fn decide_fleet_presentation(
             excluded.push(candidate.identity.clone());
             continue;
         }
-        if matches!(
-            candidate.liveness,
-            OwnerLivenessWire::Alive | OwnerLivenessWire::Unknown
-        ) {
+        if candidate.paused_for_reboot
+            || matches!(
+                candidate.liveness,
+                OwnerLivenessWire::Alive | OwnerLivenessWire::Unknown
+            )
+        {
             mark_presented_agent_session(
                 &mut presented_agent_sessions,
                 candidate,
@@ -286,6 +292,7 @@ mod tests {
             identity: identity.to_string(),
             liveness,
             protected,
+            paused_for_reboot: false,
             completion_time_unix,
             agent_session_root_dismissed,
             agent_session_member: false,

@@ -92,7 +92,7 @@ pub use reconcile::{
 };
 pub use status::{
     agent_hijack_status_for_done_marker, CONTINUED_STATUS, ESCALATED_STATUS,
-    HIJACKED_STATUS, INTERRUPTED_STATUS,
+    HIJACKED_STATUS, INTERRUPTED_STATUS, REBOOT_PAUSED_STATUS,
 };
 pub use wire::*;
 

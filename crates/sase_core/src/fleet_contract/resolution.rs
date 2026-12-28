@@ -237,10 +237,8 @@ pub fn project_resolved_agent_summary(
     let exact_key = exact_locator.as_ref().map(instance_key_unchecked);
     let lifecycle = lifecycle_for_record(&request.record);
     reject_inconsistent_projection(&request.record, &facts, lifecycle)?;
-    let status = facts
-        .display_status
-        .clone()
-        .unwrap_or_else(|| status_for_record(&request.record));
+    let status =
+        status_for_record(&request.record, facts.display_status.as_deref());
     let meta = request.record.agent_meta.as_ref();
     let done = request.record.done.as_ref();
     let running = request.record.running.as_ref();

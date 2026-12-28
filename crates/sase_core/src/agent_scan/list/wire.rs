@@ -64,6 +64,8 @@ pub struct AgentArtifactListRecoveryWire {
     pub origin: Option<String>,
     #[serde(default)]
     pub restart_id: Option<String>,
+    #[serde(default)]
+    pub model_changed: Option<bool>,
 }
 
 /// One compact finalizer instance used by the list chip.

@@ -15,8 +15,14 @@ pub fn status_bucket_for_status(canonical_status: &str) -> &'static str {
     match canonical_status {
         "DONE" | "PLAN DONE" | "TALE DONE" | "PLAN REJECTED"
         | "EPIC CREATED" | "LEGEND CREATED" | "STOPPED" | "FEEDBACK" => "Done",
-        "EPIC" | "TALE" | "PLAN" | "LEGEND" | "QUESTION" | "HIJACKED"
-        | "INTERRUPTED" => "Stopped",
+        "EPIC"
+        | "TALE"
+        | "PLAN"
+        | "LEGEND"
+        | "QUESTION"
+        | "HIJACKED"
+        | "INTERRUPTED"
+        | crate::agent_hijack::REBOOT_PAUSED_STATUS => "Stopped",
         "STARTING" => "Starting",
         "PLAN APPROVED" | "TALE APPROVED" | "EPIC APPROVED"
         | "LEGEND APPROVED" | "WORKING PLAN" | "WORKING TALE" | "ANSWERED"

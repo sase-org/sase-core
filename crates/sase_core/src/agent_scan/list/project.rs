@@ -394,6 +394,7 @@ fn project_recovery(
         hijack_id: recovery.hijack_id.clone(),
         origin: recovery.origin.clone(),
         restart_id: recovery.restart_id.clone(),
+        model_changed: recovery.model_changed,
     }
 }
 

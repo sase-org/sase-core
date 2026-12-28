@@ -28,9 +28,31 @@ fn hijack_done_markers_are_needs_input_and_never_failed() {
         FleetStatusBucketWire::Stopped
     );
     assert_eq!(
-        crate::fleet_contract::projection::status_for_record(&record),
+        crate::fleet_contract::projection::status_for_record(&record, None),
         "HIJACKED"
     );
+
+    let done = record.done.as_mut().unwrap();
+    done.error = Some("old failure".into());
+    let recovery = done.recovery.as_mut().unwrap();
+    recovery.origin = Some("reboot".into());
+    recovery.restart_id = Some("restart-1".into());
+    let mut request = projection_request(
+        logical('a', "worker"),
+        Some(exact('a', "worker", "run-1")),
+        1,
+        record.clone(),
+    );
+    request.owner_facts.liveness = OwnerLivenessWire::Dead;
+    request.owner_facts.display_status = Some("FAILED".into());
+    request.owner_facts.capabilities = caps(&[]);
+    request.owner_facts.current_instance = false;
+    request.owner_facts.occupied_runner_slot = false;
+    let summary = project_resolved_agent_summary(&request).unwrap();
+    assert_eq!(summary.status, "⏻ PAUSED · reboot");
+    assert_eq!(summary.status_bucket, FleetStatusBucketWire::Stopped);
+    assert_eq!(summary.lifecycle, FleetLifecycleWire::Asking);
+    assert!(summary.needs_attention);
 
     record
         .done
@@ -53,7 +75,7 @@ fn hijack_done_markers_are_needs_input_and_never_failed() {
         FleetLifecycleWire::Running
     );
     assert_eq!(
-        crate::fleet_contract::projection::status_for_record(&record),
+        crate::fleet_contract::projection::status_for_record(&record, None),
         "ESCALATED"
     );
 

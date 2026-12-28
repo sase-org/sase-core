@@ -143,7 +143,7 @@ fn aggregate_status<'a>(entries: &[ResolvedEntry<'a>]) -> Option<&'a str> {
     {
         return Some(pending);
     }
-    // Only `HIJACKED` and `INTERRUPTED` can remain here. A label-only entry is
+    // Only holds and interruptions can remain here. A label-only entry is
     // skipped because it may be the authored label of a finished monitor.
     let stopped: BTreeSet<&str> = entries
         .iter()
