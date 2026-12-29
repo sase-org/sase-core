@@ -15,8 +15,17 @@ use super::wire::{
     AgentQuestionActivityStatsWire, AgentStatsCountWire,
     AgentStatsDistributionWire, AGENT_STATS_WIRE_SCHEMA_VERSION,
 };
+use crate::audit_query::{optional_text, pair_list_or_default};
+use crate::memory_target_reads::memory_read_owner;
 
 const UNKNOWN: &str = "unknown";
+
+/// Counted name plus the project key that owns it, when it has an owner.
+type ActivityKey = (String, Option<String>);
+
+/// Finds the owner of one log row from the row, its log's project key, and
+/// the counted name. `None` marks the row as malformed.
+type OwnerOfRow = fn(&JsonValue, &str, &str) -> Option<Option<String>>;
 
 #[derive(Debug, Default)]
 struct ActivityAccumulator {
@@ -49,6 +58,7 @@ pub fn query_activity_stats(
             sase_home,
             "skill_uses.jsonl",
             "skill_name",
+            no_owner,
             &request,
             &mut malformed_logs,
         ),
@@ -59,6 +69,7 @@ pub fn query_activity_stats(
             sase_home,
             "memory_reads.jsonl",
             "canonical_path",
+            memory_owner,
             &request,
             &mut malformed_logs,
         ),
@@ -111,19 +122,52 @@ fn validate_request(
     Ok(())
 }
 
+fn no_owner(
+    _row: &JsonValue,
+    _log_key: &str,
+    _name: &str,
+) -> Option<Option<String>> {
+    Some(None)
+}
+
+fn memory_owner(
+    row: &JsonValue,
+    log_key: &str,
+    canonical_path: &str,
+) -> Option<Option<String>> {
+    let target_project = optional_text(row.get("target_project"))?;
+    let scope_origin = pair_list_or_default(row.get("scope_origin"))?;
+    let owner = memory_read_owner(
+        log_key,
+        target_project.as_deref(),
+        canonical_path,
+        &scope_origin,
+    );
+    Some(Some(owner.to_string()))
+}
+
+/// Count matching rows of every project log. `request.project` selects the
+/// log, so it means "activity of this project's agents" whoever owns the
+/// counted thing.
 fn scan_project_logs(
     sase_home: &Path,
     filename: &str,
     category_field: &str,
+    owner_of: OwnerOfRow,
     request: &AgentActivityStatsRequestWire,
     malformed: &mut u64,
-) -> BTreeMap<String, ActivityAccumulator> {
-    let mut counts = BTreeMap::<String, ActivityAccumulator>::new();
+) -> BTreeMap<ActivityKey, ActivityAccumulator> {
+    let mut counts = BTreeMap::<ActivityKey, ActivityAccumulator>::new();
     for project_dir in sorted_subdirs(&sase_home.join("projects")) {
-        if request.project.as_deref().is_some_and(|project| {
-            project_dir.file_name().and_then(|value| value.to_str())
-                != Some(project)
-        }) {
+        let log_key = project_dir
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if request
+            .project
+            .as_deref()
+            .is_some_and(|project| log_key != project)
+        {
             continue;
         }
         let path = project_dir.join(filename);
@@ -162,9 +206,14 @@ fn scan_project_logs(
                 *malformed += 1;
                 continue;
             };
+            let Some(owner) = owner_of(&value, &log_key, category) else {
+                *malformed += 1;
+                continue;
+            };
             let agent =
                 normalized(value.get("agent_name").and_then(JsonValue::as_str));
-            let accumulator = counts.entry(category.to_string()).or_default();
+            let accumulator =
+                counts.entry((category.to_string(), owner)).or_default();
             accumulator.count += 1;
             accumulator.agents.insert(agent);
         }
@@ -173,15 +222,16 @@ fn scan_project_logs(
 }
 
 fn finish_activity_counts(
-    counts: BTreeMap<String, ActivityAccumulator>,
+    counts: BTreeMap<ActivityKey, ActivityAccumulator>,
     top_n: usize,
 ) -> Vec<AgentActivityCountWire> {
     let mut values = counts
         .into_iter()
-        .map(|(name, accumulator)| AgentActivityCountWire {
+        .map(|((name, owner), accumulator)| AgentActivityCountWire {
             name,
             count: accumulator.count,
             distinct_agents: accumulator.agents.len() as u64,
+            owner,
         })
         .collect::<Vec<_>>();
     values.sort_by(|left, right| {
@@ -189,6 +239,7 @@ fn finish_activity_counts(
             .count
             .cmp(&left.count)
             .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.owner.cmp(&right.owner))
     });
     values.truncate(top_n);
     values
@@ -533,6 +584,7 @@ mod tests {
         assert_eq!(result.coverage_start_ts, Some(110.0));
         assert_eq!(result.skills[0].count, 2);
         assert_eq!(result.skills[0].distinct_agents, 2);
+        assert_eq!(result.skills[0].owner, None);
         assert_eq!(result.memories[0].count, 2);
         assert_eq!(result.malformed_log_lines_skipped, 1);
         assert_eq!(result.plans.proposed, 2);
@@ -572,6 +624,91 @@ mod tests {
         assert_eq!(filtered.questions.sessions, 1);
         assert_eq!(filtered.questions.questions, 2);
         assert!(filtered.memories.is_empty());
+    }
+
+    #[test]
+    fn memories_are_counted_per_owner_and_filtered_by_reader() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join(".sase");
+        let row = |path: &str, extra: JsonValue| {
+            let mut row = json!({
+                "timestamp": "150",
+                "canonical_path": path,
+                "agent_name": "a",
+            });
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            row.to_string()
+        };
+        write(
+            &home.join("projects/dev/memory_reads.jsonl"),
+            &[
+                row("cli_rules.md", json!({})),
+                row("cli_rules.md", json!({"target_project": "bob"})),
+                row("cli_rules.md", json!({"target_project": "bob"})),
+                row(
+                    "tailnet.md",
+                    json!({"scope_origin": [["tailnet.md", "home"]]}),
+                ),
+                // The counted note is the project's own, whatever else the
+                // batch read.
+                row(
+                    "docs.md",
+                    json!({"scope_origin": [
+                        ["docs.md", "project"], ["tailnet.md", "home"]
+                    ]}),
+                ),
+                row("cli_rules.md", json!({"target_project": 7})),
+            ]
+            .join("\n"),
+        );
+        write(
+            &home.join("projects/bob/memory_reads.jsonl"),
+            &row("cli_rules.md", json!({})),
+        );
+        let memories = |project: Option<&str>| {
+            let mut request = request();
+            request.project = project.map(str::to_string);
+            let result =
+                query_activity_stats(Path::new("/unused"), &home, request)
+                    .unwrap();
+            let rows = result
+                .memories
+                .into_iter()
+                .map(|row| (row.name, row.owner.unwrap(), row.count))
+                .collect::<Vec<_>>();
+            (rows, result.malformed_log_lines_skipped)
+        };
+        let row = |name: &str, owner: &str, count: u64| {
+            (name.to_string(), owner.to_string(), count)
+        };
+
+        assert_eq!(
+            memories(None),
+            (
+                vec![
+                    row("cli_rules.md", "bob", 3),
+                    row("cli_rules.md", "dev", 1),
+                    row("docs.md", "dev", 1),
+                    row("tailnet.md", "home", 1),
+                ],
+                1
+            )
+        );
+        assert_eq!(
+            memories(Some("dev")).0,
+            vec![
+                row("cli_rules.md", "bob", 2),
+                row("cli_rules.md", "dev", 1),
+                row("docs.md", "dev", 1),
+                row("tailnet.md", "home", 1),
+            ]
+        );
+        assert_eq!(
+            memories(Some("bob")).0,
+            vec![row("cli_rules.md", "bob", 1)]
+        );
     }
 
     #[test]

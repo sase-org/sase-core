@@ -6,6 +6,7 @@ use crate::json_bridge::{py_to_json_value, serialize_to_py};
 
 use pyo3::wrap_pyfunction;
 
+use sase_core::audit_query::AuditQueryError;
 use sase_core::memory_history::{
     memory_history_wire_schema_version as core_wire_version,
     query_compare as core_compare, query_feed as core_feed,
@@ -17,6 +18,9 @@ use sase_core::memory_history::{
     MemoryHistoryResolveRequestWire, MemoryHistoryReviewStateRequestWire,
     MemoryHistorySubjectsRequestWire, MemoryHistorySyncRequestWire,
     MemoryHistoryTimelineRequestWire, MemoryHistoryVersionRequestWire,
+};
+use sase_core::memory_target_reads::{
+    query_memory_target_reads, MemoryTargetReadsRequestWire,
 };
 
 /// Return the memory-history wire schema version. No git runs.
@@ -222,6 +226,31 @@ fn py_memory_audit_query<'py>(
     serialize_to_py(py, &value)
 }
 
+/// Return every read of one project's memory, from every project's log.
+///
+/// Rows follow the same wire as `memory_audit_query`, so its schema version
+/// covers both.
+#[pyfunction]
+#[pyo3(name = "memory_target_reads_query")]
+fn py_memory_target_reads_query<'py>(
+    py: Python<'py>,
+    projects_dir: &str,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request: MemoryTargetReadsRequestWire =
+        parse_request(request, "MemoryTargetReadsRequestWire")?;
+    let projects_dir = std::path::PathBuf::from(projects_dir);
+    let out = py
+        .allow_threads(|| query_memory_target_reads(&projects_dir, &request))
+        .map_err(|error| match error {
+            AuditQueryError::Io(error) => PyOSError::new_err(error.to_string()),
+            AuditQueryError::InvalidWire(message) => {
+                PyValueError::new_err(message)
+            }
+        })?;
+    serialize_to_py(py, &out)
+}
+
 /// Return the memory-audit query wire schema version.
 #[pyfunction]
 #[pyo3(name = "memory_audit_query_wire_schema_version")]
@@ -293,6 +322,7 @@ pub(crate) fn register_memory_history(m: &Bound<'_, PyModule>) -> PyResult<()> {
         py_memory_audit_query_wire_schema_version,
         m
     )?)?;
+    m.add_function(wrap_pyfunction!(py_memory_target_reads_query, m)?)?;
     m.add_function(wrap_pyfunction!(py_artifact_read_audit_query, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_artifact_read_audit_query_wire_schema_version,

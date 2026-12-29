@@ -106,6 +106,9 @@ pub struct AgentActivityCountWire {
     pub name: String,
     pub count: u64,
     pub distinct_agents: u64,
+    /// Project key that owns the counted memory. Unset for skills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// One numeric value in a discrete distribution.

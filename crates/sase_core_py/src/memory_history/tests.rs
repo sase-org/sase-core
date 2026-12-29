@@ -57,6 +57,7 @@ fn memory_history_bindings_are_registered() {
             "memory_history_mark_reviewed",
             "memory_audit_query",
             "memory_audit_query_wire_schema_version",
+            "memory_target_reads_query",
             "artifact_read_audit_query",
             "artifact_read_audit_query_wire_schema_version",
         ] {
@@ -176,6 +177,65 @@ fn memory_audit_query_binding_returns_matches_and_handshake() {
         assert_eq!(value["rows"][0]["member_index"], json!(0));
         assert_eq!(value["source"]["missing"], json!(false));
         assert_eq!(py_memory_audit_query_wire_schema_version(), 1);
+    });
+}
+
+#[test]
+fn memory_target_reads_query_binding_round_trips_target_fields() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempfile::tempdir().unwrap();
+    let row = |id: &str, timestamp: &str| {
+        json!({
+            "schema_version": 3,
+            "id": id,
+            "timestamp": timestamp,
+            "project": "reader",
+            "cwd": "/tmp/demo",
+            "canonical_path": "docs.md",
+            "resolved_path": "/work/bob/sase/memory/docs.md",
+            "agent_name": "alpha",
+            "agent_source": "SASE_AGENT_NAME",
+            "reason": "Need docs",
+            "byte_count": 10,
+            "frontmatter_stripped": false,
+        })
+    };
+    let own = row("own", "2026-12-29T10:00:00+00:00");
+    let mut foreign = row("foreign", "2026-12-29T10:01:00+00:00");
+    foreign["target_project"] = json!("bob");
+    foreign["target_kind"] = json!("project");
+    foreign["target_root"] = json!("/work/bob");
+    for (key, row) in [("bob", &own), ("dev", &foreign)] {
+        fs::create_dir_all(temp.path().join(key)).unwrap();
+        fs::write(
+            temp.path().join(key).join("memory_reads.jsonl"),
+            format!("{row}\n"),
+        )
+        .unwrap();
+    }
+    Python::with_gil(|py| {
+        let query = |request: serde_json::Value| {
+            let request = json_value_to_py(py, &request).unwrap();
+            let request = request.bind(py).downcast::<PyDict>().unwrap();
+            py_memory_target_reads_query(
+                py,
+                temp.path().to_str().unwrap(),
+                request,
+            )
+            .map(|result| py_to_json_value(result.bind(py)).unwrap())
+        };
+        let value = query(json!({"keys": ["bob"], "home": false})).unwrap();
+        let rows = value["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["log_key"], json!("dev"));
+        for field in ["id", "target_project", "target_kind", "target_root"] {
+            assert_eq!(rows[0]["event"][field], foreign[field], "{field}");
+        }
+        assert_eq!(rows[1]["log_key"], json!("bob"));
+        assert_eq!(rows[1]["event"]["id"], json!("own"));
+        assert!(rows[1]["event"].get("target_project").is_none());
+
+        assert!(query(json!({"keys": "bob"})).is_err());
     });
 }
 

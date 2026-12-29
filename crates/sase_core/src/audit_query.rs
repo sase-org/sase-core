@@ -119,6 +119,17 @@ pub struct MemoryReadWire {
     pub blob_oid: Option<String>,
     #[serde(default)]
     pub included_blob_oids: Vec<[String; 2]>,
+    /// Owner of the memory, set only when it is not the reader's project: a
+    /// project directory key, or the opened name of a non-project repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_project: Option<String>,
+    /// `project`, `linked`, or `external`; unknown kinds pass through so a
+    /// later kind never hides a read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_kind: Option<String>,
+    /// The checkout that was actually read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_root: Option<String>,
 }
 
 fn default_kind() -> String {
@@ -418,7 +429,7 @@ fn artifact_read_row_from_mapping(
     })
 }
 
-fn memory_row_from_mapping(
+pub(crate) fn memory_row_from_mapping(
     data: &serde_json::Map<String, Value>,
 ) -> Option<MemoryReadWire> {
     let schema_version = json_u64(data.get("schema_version")?)?;
@@ -474,6 +485,9 @@ fn memory_row_from_mapping(
     };
     let included_blob_oids =
         pair_list_or_default(data.get("included_blob_oids"))?;
+    let target_project = optional_text(data.get("target_project"))?;
+    let target_kind = optional_text(data.get("target_kind"))?;
+    let target_root = optional_text(data.get("target_root"))?;
     Some(MemoryReadWire {
         schema_version,
         id,
@@ -496,6 +510,9 @@ fn memory_row_from_mapping(
         scope_origin,
         blob_oid,
         included_blob_oids,
+        target_project,
+        target_kind,
+        target_root,
     })
 }
 
@@ -526,6 +543,17 @@ fn json_i64(value: &Value) -> Option<i64> {
     }
 }
 
+/// Read an optional string field. The outer `None` marks a malformed value;
+/// missing, null, and blank values are all unset.
+pub(crate) fn optional_text(value: Option<&Value>) -> Option<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if text.trim().is_empty() => Some(None),
+        Some(Value::String(text)) => Some(Some(text.clone())),
+        Some(_) => None,
+    }
+}
+
 fn string_list_or_default(
     value: Option<&Value>,
     default: Option<Vec<String>>,
@@ -546,7 +574,9 @@ fn string_list_or_default(
     }
 }
 
-fn pair_list_or_default(value: Option<&Value>) -> Option<Vec<[String; 2]>> {
+pub(crate) fn pair_list_or_default(
+    value: Option<&Value>,
+) -> Option<Vec<[String; 2]>> {
     match value {
         None | Some(Value::Null) => Some(Vec::new()),
         Some(Value::Array(items)) => {
@@ -1197,6 +1227,51 @@ mod tests {
         assert_eq!(result.rows.len(), 1);
         assert_eq!(result.rows[0].event.kind, "note");
         assert_eq!(result.rows[0].event.selectors, vec!["foo.md"]);
+    }
+
+    fn read_one(row: Value) -> Option<MemoryReadWire> {
+        memory_row_from_mapping(row.as_object().unwrap())
+    }
+
+    #[test]
+    fn target_fields_are_kept_when_set_and_left_out_when_unset() {
+        let base =
+            memory_event("x", "2026-05-24T10:00:00+00:00", None, "alpha");
+        let mut targeted = base.clone();
+        targeted["target_project"] = json!("gh_bobs-org__bob-cli");
+        targeted["target_kind"] = json!("some-later-kind");
+        targeted["target_root"] = json!("/work/bob-cli");
+        let wire = serde_json::to_value(read_one(targeted).unwrap()).unwrap();
+        assert_eq!(wire["target_project"], json!("gh_bobs-org__bob-cli"));
+        assert_eq!(wire["target_kind"], json!("some-later-kind"));
+        assert_eq!(wire["target_root"], json!("/work/bob-cli"));
+
+        for unset in [None, Some(Value::Null), Some(json!("  "))] {
+            for schema_version in 1..=3 {
+                let mut row = base.clone();
+                row["schema_version"] = json!(schema_version);
+                for field in ["target_project", "target_kind", "target_root"] {
+                    if let Some(unset) = &unset {
+                        row[field] = unset.clone();
+                    }
+                }
+                let wire =
+                    serde_json::to_value(read_one(row).unwrap()).unwrap();
+                for field in ["target_project", "target_kind", "target_root"] {
+                    assert!(wire.get(field).is_none(), "{field} was written");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_target_field_of_the_wrong_type_drops_the_row() {
+        for field in ["target_project", "target_kind", "target_root"] {
+            let mut row =
+                memory_event("x", "2026-05-24T10:00:00+00:00", None, "alpha");
+            row[field] = json!(["bob-cli"]);
+            assert_eq!(read_one(row), None, "{field}");
+        }
     }
 
     #[test]
