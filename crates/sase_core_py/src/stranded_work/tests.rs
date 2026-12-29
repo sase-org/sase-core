@@ -393,3 +393,174 @@ fn epic_rearm_binding_rejects_bad_requests() {
         assert!(error.to_string().contains("schema_version 99"));
     });
 }
+
+#[test]
+fn bead_takeover_binding_round_trips_takeover_ordinary_and_refusals() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let evaluate = module.getattr("bead_takeover_evaluate").unwrap();
+
+        // Takeover at the exact end of the two-minute settle window.
+        let takeover_req = json!({
+            "schema_version": 1,
+            "status": "in_progress",
+            "assignee": "alice",
+            "claiming_agent": "bob",
+            "now": 1_800_000_120.0,
+            "verdict": {
+                "bead_id": "dev-3m",
+                "kind": "task",
+                "state": "stranded",
+                "reason": "failed",
+                "session": "alice",
+                "last_turn": "alice--1",
+                "since": 1_800_000_000.0
+            }
+        });
+        let result = evaluate
+            .call1((json_value_to_py(py, &takeover_req).unwrap(),))
+            .unwrap();
+        assert!(result.downcast::<PyDict>().is_ok());
+        let value = py_to_json_value(&result).unwrap();
+        assert_eq!(value["schema_version"], json!(1));
+        assert_eq!(value["action"], json!("takeover"));
+        assert_eq!(value["reason"], json!("stranded"));
+        assert_eq!(value["earlier_owner"], json!("alice"));
+        assert_eq!(value["holder"], json!(null));
+        assert_eq!(value["verdict_reason"], json!("failed"));
+        assert_eq!(value["settle_remaining_seconds"], json!(null));
+
+        // Settling refusal with seconds remaining.
+        let mut settling_req = takeover_req.clone();
+        settling_req["now"] = json!(1_800_000_090.0);
+        settling_req["verdict"]["state"] = json!("settling");
+        settling_req["verdict"]["reason"] = json!(null);
+        let result = evaluate
+            .call1((json_value_to_py(py, &settling_req).unwrap(),))
+            .unwrap();
+        let value = py_to_json_value(&result).unwrap();
+        assert_eq!(value["action"], json!("refuse"));
+        assert_eq!(value["reason"], json!("settling"));
+        assert_eq!(value["holder"], json!("alice--1"));
+        assert_eq!(value["holder_kind"], json!("settling"));
+        assert_eq!(value["settle_remaining_seconds"], json!(30.0));
+
+        // Ordinary claim when open without a completion failure.
+        let open_req = json!({
+            "status": "open",
+            "claiming_agent": "bob",
+            "now": 1_800_000_120.0
+        });
+        let result = evaluate
+            .call1((json_value_to_py(py, &open_req).unwrap(),))
+            .unwrap();
+        let value = py_to_json_value(&result).unwrap();
+        assert_eq!(value["action"], json!("ordinary_claim"));
+        assert_eq!(value["reason"], json!("unclaimed"));
+
+        // Open bead with a completion failure refuses at step 3.
+        let completion_failure_req = json!({
+            "status": "open",
+            "claiming_agent": "bob",
+            "now": 1_800_000_120.0,
+            "completion_failure": {
+                "close_event_id": "evt-1",
+                "run_id": "run-1",
+                "agent_name": "alice--1",
+                "artifact_dir": "/artifacts/alice--1",
+                "failed_at": "2026-12-29T10:00:00Z",
+                "evidence_locations": ["/tmp/work.patch"],
+                "failure_code": "commit_failed"
+            }
+        });
+        let result = evaluate
+            .call1((json_value_to_py(py, &completion_failure_req).unwrap(),))
+            .unwrap();
+        let value = py_to_json_value(&result).unwrap();
+        assert_eq!(value["action"], json!("refuse"));
+        assert_eq!(value["reason"], json!("completion_failed"));
+        assert_eq!(value["earlier_owner"], json!("alice--1"));
+        assert_eq!(value["holder"], json!("alice--1"));
+        assert_eq!(value["holder_kind"], json!("completion_failure"));
+        assert_eq!(value["verdict_reason"], json!("commit_failed"));
+    });
+}
+
+#[test]
+fn bead_takeover_binding_rejects_bad_requests() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let evaluate = module.getattr("bead_takeover_evaluate").unwrap();
+
+        let unknown_field = json!({"status": "open", "surprise": true});
+        let error = evaluate
+            .call1((json_value_to_py(py, &unknown_field).unwrap(),))
+            .unwrap_err();
+        assert!(error.is_instance_of::<PyValueError>(py));
+        assert!(error.to_string().contains("BeadTakeoverInputWire"));
+
+        let future = json!({"schema_version": 99, "status": "open"});
+        let error = evaluate
+            .call1((json_value_to_py(py, &future).unwrap(),))
+            .unwrap_err();
+        assert!(error.is_instance_of::<PyValueError>(py));
+        assert!(error.to_string().contains("schema_version 99"));
+    });
+}
+
+#[test]
+fn bead_takeover_binding_consumes_stranded_work_reduce_verdicts() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let reduce = module.getattr("stranded_work_reduce").unwrap();
+        let evaluate = module.getattr("bead_takeover_evaluate").unwrap();
+
+        let report_obj = reduce
+            .call1((json_value_to_py(py, &leaf_request()).unwrap(),))
+            .unwrap();
+        let report = py_to_json_value(&report_obj).unwrap();
+        let verdicts = report["verdicts"].as_array().unwrap();
+        assert_eq!(verdicts.len(), 2);
+
+        // verdicts[0] is epic `w` (blocked by `w.1`, owned by `w--land`).
+        let epic_req = json!({
+            "status": "in_progress",
+            "assignee": "w",
+            "claiming_agent": "rescue",
+            "now": 1_800_000_000.0,
+            "verdict": verdicts[0]
+        });
+        let epic_out = evaluate
+            .call1((json_value_to_py(py, &epic_req).unwrap(),))
+            .unwrap();
+        let epic_val = py_to_json_value(&epic_out).unwrap();
+        assert_eq!(epic_val["action"], json!("refuse"));
+        assert_eq!(epic_val["reason"], json!("blocked"));
+        assert_eq!(epic_val["holder"], json!("w--land"));
+        assert_eq!(epic_val["holder_kind"], json!("waiting"));
+        assert_eq!(epic_val["blocked_by"], json!(["w.1"]));
+
+        // verdicts[1] is phase `w.1` (stranded with cause `kept`).
+        let phase_req = json!({
+            "status": "in_progress",
+            "assignee": "w.1",
+            "claiming_agent": "rescue",
+            "now": 1_800_000_000.0,
+            "verdict": verdicts[1]
+        });
+        let phase_out = evaluate
+            .call1((json_value_to_py(py, &phase_req).unwrap(),))
+            .unwrap();
+        let phase_val = py_to_json_value(&phase_out).unwrap();
+        assert_eq!(phase_val["action"], json!("takeover"));
+        assert_eq!(phase_val["reason"], json!("stranded"));
+        assert_eq!(phase_val["earlier_owner"], json!("w.1"));
+        assert_eq!(phase_val["verdict_reason"], json!("kept"));
+    });
+}
