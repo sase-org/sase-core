@@ -56,6 +56,7 @@ pub struct GatewayState {
     pub(crate) build: GatewayBuildWire,
     pub(crate) token_store: DeviceTokenStore,
     pub(crate) sase_home: PathBuf,
+    pub(crate) capacity_logins: Vec<String>,
     pub(crate) host_label: String,
     pub(crate) event_hub: EventHub,
     pub(crate) heartbeat_interval: StdDuration,
@@ -163,6 +164,7 @@ impl GatewayState {
             },
             token_store: DeviceTokenStore::new(state_dir),
             sase_home: options.sase_home.clone(),
+            capacity_logins: Vec::new(),
             host_label: options.host_label,
             event_hub: EventHub::new(options.event_buffer_capacity),
             heartbeat_interval: options.heartbeat_interval,
@@ -260,6 +262,12 @@ impl GatewayState {
             DynNotificationHostBridge::new(notification_bridge);
         state.agent_bridge = DynAgentHostBridge::new(agent_bridge);
         state
+    }
+
+    /// Tailscale logins that may read `GET /api/v1/capacity` without a token.
+    pub fn with_capacity_logins(mut self, logins: Vec<String>) -> Self {
+        self.capacity_logins = logins;
+        self
     }
 
     pub fn token_store(&self) -> DeviceTokenStore {

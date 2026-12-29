@@ -79,6 +79,7 @@ fn parse_gateway_args(
     let mut helper_bridge_command =
         GatewayConfig::default().helper_bridge_command;
     let mut push_config = GatewayConfig::default().push_config;
+    let mut capacity_logins = GatewayConfig::default().capacity_logins;
     let mut contract_out = None;
     let mut fleet_contract_out = None;
     let mut args = args.into_iter();
@@ -132,6 +133,13 @@ fn parse_gateway_args(
                 if helper_bridge_command.is_empty() {
                     return Err(format!("{arg} requires a command path"));
                 }
+            }
+            "--capacity-login" | "-C" => {
+                let login =
+                    args.next().and_then(non_empty).ok_or_else(|| {
+                        format!("{arg} requires a Tailscale login")
+                    })?;
+                capacity_logins.push(login);
             }
             "--push-provider" | "-P" => {
                 let value = args.next().ok_or_else(|| {
@@ -192,7 +200,7 @@ fn parse_gateway_args(
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: sase_gateway [--bind|-b HOST:PORT] [--sase-home|-H DIR] [--allow-non-loopback|-L] [--contract-out|-o PATH] [--fleet-contract-out|-G PATH] [--agent-bridge-command|-A COMMAND] [--helper-bridge-command|-J COMMAND] [--push-provider|-P disabled|test|fcm]"
+                    "Usage: sase_gateway [--bind|-b HOST:PORT] [--sase-home|-H DIR] [--allow-non-loopback|-L] [--contract-out|-o PATH] [--fleet-contract-out|-G PATH] [--agent-bridge-command|-A COMMAND] [--helper-bridge-command|-J COMMAND] [--capacity-login|-C LOGIN]... [--push-provider|-P disabled|test|fcm]"
                 );
                 std::process::exit(0);
             }
@@ -207,6 +215,7 @@ fn parse_gateway_args(
             agent_bridge_command,
             helper_bridge_command,
             push_config,
+            capacity_logins,
         },
         contract_out,
         fleet_contract_out,
@@ -363,6 +372,36 @@ mod tests {
             Duration::from_millis(2500)
         );
         assert_eq!(config.config.push_config.retry_limit, 3);
+    }
+
+    #[test]
+    fn parse_capacity_login_flags_accumulate() {
+        assert!(parse_gateway_args([])
+            .unwrap()
+            .config
+            .capacity_logins
+            .is_empty());
+        let config = parse_gateway_args([
+            "-C".to_string(),
+            "owner@example.com".to_string(),
+            "--capacity-login".to_string(),
+            "second@example.com".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(
+            config.config.capacity_logins,
+            ["owner@example.com", "second@example.com"]
+        );
+    }
+
+    #[test]
+    fn capacity_login_requires_a_value() {
+        for args in [vec!["-C"], vec!["--capacity-login", " "]] {
+            let flag = args[0];
+            let err = parse_gateway_args(args.iter().map(|a| a.to_string()))
+                .unwrap_err();
+            assert_eq!(err, format!("{flag} requires a Tailscale login"));
+        }
     }
 
     #[test]

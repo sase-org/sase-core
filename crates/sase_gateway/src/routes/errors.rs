@@ -149,6 +149,19 @@ impl ApiError {
         }
     }
 
+    pub(crate) fn capacity_unavailable() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            wire: Box::new(ApiErrorWire {
+                schema_version: GATEWAY_WIRE_SCHEMA_VERSION,
+                code: ApiErrorCodeWire::CapacityUnavailable,
+                message: "machine capacity is not available".to_string(),
+                target: Some("machine_capacity".to_string()),
+                details: None,
+            }),
+        }
+    }
+
     pub(crate) fn from_store(error: StoreError) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -658,6 +671,7 @@ impl ApiErrorCodeWire {
             ApiErrorCodeWire::ScopeDenied => "scope_denied",
             ApiErrorCodeWire::Timeout => "timeout",
             ApiErrorCodeWire::ResyncRequired => "resync_required",
+            ApiErrorCodeWire::CapacityUnavailable => "capacity_unavailable",
             ApiErrorCodeWire::Internal => "internal",
         }
     }

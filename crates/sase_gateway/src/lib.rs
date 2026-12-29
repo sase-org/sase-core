@@ -3,6 +3,7 @@
 //! Local host gateway skeleton for SASE mobile clients.
 
 pub mod action_idempotency;
+pub mod capacity;
 pub mod cli;
 pub mod contract;
 pub mod daemon;
@@ -20,6 +21,10 @@ pub mod storage;
 pub mod sudo_runner;
 pub mod wire;
 
+pub use capacity::{
+    read_machine_capacity, MachineCapacityError, MACHINE_CAPACITY_FILE,
+    MACHINE_CAPACITY_MAX_BYTES, MACHINE_CAPACITY_SCHEMA_VERSION,
+};
 pub use cli::run_gateway_cli;
 pub use contract::{
     api_v1_contract_snapshot, fleet_api_v1_contract_snapshot,
@@ -119,6 +124,7 @@ pub use wire::{
     FleetSnapshotFreshnessWire, FleetSummaryResponseWire,
     FleetTokenRotateRequestWire, FleetTokenRotateResponseWire, GatewayBindWire,
     GatewayBuildWire, HealthPairingWire, HealthResponseWire,
+    MachineCapacityResponseWire, MachineCapacityWarningWire,
     MobileAgentActionAffordancesWire, MobileAgentDisplayLabelsWire,
     MobileAgentForkRequestWire, MobileAgentForkResultWire,
     MobileAgentImageLaunchRequestWire, MobileAgentKillRequestWire,

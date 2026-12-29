@@ -247,6 +247,7 @@ pub fn mobile_gateway_config(
         agent_bridge_command,
         helper_bridge_command,
         push_config,
+        capacity_logins: Vec::new(),
     }
 }
 

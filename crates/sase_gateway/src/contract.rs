@@ -52,6 +52,14 @@ pub fn api_v1_contract_snapshot() -> Value {
                 "errors": ["ApiErrorWire"]
             },
             {
+                "method": "GET",
+                "path": "/api/v1/capacity",
+                "auth": true,
+                "alternate_auth": "exactly one Tailscale-User-Login header equal to a --capacity-login value, only on a loopback listener and never with Tailscale-Funnel-Request; such reads are not audited",
+                "success": "MachineCapacityResponseWire",
+                "errors": ["ApiErrorWire"]
+            },
+            {
                 "method": "POST",
                 "path": "/api/v1/session/pair/finish",
                 "auth": false,
@@ -306,6 +314,7 @@ pub fn api_v1_contract_snapshot() -> Value {
                     "update_already_running",
                     "update_job_not_found",
                     "permission_denied",
+                    "capacity_unavailable",
                     "internal"
                 ],
                 "message": "string",
@@ -390,6 +399,22 @@ pub fn api_v1_contract_snapshot() -> Value {
             },
             "FleetHealthWire": {
                 "supported_protocol_versions": "u32[]; canonical non-secret fleet protocol versions supported by this gateway"
+            },
+            "MachineCapacityResponseWire": {
+                "schema_version": "u32; schema of the published capacity file",
+                "age_seconds": "f64; seconds since SASE computed the reading, by the gateway's own clock",
+                "state": "ok|tight|full|over|blocked|unknown",
+                "used": "number|null",
+                "limit": "number|null",
+                "free": "number|null; negative when over the limit, null for blocked and unknown",
+                "room": "u64|null; whole default agents that fit now, null for blocked and unknown",
+                "queued": "u64|null",
+                "summary": "string",
+                "warnings": "MachineCapacityWarningWire[]"
+            },
+            "MachineCapacityWarningWire": {
+                "code": "string",
+                "message": "string"
             },
             "PushGatewayStatusWire": {
                 "provider": "disabled|test|fcm",

@@ -12,6 +12,8 @@ use crate::wire::{
     HealthResponseWire, GATEWAY_WIRE_SCHEMA_VERSION,
 };
 
+use super::capacity_handlers::*;
+
 use super::errors::ApiError;
 
 use super::fleet_attention_handlers::*;
@@ -30,6 +32,7 @@ pub fn app_with_state(state: GatewayState) -> Router {
     Router::new()
         .nest("/api/fleet/v1", fleet_v1_routes())
         .route("/api/v1/health", get(health))
+        .route("/api/v1/capacity", get(machine_capacity))
         .route("/api/v1/session/pair/finish", post(pair_finish))
         .route("/api/v1/session", get(session))
         .route(

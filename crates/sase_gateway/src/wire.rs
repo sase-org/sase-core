@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value as JsonValue;
+use serde_json::{Number, Value as JsonValue};
 
 pub use sase_core::fleet_attention::{
     FleetAttentionEntryWire, FleetAttentionIntentWire,
@@ -93,6 +93,29 @@ pub struct HealthResponseWire {
     pub push: PushGatewayStatusWire,
     pub fleet: FleetHealthWire,
     pub pairing: HealthPairingWire,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineCapacityWarningWire {
+    pub code: String,
+    pub message: String,
+}
+
+/// One machine's agent capacity, as its SASE scheduler last published it.
+///
+/// Counts are `null` when SASE could not work them out, never zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineCapacityResponseWire {
+    pub schema_version: u32,
+    pub age_seconds: f64,
+    pub state: String,
+    pub used: Option<Number>,
+    pub limit: Option<Number>,
+    pub free: Option<Number>,
+    pub room: Option<u64>,
+    pub queued: Option<u64>,
+    pub summary: String,
+    pub warnings: Vec<MachineCapacityWarningWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,6 +446,7 @@ pub enum ApiErrorCodeWire {
     ScopeDenied,
     Timeout,
     ResyncRequired,
+    CapacityUnavailable,
     Internal,
 }
 

@@ -18,6 +18,7 @@ pub struct GatewayConfig {
     pub agent_bridge_command: Vec<String>,
     pub helper_bridge_command: Vec<String>,
     pub push_config: PushConfig,
+    pub capacity_logins: Vec<String>,
 }
 
 impl Default for GatewayConfig {
@@ -29,6 +30,7 @@ impl Default for GatewayConfig {
             agent_bridge_command: CommandAgentHostBridge::default_command(),
             helper_bridge_command: CommandHelperHostBridge::default_command(),
             push_config: PushConfig::default(),
+            capacity_logins: Vec::new(),
         }
     }
 }
@@ -57,14 +59,16 @@ pub async fn serve(config: GatewayConfig) -> Result<(), GatewayRunError> {
             source,
         }
     })?;
-    serve_listener_with_agent_bridge_command(
-        listener,
+    let local_addr = listener.local_addr().map_err(GatewayRunError::Serve)?;
+    let state = GatewayState::new_with_sase_home_and_bridge_commands(
+        local_addr.to_string(),
         config.sase_home,
         config.agent_bridge_command,
         config.helper_bridge_command,
         config.push_config,
     )
-    .await
+    .with_capacity_logins(config.capacity_logins);
+    serve_listener_with_state(listener, state).await
 }
 
 pub fn validate_bind_policy(
@@ -144,6 +148,7 @@ mod tests {
             agent_bridge_command: vec!["sase".to_string()],
             helper_bridge_command: vec!["sase".to_string()],
             push_config: PushConfig::default(),
+            capacity_logins: Vec::new(),
         };
 
         let err = validate_bind_policy(&config).unwrap_err();
@@ -162,6 +167,7 @@ mod tests {
             agent_bridge_command: vec!["sase".to_string()],
             helper_bridge_command: vec!["sase".to_string()],
             push_config: PushConfig::default(),
+            capacity_logins: Vec::new(),
         };
 
         validate_bind_policy(&config).unwrap();

@@ -34,6 +34,11 @@ wire records remain unchanged.
 ## Routes
 
 - `GET /api/v1/health` returns an unauthenticated `HealthResponseWire`, including the non-secret fleet protocol versions this gateway supports so clients can check compatibility before enrollment, and `pairing.issuance = owner_local_v1` when challenges must be issued by the owner-local CLI rather than HTTP.
+- `GET /api/v1/capacity` returns this machine's agent capacity from `<sase_home>/machine_capacity.json`, which the SASE
+  scheduler publishes. The gateway never computes capacity: it serves the file whatever its age, with `age_seconds` from
+  its own clock in place of `computed_at`. A file that is missing, broken, larger than 64 KiB, of another
+  `schema_version`, or dated more than a minute ahead answers 503 `capacity_unavailable`. See
+  [Capacity Login](#capacity-login) for access.
 - `POST /api/v1/session/pair/finish` exchanges a locally issued one-time code and device metadata for a bearer token exactly once. HTTP callers cannot create pairing challenges.
 - `GET /api/v1/session` requires `Authorization: Bearer <token>` and returns the authenticated device.
 - `GET /api/v1/session/push-subscriptions` lists active push subscriptions for the authenticated device.
@@ -103,6 +108,23 @@ update worker.
 `default_display`, `position`, and `repeatable`; clients should tolerate older helper output where those additive fields
 are absent (`repeatable` defaults to false).
 The Rust gateway does not parse macro arguments itself.
+
+## Capacity Login
+
+`--capacity-login LOGIN` (`-C`, repeatable) lets a Tailscale login read `GET /api/v1/capacity` without a device token.
+Tailscale Serve sets `Tailscale-User-Login` and replaces any copy the caller sent. The gateway accepts it only when all
+of these hold:
+
+- the gateway listens on a loopback address;
+- exactly one `Tailscale-User-Login` header is present, and it equals a configured login;
+- there is no `Tailscale-Funnel-Request` header.
+
+Any other request needs the usual bearer token. With no `--capacity-login`, only a token works. The login opens no other
+route. Reads that it allows are not audited, because each audit line is forced to disk; token reads and refusals are
+audited as on every other route.
+
+Any process on the same machine can send this header to the loopback port. That is acceptable only because the route
+returns counts; do not extend the rule to a route that exposes more.
 
 ## Sudo Runner
 

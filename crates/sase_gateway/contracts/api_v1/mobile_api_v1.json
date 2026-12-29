@@ -59,6 +59,7 @@
         "update_already_running",
         "update_job_not_found",
         "permission_denied",
+        "capacity_unavailable",
         "internal"
       ],
       "details": "json|null",
@@ -164,6 +165,22 @@
       "service": "sase_gateway",
       "status": "ok",
       "version": "string"
+    },
+    "MachineCapacityResponseWire": {
+      "age_seconds": "f64; seconds since SASE computed the reading, by the gateway's own clock",
+      "free": "number|null; negative when over the limit, null for blocked and unknown",
+      "limit": "number|null",
+      "queued": "u64|null",
+      "room": "u64|null; whole default agents that fit now, null for blocked and unknown",
+      "schema_version": "u32; schema of the published capacity file",
+      "state": "ok|tight|full|over|blocked|unknown",
+      "summary": "string",
+      "used": "number|null",
+      "warnings": "MachineCapacityWarningWire[]"
+    },
+    "MachineCapacityWarningWire": {
+      "code": "string",
+      "message": "string"
     },
     "MobileAgentActionAffordancesWire": {
       "can_kill": "bool",
@@ -726,6 +743,16 @@
       "method": "GET",
       "path": "/api/v1/health",
       "success": "HealthResponseWire"
+    },
+    {
+      "alternate_auth": "exactly one Tailscale-User-Login header equal to a --capacity-login value, only on a loopback listener and never with Tailscale-Funnel-Request; such reads are not audited",
+      "auth": true,
+      "errors": [
+        "ApiErrorWire"
+      ],
+      "method": "GET",
+      "path": "/api/v1/capacity",
+      "success": "MachineCapacityResponseWire"
     },
     {
       "auth": false,
