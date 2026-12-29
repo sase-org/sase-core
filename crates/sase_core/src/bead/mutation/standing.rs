@@ -21,8 +21,9 @@ use crate::bead::events::{
 };
 use crate::bead::standing::{
     require_person, BeadRunVerdictWire, BeadSettleRunRequestWire,
-    BeadStartRunRequestWire, EVIDENCE, ITEM, JOB_RUN_REF_PREFIX, PAUSED_AT,
-    PAUSED_REASON, RESUMED_AT, RUN_TASK_TYPE, STANDING_REF_PREFIX, VERDICT,
+    BeadStartRunRequestWire, EVIDENCE, ITEM, JOB_RUN_REF_PREFIX, MISSED_ITEMS,
+    PAUSED_AT, PAUSED_REASON, RESUMED_AT, RUN_TASK_TYPE, STANDING_REF_PREFIX,
+    VERDICT,
 };
 use crate::bead::wire::{
     normalize_creation_reason, BeadError, IssueTypeWire, IssueWire, StatusWire,
@@ -567,6 +568,33 @@ pub(super) fn release_hold(
     Ok(MutationStep::Done(changed.then_some(task.id)))
 }
 
+/// Return the missed items to record, one per line, when they are only a part
+/// of what the run worked on.
+fn partly_missed(
+    run: &IssueWire,
+    request: &BeadSettleRunRequestWire,
+) -> Result<Option<String>, BeadError> {
+    let missed = &request.missed_items;
+    if missed.is_empty() {
+        return Ok(None);
+    }
+    let items: Vec<&str> = run
+        .task_type_fields
+        .get(ITEM)
+        .map(|items| items.lines().collect())
+        .unwrap_or_default();
+    if request.verdict != BeadRunVerdictWire::Missed
+        || missed.iter().any(|item| !items.contains(&item.as_str()))
+    {
+        return Err(BeadError::validation(format!(
+            "only a missed run may name missed items, and only items of {}",
+            run.id
+        )));
+    }
+    let partly = items.iter().any(|item| !missed.iter().any(|m| m == item));
+    Ok(partly.then(|| missed.join("\n")))
+}
+
 pub fn settle_standing_run(
     beads_dir: &Path,
     run_id: &str,
@@ -634,6 +662,9 @@ pub fn settle_standing_run(
         };
         let mut fields = run.task_type_fields.clone();
         fields.insert(VERDICT.to_string(), verdict.to_string());
+        if let Some(missed) = partly_missed(&run, &request)? {
+            fields.insert(MISSED_ITEMS.to_string(), missed);
+        }
         if !stage_update(
             view,
             &mut run,

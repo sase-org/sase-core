@@ -20,6 +20,7 @@ pub const RESUMED_AT: &str = "resumed_at";
 pub const ITEM: &str = "item";
 pub const EVIDENCE: &str = "evidence";
 pub const VERDICT: &str = "verdict";
+pub const MISSED_ITEMS: &str = "missed_items";
 
 impl IssueWire {
     pub fn is_standing_task(&self) -> bool {
@@ -147,6 +148,11 @@ pub struct BeadSettleRunRequestWire {
     #[serde(default)]
     pub evidence: Vec<String>,
     pub no_evidence: Option<String>,
+    /// The items that are still false after a `missed` run. Leave it empty when
+    /// all of them are. A part of them is kept on the run, so that the items
+    /// it did fix don't count as missed later.
+    #[serde(default)]
+    pub missed_items: Vec<String>,
     pub recorded_by: Option<String>,
     pub pause_reason: Option<String>,
     pub now: Option<String>,

@@ -9,7 +9,7 @@ use crate::bead::jsonl::{
 use crate::bead::read::{ready_issues, show_issue};
 use crate::bead::standing::{
     bead_runs, BeadRunVerdictWire as Verdict, BeadSettleRunRequestWire,
-    BeadStartRunRequestWire, PAUSED_REASON, RESUMED_AT, VERDICT,
+    BeadStartRunRequestWire, MISSED_ITEMS, PAUSED_REASON, RESUMED_AT, VERDICT,
 };
 use crate::bead::wire::{
     BeadResolutionWire as Resolution, BeadReturnOutcomeWire as Return,
@@ -66,6 +66,7 @@ fn settle(verdict: Verdict) -> BeadSettleRunRequestWire {
         verify: "Run the size check".into(),
         evidence: vec!["abcdef0".into()],
         no_evidence: None,
+        missed_items: Vec::new(),
         recorded_by: Some("scheduler".into()),
         pause_reason: None,
         now: Some("2026-01-03T00:00:00Z".into()),
@@ -330,6 +331,44 @@ fn standing_all_verdicts_release_and_repeat_without_a_second_write() {
             assert!(hold_standing_run(&dir, &run.external_ref, None).is_err());
             assert_dual_mode_parity_for_current_mode();
         }
+    });
+}
+
+#[test]
+fn standing_settle_keeps_which_items_a_partial_fix_missed() {
+    run_dual_mode_test(|mode| {
+        let (_temp, dir) = mode_store(mode);
+        let id = standing(&dir).id;
+        for (n, missed, recorded) in [
+            (1, vec!["two.rs"], Some("two.rs")),
+            (2, vec!["one.rs", "two.rs"], None),
+            (3, vec![], None),
+        ] {
+            let run = start_standing_run(&dir, start(&id, n))
+                .unwrap()
+                .issue
+                .unwrap();
+            let finish = |verdict, missed: &[&str]| {
+                let request = BeadSettleRunRequestWire {
+                    missed_items: missed.iter().map(|s| (*s).into()).collect(),
+                    ..settle(verdict)
+                };
+                settle_standing_run(&dir, &run.id, request)
+            };
+            assert!(finish(Verdict::Missed, &["three.rs"]).is_err());
+            assert!(finish(Verdict::Fixed, &["two.rs"]).is_err());
+            assert_eq!(replay(&dir, &run.id), run);
+            finish(Verdict::Missed, &missed).unwrap();
+            let closed = replay(&dir, &run.id);
+            assert_eq!(
+                closed
+                    .task_type_fields
+                    .get(MISSED_ITEMS)
+                    .map(String::as_str),
+                recorded
+            );
+        }
+        assert_dual_mode_parity_for_current_mode();
     });
 }
 
