@@ -448,6 +448,9 @@ pub(super) fn run_close(
             view.stage_issue(unchanged.clone());
             batch.returned.push(unchanged);
         }
+        if effective_resolution == BeadResolutionWire::Canceled {
+            cancel_open_run(view, &issue_id, &now, &mut batch)?;
+        }
     }
     // Beads whose automatic close was withheld stay open with an explanatory
     // note, so the saved work still lands.
@@ -586,6 +589,34 @@ pub(super) fn run_close(
     result.noted_ids = noted_ids;
     result.cascade_closed_ids = cascade_closed_ids;
     Ok(MutationStep::Done(result))
+}
+
+/// Canceling a standing task also cancels its run, as the same person's
+/// decision. Any other close lets the run finish. A bridge's own task that
+/// works on the standing task keeps the lifecycle of that bridge.
+fn cancel_open_run(
+    view: &mut MutationView,
+    issue_id: &str,
+    now: &str,
+    batch: &mut CloseBatch,
+) -> Result<(), BeadError> {
+    if !view.get(issue_id)?.is_standing_task() {
+        return Ok(());
+    }
+    for run in view.unfinished_runs(issue_id)? {
+        if run.is_run_task() {
+            close_one_and_delegated_parent(
+                view,
+                &run.id,
+                now,
+                Some(format!("standing task {issue_id} was canceled")),
+                BeadResolutionWire::Canceled,
+                Vec::new(),
+                batch,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn reject_conflicting_close(

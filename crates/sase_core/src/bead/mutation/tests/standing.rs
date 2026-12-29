@@ -713,3 +713,77 @@ fn standing_bridge_activation_checks_claims_and_batched_promotions() {
         assert_dual_mode_parity_for_current_mode();
     });
 }
+
+#[test]
+fn standing_cancel_by_a_person_cancels_only_its_own_runs() {
+    run_dual_mode_test(|mode| {
+        for (origin, resolution) in [
+            (Origin::Human, Resolution::Canceled),
+            (Origin::Bridge, Resolution::Canceled),
+            (Origin::Human, Resolution::Done),
+        ] {
+            let (_temp, dir) = mode_store(mode);
+            let id = standing(&dir).id;
+            let request = start_standing_run(
+                &dir,
+                BeadStartRunRequestWire {
+                    ready: true,
+                    ..start(&id, 1)
+                },
+            )
+            .unwrap()
+            .issue
+            .unwrap()
+            .id;
+            let run = start_standing_run(&dir, start(&id, 2))
+                .unwrap()
+                .issue
+                .unwrap();
+            hold_standing_run(&dir, &run.external_ref, None).unwrap();
+            let closed = with_mutation_origin(Some(origin), || {
+                close_issues(
+                    &dir,
+                    std::slice::from_ref(&id),
+                    None,
+                    Some(resolution.clone()),
+                    false,
+                    None,
+                )
+            })
+            .unwrap();
+            let task = replay(&dir, &id);
+            assert_eq!(task.status, StatusWire::Closed);
+            if resolution == Resolution::Done {
+                assert!(closed.cascade_closed_ids.is_empty());
+                assert_eq!(replay(&dir, &run.id).status, StatusWire::Open);
+                assert_eq!(task.dependencies.len(), 1);
+                continue;
+            }
+            let mut canceled = closed.cascade_closed_ids.clone();
+            canceled.sort();
+            let mut expected = vec![request, run.id];
+            expected.sort();
+            assert_eq!(canceled, expected);
+            assert!(task.dependencies.is_empty());
+            for id in canceled {
+                assert!(closed.issues.iter().any(|issue| issue.id == id));
+                let issue = replay(&dir, &id);
+                assert_eq!(issue.resolution, Some(Resolution::Canceled));
+                assert!(!issue.task_type_fields.contains_key(VERDICT));
+            }
+            // The agents of each run stop on this person's order.
+            let (_, streams) = read_event_store(&dir).unwrap();
+            let closes: Vec<_> = streams
+                .iter()
+                .flat_map(|stream| &stream.events)
+                .filter(|event| {
+                    event.operation
+                        == crate::bead::events::BeadEventOperationWire::IssueClosed
+                })
+                .collect();
+            assert_eq!(closes.len(), 3);
+            assert!(closes.iter().all(|event| event.origin == Some(origin)));
+        }
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
