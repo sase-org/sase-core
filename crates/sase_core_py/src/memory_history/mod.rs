@@ -20,7 +20,8 @@ use sase_core::memory_history::{
     MemoryHistoryTimelineRequestWire, MemoryHistoryVersionRequestWire,
 };
 use sase_core::memory_target_reads::{
-    query_memory_target_reads, MemoryTargetReadsRequestWire,
+    memory_read_owner as core_memory_read_owner, query_memory_target_reads,
+    MemoryTargetReadsRequestWire,
 };
 
 /// Return the memory-history wire schema version. No git runs.
@@ -226,7 +227,8 @@ fn py_memory_audit_query<'py>(
     serialize_to_py(py, &value)
 }
 
-/// Return every read of one project's memory, from every project's log.
+/// Return every read of one project's memory, from every project's log, the
+/// reads its own agents made elsewhere, and per-file summaries of both.
 ///
 /// Rows follow the same wire as `memory_audit_query`, so its schema version
 /// covers both.
@@ -249,6 +251,22 @@ fn py_memory_target_reads_query<'py>(
             }
         })?;
     serialize_to_py(py, &out)
+}
+
+/// Return the project key that owns one target of a memory read.
+#[pyfunction]
+#[pyo3(
+    name = "memory_read_owner",
+    signature = (log_key, target_project, target, scope_origin)
+)]
+fn py_memory_read_owner(
+    log_key: &str,
+    target_project: Option<&str>,
+    target: &str,
+    scope_origin: Vec<[String; 2]>,
+) -> String {
+    core_memory_read_owner(log_key, target_project, target, &scope_origin)
+        .to_string()
 }
 
 /// Return the memory-audit query wire schema version.
@@ -323,6 +341,7 @@ pub(crate) fn register_memory_history(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(py_memory_target_reads_query, m)?)?;
+    m.add_function(wrap_pyfunction!(py_memory_read_owner, m)?)?;
     m.add_function(wrap_pyfunction!(py_artifact_read_audit_query, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_artifact_read_audit_query_wire_schema_version,

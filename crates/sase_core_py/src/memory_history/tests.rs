@@ -58,6 +58,7 @@ fn memory_history_bindings_are_registered() {
             "memory_audit_query",
             "memory_audit_query_wire_schema_version",
             "memory_target_reads_query",
+            "memory_read_owner",
             "artifact_read_audit_query",
             "artifact_read_audit_query_wire_schema_version",
         ] {
@@ -181,6 +182,27 @@ fn memory_audit_query_binding_returns_matches_and_handshake() {
 }
 
 #[test]
+fn memory_read_owner_binding_accepts_python_pairs() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        register_memory_history(&module).unwrap();
+        let owner = |target_project: Option<&str>| -> String {
+            let scopes = vec![("tailnet.md", "home")];
+            module
+                .getattr("memory_read_owner")
+                .unwrap()
+                .call1(("dev", target_project, "tailnet.md", scopes))
+                .unwrap()
+                .extract()
+                .unwrap()
+        };
+        assert_eq!(owner(None), "home");
+        assert_eq!(owner(Some("bob")), "bob");
+    });
+}
+
+#[test]
 fn memory_target_reads_query_binding_round_trips_target_fields() {
     pyo3::prepare_freethreaded_python();
     let temp = tempfile::tempdir().unwrap();
@@ -234,6 +256,18 @@ fn memory_target_reads_query_binding_round_trips_target_fields() {
         assert_eq!(rows[1]["log_key"], json!("bob"));
         assert_eq!(rows[1]["event"]["id"], json!("own"));
         assert!(rows[1]["event"].get("target_project").is_none());
+        assert_eq!(rows[0]["owner"], json!("bob"));
+        assert_eq!(rows[0]["targets"], json!(["docs.md"]));
+        assert_eq!(rows[0]["foreign"], json!(true));
+        assert_eq!(rows[1]["foreign"], json!(false));
+
+        let summary =
+            query(json!({"keys": ["bob"], "summary_only": true})).unwrap();
+        assert_eq!(summary["rows"], json!([]));
+        assert_eq!(
+            summary["summaries"][0]["foreign_readers"],
+            json!([{"project": "dev", "read_count": 1}])
+        );
 
         assert!(query(json!({"keys": "bob"})).is_err());
     });

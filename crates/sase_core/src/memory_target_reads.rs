@@ -6,7 +6,7 @@
 //! looking in all project logs. Which reads count is decided here, so every
 //! frontend agrees.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::Path;
@@ -33,6 +33,16 @@ pub struct MemoryTargetReadsRequestWire {
     /// Also return reads of home memory, whichever log holds them.
     #[serde(default)]
     pub home: bool,
+    /// Keep only reads made by this agent.
+    #[serde(default)]
+    pub agent_name: Option<String>,
+    /// Keep only reads that requested this memory file.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Return the summaries without the rows behind them, which spares a
+    /// binding from converting every event.
+    #[serde(default)]
+    pub summary_only: bool,
 }
 
 /// One read plus the project directory key of the log it was filed in.
@@ -40,12 +50,50 @@ pub struct MemoryTargetReadsRequestWire {
 pub struct MemoryTargetReadWire {
     pub event: MemoryReadWire,
     pub log_key: String,
+    /// Project key that owns `targets`.
+    pub owner: String,
+    /// The requested files that made the read count here, in read order. A
+    /// batch can also request files of another owner, which are left out.
+    pub targets: Vec<String>,
+    /// Whether another project's agent made the read.
+    pub foreign: bool,
+}
+
+/// Reads made by one project's agents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryReaderCountWire {
+    pub project: String,
+    pub read_count: u64,
+}
+
+/// Read counts and the latest read of one memory file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryTargetPathSummaryWire {
+    pub owner: String,
+    pub canonical_path: String,
+    pub read_count: u64,
+    pub distinct_agent_count: u64,
+    pub last_read_at: String,
+    pub last_agent: String,
+    pub last_reason: String,
+    /// Project key of the agent that made the latest read.
+    pub last_reader_project: String,
+    /// How many of the reads other projects' agents made.
+    pub foreign_read_count: u64,
+    /// Those reads per project, most reads first.
+    pub foreign_readers: Vec<MemoryReaderCountWire>,
 }
 
 /// Every read of the target's memory, newest first, once per event id.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryTargetReadsResultWire {
     pub rows: Vec<MemoryTargetReadWire>,
+    /// One entry per file in `rows`, ordered by path.
+    pub summaries: Vec<MemoryTargetPathSummaryWire>,
+    /// Reads of memory the target does not own, made by its own agents.
+    pub outgoing_rows: Vec<MemoryTargetReadWire>,
+    /// One entry per owner and file in `outgoing_rows`, ordered by both.
+    pub outgoing_summaries: Vec<MemoryTargetPathSummaryWire>,
 }
 
 /// Return the project key that owns `target`, one target of a read filed in
@@ -65,13 +113,16 @@ pub fn memory_read_owner<'a>(
     log_key
 }
 
-/// Return every read of one project's memory by any project's agents.
+/// Return every read of one project's memory by any project's agents, and the
+/// reads its own agents made of other memory.
 ///
-/// - The target's own logs give every row that names no other target. Rows
-///   older than the target fields are therefore all credited to the log's
-///   project, as they always were.
+/// - The target's own logs give every row that names no other target, less the
+///   home notes it requested. Rows older than the target fields and scopes are
+///   therefore all credited to the log's project, as they always were.
 /// - Any other log gives the rows whose `target_project` is one of the keys.
 /// - With `home` on, any log also gives the rows that requested a home note.
+/// - What the target's own logs hold beyond that is `outgoing`. A batch of
+///   project and home notes appears on both sides, each with its own targets.
 ///
 /// An id found twice keeps the row from the target's own log. Malformed rows
 /// and missing logs are skipped; a log that exists but cannot be read is an
@@ -94,6 +145,7 @@ pub fn query_memory_target_reads(
     log_keys.sort_by_key(|key| (!keys.contains(key.as_str()), key.clone()));
 
     let mut rows = Vec::new();
+    let mut outgoing_rows = Vec::new();
     let mut seen_ids = HashSet::new();
     for log_key in log_keys {
         let own_log = keys.contains(log_key.as_str());
@@ -106,35 +158,193 @@ pub fn query_memory_target_reads(
             let Some(event) = memory_row_from_bytes(line) else {
                 return;
             };
-            let is_match = match event.target_project.as_deref() {
-                Some(target) => keys.contains(target),
-                None => own_log,
-            } || (request.home && requested_home_note(&event));
-            if is_match && seen_ids.insert(event.id.clone()) {
-                rows.push(MemoryTargetReadWire {
-                    event,
+            if request
+                .agent_name
+                .as_ref()
+                .is_some_and(|name| *name != event.agent_name)
+            {
+                return;
+            }
+            let is_owned = |owner: &str| {
+                if event.target_project.is_some() {
+                    keys.contains(owner)
+                } else if owner == log_key {
+                    own_log
+                } else {
+                    request.home
+                }
+            };
+            let mut found = Vec::new();
+            let mut outgoing = Vec::new();
+            for (owner, targets) in targets_by_owner(&event, &log_key) {
+                if request
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| !targets.contains(path))
+                {
+                    continue;
+                }
+                let side = if is_owned(&owner) {
+                    &mut found
+                } else if own_log {
+                    &mut outgoing
+                } else {
+                    continue;
+                };
+                side.push(MemoryTargetReadWire {
+                    event: event.clone(),
                     log_key: log_key.clone(),
+                    owner,
+                    targets,
+                    foreign: !own_log,
                 });
             }
+            if (found.is_empty() && outgoing.is_empty())
+                || !seen_ids.insert(event.id.clone())
+            {
+                return;
+            }
+            merge_same_read(&mut found);
+            rows.append(&mut found);
+            outgoing_rows.append(&mut outgoing);
         })?;
     }
-    rows.sort_by(|a, b| b.event.timestamp.cmp(&a.event.timestamp));
-    Ok(MemoryTargetReadsResultWire { rows })
+    for side in [&mut rows, &mut outgoing_rows] {
+        side.sort_by(|a, b| b.event.timestamp.cmp(&a.event.timestamp));
+    }
+    let path = request.path.as_deref();
+    let mut result = MemoryTargetReadsResultWire {
+        summaries: summarize_by_path(&rows, path, |_| ""),
+        outgoing_summaries: summarize_by_path(&outgoing_rows, path, |row| {
+            &row.owner
+        }),
+        rows,
+        outgoing_rows,
+    };
+    if request.summary_only {
+        result.rows.clear();
+        result.outgoing_rows.clear();
+    }
+    Ok(result)
+}
+
+/// The files one read requested, grouped by the project that owns them. A read
+/// that names no file keeps one group with no targets.
+fn targets_by_owner(
+    event: &MemoryReadWire,
+    log_key: &str,
+) -> Vec<(String, Vec<String>)> {
+    let owner_of = |target: &str| {
+        memory_read_owner(
+            log_key,
+            event.target_project.as_deref(),
+            target,
+            &event.scope_origin,
+        )
+        .to_string()
+    };
+    let requested = if event.resolved_targets.is_empty() {
+        std::slice::from_ref(&event.canonical_path)
+    } else {
+        &event.resolved_targets
+    };
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for target in requested {
+        if target.is_empty() {
+            continue;
+        }
+        let owner = owner_of(target);
+        match groups.iter_mut().find(|(known, _)| *known == owner) {
+            Some((_, targets)) if targets.contains(target) => {}
+            Some((_, targets)) => targets.push(target.clone()),
+            None => groups.push((owner, vec![target.clone()])),
+        }
+    }
+    if groups.is_empty() {
+        groups.push((owner_of(""), Vec::new()));
+    }
+    groups
+}
+
+/// Fold the groups of one read into its first row, so a query for a project
+/// and home together still returns the read once.
+fn merge_same_read(rows: &mut Vec<MemoryTargetReadWire>) {
+    let extra: Vec<String> = rows
+        .drain(1.min(rows.len())..)
+        .flat_map(|row| row.targets)
+        .collect();
+    if let Some(first) = rows.first_mut() {
+        first.targets.extend(extra);
+    }
+}
+
+/// Summarize rows that are ordered newest first, per `owner_group` and file.
+fn summarize_by_path<'a>(
+    rows: &'a [MemoryTargetReadWire],
+    path: Option<&str>,
+    owner_group: impl Fn(&'a MemoryTargetReadWire) -> &'a str,
+) -> Vec<MemoryTargetPathSummaryWire> {
+    let mut grouped =
+        BTreeMap::<(&str, &str), Vec<&'a MemoryTargetReadWire>>::new();
+    for row in rows {
+        for target in &row.targets {
+            if path.is_none_or(|path| path == target) {
+                grouped
+                    .entry((owner_group(row), target))
+                    .or_default()
+                    .push(row);
+            }
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|((_, target), reads)| summarize_path(target, &reads))
+        .collect()
+}
+
+/// `reads` is never empty and is ordered newest first.
+fn summarize_path(
+    canonical_path: &str,
+    reads: &[&MemoryTargetReadWire],
+) -> MemoryTargetPathSummaryWire {
+    let latest = reads[0];
+    let agents: BTreeSet<&str> = reads
+        .iter()
+        .map(|read| read.event.agent_name.as_str())
+        .collect();
+    let mut foreign_counts = BTreeMap::<&str, u64>::new();
+    for read in reads.iter().filter(|read| read.foreign) {
+        *foreign_counts.entry(&read.log_key).or_default() += 1;
+    }
+    let mut foreign_readers: Vec<MemoryReaderCountWire> = foreign_counts
+        .into_iter()
+        .map(|(project, read_count)| MemoryReaderCountWire {
+            project: project.to_string(),
+            read_count,
+        })
+        .collect();
+    foreign_readers.sort_by_key(|reader| std::cmp::Reverse(reader.read_count));
+    MemoryTargetPathSummaryWire {
+        owner: latest.owner.clone(),
+        canonical_path: canonical_path.to_string(),
+        read_count: reads.len() as u64,
+        distinct_agent_count: agents.len() as u64,
+        last_read_at: latest.event.timestamp.clone(),
+        last_agent: latest.event.agent_name.clone(),
+        last_reason: latest.event.reason.clone(),
+        last_reader_project: latest.log_key.clone(),
+        foreign_read_count: foreign_readers
+            .iter()
+            .map(|reader| reader.read_count)
+            .sum(),
+        foreign_readers,
+    }
 }
 
 fn is_home_target(target: &str, scope_origin: &[[String; 2]]) -> bool {
     scope_origin
         .iter()
         .any(|[name, scope]| name == target && scope == HOME_MEMORY_OWNER)
-}
-
-/// `scope_origin` also lists notes that were only pulled in by a link, which
-/// do not make the read a home read.
-fn requested_home_note(event: &MemoryReadWire) -> bool {
-    event
-        .resolved_targets
-        .iter()
-        .any(|target| is_home_target(target, &event.scope_origin))
 }
 
 /// Cheap test on the raw line that rules out nearly every row of the other
@@ -242,6 +452,7 @@ mod tests {
         let request = MemoryTargetReadsRequestWire {
             keys: keys.iter().map(|key| key.to_string()).collect(),
             home,
+            ..Default::default()
         };
         query_memory_target_reads(projects.path(), &request)
             .unwrap()
@@ -265,7 +476,11 @@ mod tests {
             &projects,
             "bob",
             &[
-                row("v1", 1, json!({"schema_version": 1})),
+                row(
+                    "v1",
+                    1,
+                    json!({"schema_version": 1, "resolved_targets": []}),
+                ),
                 row("v2", 2, json!({"schema_version": 2})),
                 row("v3", 5, json!({})),
                 row("names-itself", 6, json!({"target_project": "bob"})),
@@ -375,7 +590,7 @@ mod tests {
         );
         let request = MemoryTargetReadsRequestWire {
             keys: vec!["zed".to_string()],
-            home: false,
+            ..Default::default()
         };
         let rows = query_memory_target_reads(projects.path(), &request)
             .unwrap()
@@ -423,6 +638,7 @@ mod tests {
         let request = MemoryTargetReadsRequestWire {
             keys: vec!["bob".to_string()],
             home: true,
+            ..Default::default()
         };
         let result = query_memory_target_reads(&missing, &request).unwrap();
         assert!(result.rows.is_empty());
@@ -441,5 +657,192 @@ mod tests {
         assert_eq!(owner(None, "unlisted.md"), "dev");
         assert_eq!(owner(None, "tailnet.md"), "home");
         assert_eq!(owner(Some("bob"), "tailnet.md"), "bob");
+    }
+
+    /// `(owner, targets, foreign)` of each row.
+    fn sides(rows: &[MemoryTargetReadWire]) -> Vec<(&str, Vec<&str>, bool)> {
+        rows.iter()
+            .map(|row| {
+                (
+                    row.owner.as_str(),
+                    row.targets.iter().map(String::as_str).collect(),
+                    row.foreign,
+                )
+            })
+            .collect()
+    }
+
+    fn two_project_logs() -> TempDir {
+        let projects = tempdir().unwrap();
+        write_log(
+            &projects,
+            "bob",
+            &[
+                row("own", 1, json!({})),
+                row(
+                    "mixed",
+                    2,
+                    json!({
+                        "agent_name": "beta",
+                        "canonical_path": "docs.md",
+                        "resolved_targets": ["docs.md", "home.md", "docs.md"],
+                        "scope_origin": [["home.md", "home"]],
+                    }),
+                ),
+                row("away", 3, json!({"target_project": "sase"})),
+            ],
+        );
+        for (key, minutes) in [("dev", vec![4]), ("sase", vec![5, 6])] {
+            let rows: Vec<Value> = minutes
+                .into_iter()
+                .map(|minute| {
+                    row(
+                        &format!("{key}-{minute}"),
+                        minute,
+                        json!({
+                            "target_project": "bob",
+                            "reason": format!("From {key} {minute}"),
+                        }),
+                    )
+                })
+                .collect();
+            write_log(&projects, key, &rows);
+        }
+        projects
+    }
+
+    #[test]
+    fn a_projects_own_reads_of_other_memory_are_outgoing() {
+        let projects = two_project_logs();
+        let request = MemoryTargetReadsRequestWire {
+            keys: vec!["bob".to_string()],
+            ..Default::default()
+        };
+        let result =
+            query_memory_target_reads(projects.path(), &request).unwrap();
+        assert_eq!(
+            sides(&result.rows),
+            vec![
+                ("bob", vec!["docs.md"], true),
+                ("bob", vec!["docs.md"], true),
+                ("bob", vec!["docs.md"], true),
+                ("bob", vec!["docs.md"], false),
+                ("bob", vec!["docs.md"], false),
+            ]
+        );
+        assert_eq!(
+            sides(&result.outgoing_rows),
+            vec![
+                ("sase", vec!["docs.md"], false),
+                ("home", vec!["home.md"], false),
+            ]
+        );
+        let outgoing: Vec<(&str, &str, u64)> = result
+            .outgoing_summaries
+            .iter()
+            .map(|summary| {
+                (
+                    summary.owner.as_str(),
+                    summary.canonical_path.as_str(),
+                    summary.read_count,
+                )
+            })
+            .collect();
+        assert_eq!(
+            outgoing,
+            vec![("home", "home.md", 1), ("sase", "docs.md", 1)]
+        );
+
+        let with_home = MemoryTargetReadsRequestWire {
+            home: true,
+            ..request
+        };
+        let result =
+            query_memory_target_reads(projects.path(), &with_home).unwrap();
+        assert_eq!(result.rows.len(), 5);
+        assert_eq!(result.rows[3].targets, vec!["docs.md", "home.md"]);
+        assert_eq!(sides(&result.outgoing_rows).len(), 1);
+    }
+
+    #[test]
+    fn summaries_count_foreign_reads_per_reading_project() {
+        let projects = two_project_logs();
+        let request = MemoryTargetReadsRequestWire {
+            keys: vec!["bob".to_string()],
+            summary_only: true,
+            ..Default::default()
+        };
+        let result =
+            query_memory_target_reads(projects.path(), &request).unwrap();
+        assert!(result.rows.is_empty());
+        assert!(result.outgoing_rows.is_empty());
+        let count = |project: &str, read_count| MemoryReaderCountWire {
+            project: project.to_string(),
+            read_count,
+        };
+        assert_eq!(
+            result.summaries,
+            vec![MemoryTargetPathSummaryWire {
+                owner: "bob".to_string(),
+                canonical_path: "docs.md".to_string(),
+                read_count: 5,
+                distinct_agent_count: 2,
+                last_read_at: "2026-12-29T10:06:00+00:00".to_string(),
+                last_agent: "alpha".to_string(),
+                last_reason: "From sase 6".to_string(),
+                last_reader_project: "sase".to_string(),
+                foreign_read_count: 3,
+                foreign_readers: vec![count("sase", 2), count("dev", 1)],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_row_without_resolved_targets_counts_its_canonical_path() {
+        let projects = tempdir().unwrap();
+        write_log(
+            &projects,
+            "bob",
+            &[
+                row("listless", 1, json!({"resolved_targets": []})),
+                row("pathless", 2, json!({"canonical_path": ""})),
+            ],
+        );
+        let request = MemoryTargetReadsRequestWire {
+            keys: vec!["bob".to_string()],
+            ..Default::default()
+        };
+        let result =
+            query_memory_target_reads(projects.path(), &request).unwrap();
+        assert_eq!(
+            sides(&result.rows),
+            vec![("bob", vec![], false), ("bob", vec!["docs.md"], false)]
+        );
+        assert_eq!(result.summaries.len(), 1);
+    }
+
+    #[test]
+    fn agent_and_path_filters_apply_to_rows_and_summaries() {
+        let projects = two_project_logs();
+        let filtered = |agent: Option<&str>, path: Option<&str>| {
+            let request = MemoryTargetReadsRequestWire {
+                keys: vec!["bob".to_string()],
+                agent_name: agent.map(str::to_string),
+                path: path.map(str::to_string),
+                ..Default::default()
+            };
+            let result =
+                query_memory_target_reads(projects.path(), &request).unwrap();
+            (
+                result.rows.len(),
+                result.summaries.len(),
+                result.outgoing_rows.len(),
+                result.outgoing_summaries.len(),
+            )
+        };
+        assert_eq!(filtered(Some("beta"), None), (1, 1, 1, 1));
+        assert_eq!(filtered(None, Some("home.md")), (0, 0, 1, 1));
+        assert_eq!(filtered(Some("alpha"), Some("docs.md")), (4, 1, 1, 1));
+        assert_eq!(filtered(Some("nobody"), None), (0, 0, 0, 0));
     }
 }
