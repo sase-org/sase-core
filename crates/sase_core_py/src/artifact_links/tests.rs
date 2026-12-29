@@ -817,3 +817,67 @@ fn artifact_link_validate_row_keeps_every_origin() {
         }
     });
 }
+
+#[test]
+fn artifact_link_project_identity_bindings_round_trip() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let call = |name: &str| module.getattr(name).unwrap();
+
+        let version =
+            call("artifact_link_project_identity_wire_schema_version")
+                .call0()
+                .unwrap();
+        assert_eq!(version.extract::<u64>().unwrap(), 1);
+
+        let adopt = call("artifact_link_project_identity_adopt");
+        let first = adopt.call1(("gh_acme__new", "gh_acme__old")).unwrap();
+        let first = py_to_json_value(&first).unwrap();
+        assert_eq!(first["changed"], json!(true));
+        assert_eq!(
+            first["record"],
+            json!({
+                "schema_version": 1,
+                "project_key": "gh_acme__new",
+                "former_project_keys": ["gh_acme__old"],
+            })
+        );
+
+        let parse = call("artifact_link_project_identity_parse");
+        let record = parse
+            .call1((first["canonical_json"].as_str().unwrap(),))
+            .unwrap();
+        assert_eq!(py_to_json_value(&record).unwrap(), first["record"]);
+        assert!(parse.call1(("{}",)).is_err());
+
+        let again = adopt
+            .call1(("gh_acme__new", "gh_acme__old", &record))
+            .unwrap();
+        let again = py_to_json_value(&again).unwrap();
+        assert_eq!(again["changed"], json!(false));
+        assert!(adopt
+            .call1(("gh_acme__other", "gh_acme__old", &record))
+            .is_err());
+
+        let accepted = call("artifact_link_project_identity_accepted_keys");
+        assert_eq!(
+            accepted
+                .call1(("gh_acme__new",))
+                .unwrap()
+                .extract::<Vec<String>>()
+                .unwrap(),
+            ["gh_acme__new"]
+        );
+        assert_eq!(
+            accepted
+                .call1(("gh_acme__new", &record))
+                .unwrap()
+                .extract::<Vec<String>>()
+                .unwrap(),
+            ["gh_acme__new", "gh_acme__old"]
+        );
+        assert!(accepted.call1(("gh_acme__old", &record)).is_err());
+    });
+}

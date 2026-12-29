@@ -4,6 +4,7 @@
 mod collision;
 mod cutover;
 mod events;
+mod identity;
 mod index;
 mod inlet;
 mod managed_table;
@@ -64,6 +65,14 @@ pub use events::{
     ArtifactLinkReducedVersionWire,
     ARTIFACT_LINK_EVENT_REDUCTION_WIRE_SCHEMA_VERSION,
     ARTIFACT_LINK_EVENT_WIRE_SCHEMA_VERSION,
+};
+pub use identity::{
+    adopt_artifact_link_project_identity,
+    artifact_link_project_identity_accepted_keys,
+    artifact_link_project_identity_canonical_json,
+    parse_artifact_link_project_identity,
+    ArtifactLinkProjectIdentityAdoptionWire, ArtifactLinkProjectIdentityWire,
+    ARTIFACT_LINK_PROJECT_IDENTITY_WIRE_SCHEMA_VERSION,
 };
 pub use index::{
     artifact_link_index_chips, artifact_link_index_project,

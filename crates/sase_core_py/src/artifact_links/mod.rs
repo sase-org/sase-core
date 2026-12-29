@@ -1,5 +1,6 @@
 //! Artifact link store bindings: link operations and cutover.
 
+mod identity;
 mod index;
 
 use crate::prelude::*;
@@ -1490,6 +1491,7 @@ pub(crate) fn register_artifact_links(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_bead_add_link, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_set_link_projection, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_remove_link, m)?)?;
+    identity::register_artifact_link_project_identity(m)?;
     index::register_artifact_link_index(m)?;
     Ok(())
 }
