@@ -118,6 +118,9 @@ pub fn evaluate_chop_decision(
         ChopTriggerConfigWire::Fs { paths, max_quiet } => {
             evaluate_fs_trigger(request, paths, max_quiet)
         }
+        ChopTriggerConfigWire::ProcessExit { max_quiet } => {
+            evaluate_process_exit_trigger(request, max_quiet)
+        }
     }
 }
 
@@ -263,10 +266,86 @@ fn evaluate_git_trigger(
     Ok(result)
 }
 
-/// The `fs` trigger commits its checkpoint under one fixed key: unlike
+/// A trigger that compares one host-computed state token with the token of
+/// the last fire. It commits its checkpoint under its provider name: unlike
 /// `git.commits_since` it never fans out across multiple projects, so there
 /// is nothing per-instance to encode into the key.
-const FS_CHECKPOINT_KEY: &str = "fs";
+struct TokenTrigger<'a> {
+    provider: &'static str,
+    max_quiet: &'a str,
+    changed: &'static str,
+    quiet: &'static str,
+    unchanged: &'static str,
+}
+
+impl TokenTrigger<'_> {
+    fn fire(&self, token: &str, reason: String) -> ChopDecisionWire {
+        let mut result = decision("fire", reason, Some(self.provider));
+        result.checkpoint_key = Some(self.provider.to_string());
+        result.checkpoint_cursor = Some(token.to_string());
+        result.checkpoint_policy =
+            Some(ChopCheckpointPolicyWire::OnObservation);
+        result
+    }
+
+    /// Fire without a checkpoint update: without a real token there is
+    /// nothing trustworthy to persist as "last fired", so a future tick with
+    /// a working observation still compares against the last known token.
+    fn fail_open(&self, error: Option<&str>) -> ChopDecisionWire {
+        let provider = self.provider;
+        let reason = match error {
+            Some(error) => format!(
+                "{provider} token computation failed ({error}); failing open"
+            ),
+            None => {
+                format!("no {provider} observation was provided; failing open")
+            }
+        };
+        decision("fire", reason, Some(provider))
+    }
+
+    fn evaluate(
+        &self,
+        request: &ChopDecisionRequestWire,
+        token: &str,
+        max_quiet_seconds: u64,
+    ) -> ChopDecisionWire {
+        let Some(entry) = request.checkpoint.entries.get(self.provider) else {
+            return self.fire(
+                token,
+                format!(
+                    "no prior {} checkpoint; establishing a baseline token",
+                    self.provider
+                ),
+            );
+        };
+        if entry.cursor != token {
+            return self.fire(token, self.changed.to_string());
+        }
+        let quiet_exceeded =
+            match elapsed_seconds(&entry.updated_at, &request.now) {
+                Some(elapsed) => elapsed >= max_quiet_seconds as f64,
+                None => true,
+            };
+        if quiet_exceeded {
+            return self.fire(
+                token,
+                format!(
+                    "max_quiet ({}) elapsed with {}",
+                    self.max_quiet, self.quiet
+                ),
+            );
+        }
+        decision("skip", self.unchanged, Some(self.provider))
+    }
+}
+
+fn parse_max_quiet(max_quiet: &str) -> Result<u64, ChopEngineError> {
+    parse_chop_duration(max_quiet).map_err(|mut error| {
+        error.path = "$.trigger.max_quiet".to_string();
+        error
+    })
+}
 
 fn evaluate_fs_trigger(
     request: &ChopDecisionRequestWire,
@@ -280,68 +359,48 @@ fn evaluate_fs_trigger(
             "fs trigger requires at least one watch path",
         ));
     }
-    let max_quiet_seconds =
-        parse_chop_duration(max_quiet).map_err(|mut error| {
-            error.path = "$.trigger.max_quiet".to_string();
-            error
-        })?;
-
+    let max_quiet_seconds = parse_max_quiet(max_quiet)?;
+    let trigger = TokenTrigger {
+        provider: "fs",
+        max_quiet,
+        changed: "watched paths changed since the last fire",
+        quiet: "no watched-path change",
+        unchanged: "watched paths unchanged and within max_quiet",
+    };
     let snapshot = request.fs.as_ref();
     let error = snapshot.and_then(|snap| snap.error.as_deref());
-    let token = match error {
-        Some(_) => None,
-        None => snapshot.and_then(|snap| snap.token.as_deref()),
-    };
+    let token = snapshot.and_then(|snap| snap.token.as_deref());
+    Ok(match (error, token) {
+        (None, Some(token)) => {
+            trigger.evaluate(request, token, max_quiet_seconds)
+        }
+        _ => trigger.fail_open(error),
+    })
+}
 
-    let Some(token) = token else {
-        let reason = match error {
-            Some(error) => {
-                format!("fs token computation failed ({error}); failing open")
-            }
-            None => "no fs observation was provided; failing open".to_string(),
-        };
-        // No checkpoint update: without a real token there is nothing
-        // trustworthy to persist as "last fired", so a future tick with a
-        // working observation still compares against the last known token.
-        return Ok(decision("fire", reason, Some("fs")));
+fn evaluate_process_exit_trigger(
+    request: &ChopDecisionRequestWire,
+    max_quiet: &str,
+) -> Result<ChopDecisionWire, ChopEngineError> {
+    let max_quiet_seconds = parse_max_quiet(max_quiet)?;
+    let trigger = TokenTrigger {
+        provider: "process_exit",
+        max_quiet,
+        changed: "dead process owners changed since the last fire",
+        quiet: "no new process exit",
+        unchanged: "no new process exit and within max_quiet",
     };
-
-    let fire = |reason: String| {
-        let mut result = decision("fire", reason, Some("fs"));
-        result.checkpoint_key = Some(FS_CHECKPOINT_KEY.to_string());
-        result.checkpoint_cursor = Some(token.to_string());
-        result.checkpoint_policy =
-            Some(ChopCheckpointPolicyWire::OnObservation);
-        result
+    let snapshot = request.process_exit.as_ref();
+    let error = snapshot.and_then(|snap| snap.error.as_deref());
+    let token = snapshot.and_then(|snap| snap.token.as_deref());
+    let (None, Some(token)) = (error, token) else {
+        return Ok(trigger.fail_open(error));
     };
-
-    let Some(entry) = request.checkpoint.entries.get(FS_CHECKPOINT_KEY) else {
-        return Ok(fire(
-            "no prior fs checkpoint; establishing a baseline token".to_string(),
-        ));
-    };
-    if entry.cursor != token {
-        return Ok(fire(
-            "watched paths changed since the last fire".to_string(),
-        ));
+    if snapshot.is_some_and(|snap| snap.settling) {
+        return Ok(trigger
+            .fire(token, "work of a dead process is still settling".into()));
     }
-
-    let quiet_exceeded = match elapsed_seconds(&entry.updated_at, &request.now)
-    {
-        Some(elapsed) => elapsed >= max_quiet_seconds as f64,
-        None => true,
-    };
-    if quiet_exceeded {
-        return Ok(fire(format!(
-            "max_quiet ({max_quiet}) elapsed with no watched-path change"
-        )));
-    }
-
-    Ok(decision(
-        "skip",
-        "watched paths unchanged and within max_quiet",
-        Some("fs"),
-    ))
+    Ok(trigger.evaluate(request, token, max_quiet_seconds))
 }
 
 fn elapsed_seconds(previous: &str, now: &str) -> Option<f64> {

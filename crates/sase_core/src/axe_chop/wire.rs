@@ -267,6 +267,8 @@ pub enum ChopTriggerConfigWire {
         paths: Vec<ChopFsWatchSpecWire>,
         max_quiet: String,
     },
+    #[serde(rename = "process_exit")]
+    ProcessExit { max_quiet: String },
 }
 
 fn default_checkpoint_policy() -> ChopCheckpointPolicyWire {
@@ -340,6 +342,24 @@ pub struct ChopFsSnapshotWire {
     pub error: Option<String>,
 }
 
+/// Dead-process observation computed by the host for the `process_exit`
+/// trigger.
+///
+/// `token` names the dead owners of claims and proc rows the host found.
+/// `settling` means that work is still settling, so the job has to look again
+/// on every tick. An `error` means that some input could not be read; the
+/// engine then fails open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChopProcessExitSnapshotWire {
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub settling: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// One Patch row supplied by the Python host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -396,6 +416,8 @@ pub struct ChopDecisionRequestWire {
     pub git: Vec<ChopGitSnapshotWire>,
     #[serde(default)]
     pub fs: Option<ChopFsSnapshotWire>,
+    #[serde(default)]
+    pub process_exit: Option<ChopProcessExitSnapshotWire>,
     #[serde(default)]
     pub checkpoint: ChopCheckpointDocumentWire,
     pub now: String,

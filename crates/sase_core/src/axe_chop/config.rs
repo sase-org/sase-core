@@ -866,7 +866,7 @@ fn validate_trigger(
                 "unknown_trigger_provider",
                 path,
                 &format!(
-                    "unknown trigger provider `{provider}`; supported providers: always, git.commits_since, fs"
+                    "unknown trigger provider `{provider}`; supported providers: always, git.commits_since, fs, process_exit"
                 ),
             ));
         }
@@ -944,6 +944,9 @@ fn validate_trigger_provider(
             request, config, path, tagged, diagnostics,
         ),
         "fs" => validate_fs_trigger(request, config, path, tagged, diagnostics),
+        "process_exit" => validate_process_exit_trigger(
+            request, config, path, tagged, diagnostics,
+        ),
         _ => diagnostics.push(diagnostic(
             request,
             "unknown_trigger_provider",
@@ -1040,18 +1043,39 @@ fn validate_fs_trigger(
             "fs requires at least one entry in `paths`",
         )),
     }
+    validate_max_quiet(request, config, path, "fs", diagnostics);
+}
+
+fn validate_process_exit_trigger(
+    request: &AxeConfigValidationRequestWire,
+    config: &Map<String, Value>,
+    path: &str,
+    tagged: bool,
+    diagnostics: &mut Vec<ConfigDiagnosticWire>,
+) {
+    let mut allowed = vec!["max_quiet"];
+    if tagged {
+        allowed.push("provider");
+    }
+    unknown_keys(request, config, &allowed, path, diagnostics);
+    validate_max_quiet(request, config, path, "process_exit", diagnostics);
+}
+
+fn validate_max_quiet(
+    request: &AxeConfigValidationRequestWire,
+    config: &Map<String, Value>,
+    path: &str,
+    provider: &str,
+    diagnostics: &mut Vec<ConfigDiagnosticWire>,
+) {
+    let path = child_path(path, "max_quiet");
     match config.get("max_quiet") {
-        Some(value) => validate_duration(
-            request,
-            value,
-            &child_path(path, "max_quiet"),
-            diagnostics,
-        ),
+        Some(value) => validate_duration(request, value, &path, diagnostics),
         None => diagnostics.push(diagnostic(
             request,
             "required_missing",
-            &child_path(path, "max_quiet"),
-            "fs requires a positive `max_quiet`",
+            &path,
+            &format!("{provider} requires a positive `max_quiet`"),
         )),
     }
 }
