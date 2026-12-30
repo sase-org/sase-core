@@ -498,6 +498,7 @@ mod tests {
             expect_commit: true,
             phases: Vec::new(),
             research: Vec::new(),
+            research_entries: Vec::new(),
             patch: None,
             bug_id: None,
             parent_bead: None,

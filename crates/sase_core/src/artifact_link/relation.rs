@@ -139,7 +139,7 @@ pub fn builtin_artifact_relations() -> Vec<ArtifactRelationWire> {
              research:202608/artifact_link_derivation__a.md",
             "research:202608/artifact_link_derivation__a.md derives-from \
              research:202608/artifact_link_derivation.md",
-            &["plan", "research"],
+            &["plan", "research", "bead"],
             &["plan", "research"],
         ),
         ArtifactRelationWire::builtin(
@@ -312,6 +312,16 @@ mod tests {
         assert!(implements.positive_example.contains("implements bead:"));
         assert!(implements.negative_example.starts_with("bead:"));
         assert!(implements.negative_example.contains("implements plan:"));
+    }
+
+    #[test]
+    fn derives_from_recommends_beads_as_sources_only() {
+        let derives_from = lookup_artifact_relation("derives-from").unwrap();
+        assert_eq!(
+            derives_from.recommended_source_kinds,
+            ["plan", "research", "bead"]
+        );
+        assert_eq!(derives_from.recommended_target_kinds, ["plan", "research"]);
     }
 
     #[test]

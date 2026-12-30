@@ -217,5 +217,12 @@ fn plan_validate_legend_wire_shape_is_additive() {
             "docs/research/notes.md"
         ])
     );
+    assert_eq!(
+        rust_value["plan"]["research_entries"],
+        json!([
+            {"ref": "research:202612/program_research.md", "why": null},
+            {"ref": "docs/research/notes.md", "why": null}
+        ])
+    );
     assert_eq!(rust_value["plan"]["phases"].as_array().unwrap().len(), 3);
 }

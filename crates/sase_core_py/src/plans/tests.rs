@@ -552,16 +552,48 @@ fn legend_plan_validation_schema_and_search_bindings_round_trip() {
             json!("research-url-not-allowed")
         );
 
-        let epic_inert = "---\ntier: epic\ntitle: Downgraded\ngoal: Keep research as inert warning\nresearch: research:202612/program_research.md\nphases:\n  - id: core\n    title: Core\n    depends_on: []\n    description: Core section.\n    size: small\n---\n# Epic\n";
-        let epic_res =
-            py_plan_validate(py, epic_inert, "epic", "authoring").unwrap();
+        let epic = "---\ntier: epic\ntitle: Reasons\ngoal: Say what the plan took\nresearch:\n  - ref: research:202612/program_research.md\n    why: Sets the takeover rules\nphases:\n  - id: core\n    title: Core\n    depends_on: []\n    description: Core section.\n    size: small\n---\n# Epic\n";
+        let epic_res = py_plan_validate(py, epic, "epic", "authoring").unwrap();
         let epic_value = py_to_json_value(epic_res.bind(py)).unwrap();
         assert_eq!(epic_value["ok"], json!(true));
+        assert_eq!(epic_value["diagnostics"], json!([]));
         assert_eq!(
-            epic_value["diagnostics"][0]["code"],
-            json!("research-inert-field")
+            epic_value["plan"]["research"],
+            json!(["research:202612/program_research.md"])
         );
-        assert!(epic_value["plan"].get("research").is_none());
+        assert_eq!(
+            epic_value["plan"]["research_entries"],
+            json!([{
+                "ref": "research:202612/program_research.md",
+                "why": "Sets the takeover rules"
+            }])
+        );
+
+        let no_why = epic.replace("    why: Sets the takeover rules\n", "");
+        let refused =
+            py_plan_validate(py, &no_why, "epic", "authoring").unwrap();
+        let refused = py_to_json_value(refused.bind(py)).unwrap();
+        assert_eq!(refused["ok"], json!(false));
+        assert_eq!(
+            refused["diagnostics"][0]["code"],
+            json!("research-why-missing")
+        );
+        let archived =
+            py_plan_validate(py, &no_why, "epic", "archived").unwrap();
+        let archived = py_to_json_value(archived.bind(py)).unwrap();
+        assert_eq!(archived["ok"], json!(true));
+        assert_eq!(archived["diagnostics"][0]["severity"], json!("warning"));
+        assert!(archived["plan"].get("research").is_none());
+        assert!(archived["plan"].get("research_entries").is_none());
+
+        for tier in ["tale", "epic"] {
+            let schema = py_plan_frontmatter_schema(py, tier).unwrap();
+            let schema = py_to_json_value(schema.bind(py)).unwrap();
+            assert!(schema.as_array().unwrap().iter().any(|field| {
+                field["name"] == json!("research")
+                    && field["required"] == json!(false)
+            }));
+        }
 
         let schema = py_plan_frontmatter_schema(py, "legend").unwrap();
         let schema_value = py_to_json_value(schema.bind(py)).unwrap();

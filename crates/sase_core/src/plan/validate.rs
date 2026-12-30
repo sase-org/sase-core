@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use serde_yaml::{Mapping, Value as YamlValue};
 
+use crate::artifact_link::{
+    canonicalize_artifact_link_ref, MAX_ARTIFACT_LINK_DESCRIPTION_CHARS,
+};
 use crate::artifact_ref::{
     canonical_artifact_ref_kind, parse_artifact_ref, ArtifactRefKindWire,
     ArtifactRefPayloadWire,
@@ -29,7 +32,8 @@ use super::wire::{PlanError, PLAN_WIRE_SCHEMA_VERSION};
 /// repair the block from the diagnostic alone.
 const HEADER_BLOCK_REMEDY: &str = "SASE owns the plan header block: a link-shaped section (`PLAN`, `PROMPT`, `PARENT`, `BEAD`) must be a bolded key followed by exactly one Markdown link and nothing else, and a list-shaped section (`AGENTS`, `ARTIFACTS`, `COMMITS`) must be a bare bolded key whose entries are indented bullets. Delete the hand-authored text; SASE rewrites this block itself.";
 
-const COMMON_FIELDS: &[&str] = &["tier", "title", "goal", "model", "decisions"];
+const COMMON_FIELDS: &[&str] =
+    &["tier", "title", "goal", "research", "model", "decisions"];
 const TALE_FIELDS: &[&str] = &["size", "expect_commit"];
 const TRANSIENT_FIELDS: &[&str] = &["links"];
 const SYSTEM_FIELDS: &[&str] = &[
@@ -47,14 +51,8 @@ const SYSTEM_FIELDS: &[&str] = &[
 ];
 const EPIC_FIELDS: &[&str] =
     &["phases", "patch", "changespec", "bug_id", "parent_bead"];
-const LEGEND_FIELDS: &[&str] = &[
-    "phases",
-    "research",
-    "patch",
-    "changespec",
-    "bug_id",
-    "parent_bead",
-];
+const RESEARCH_ENTRY_FIELDS: &[&str] = &["ref", "why"];
+const MAX_RESEARCH_ENTRIES: usize = 5;
 const PHASE_FIELDS: &[&str] = &[
     "id",
     "title",
@@ -114,7 +112,8 @@ pub enum PlanValidationMode {
     Authoring,
     /// Accept a missing legacy phase size as `small` with a warning.
     Launch,
-    /// As strict as Authoring, while also allowing system-written answers.
+    /// As strict as Authoring, while also allowing system-written answers and
+    /// dropping bad tale or epic `research` entries with a warning.
     Archived,
 }
 
@@ -170,6 +169,17 @@ pub struct PlanPhaseWire {
     pub expect_commit: bool,
 }
 
+/// One report a plan names, and what the plan takes from it.
+///
+/// `why` is `null` for a plain-string entry, which carries no reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanResearchEntryWire {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
 /// The normalized plan structure returned after successful validation.
 ///
 /// The decision and research fields are additive: plans without them serialize
@@ -189,8 +199,11 @@ pub struct ValidatedPlanWire {
     )]
     pub expect_commit: bool,
     pub phases: Vec<PlanPhaseWire>,
+    /// Plain references, in the same order as `research_entries`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub research: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub research_entries: Vec<PlanResearchEntryWire>,
     #[serde(rename = "changespec", alias = "patch")]
     pub patch: Option<String>,
     pub bug_id: Option<i64>,
@@ -280,15 +293,26 @@ pub fn plan_frontmatter_schema(
         ),
     ];
 
-    if tier == PlanTier::Legend {
-        fields.push(field_spec(
+    let research_example = json!([{
+        "ref": "research:202612/program_research.md",
+        "why": "Sets the takeover rules and the two refusals"
+    }]);
+    fields.push(match tier {
+        PlanTier::Tale | PlanTier::Epic => field_spec(
             "research",
-            "non-empty string or 1-5 list",
+            "list of 1-5 {ref, why} mappings",
+            false,
+            "Reports that shaped this plan. `ref` is a non-plan artifact ref (`research:...`, `attachment:...`, or custom `<doc>:`) or safe repo-relative file path, each named once. `why` is one line of at most 240 characters saying what this plan takes from the report, not what the report is. Omit the field when no report shaped the plan.",
+            research_example,
+        ),
+        PlanTier::Legend => field_spec(
+            "research",
+            "non-empty string or list of 1-5 strings or {ref, why} mappings",
             true,
-            "Pre-existing, non-plan research locator(s) backing this legend: a non-plan artifact ref (`research:...`, `attachment:...`, or custom `<doc>:`) or safe repo-relative file path; 1-5 unique entries.",
-            json!("research:202612/program_research.md"),
-        ));
-    }
+            "Pre-existing, non-plan research locator(s) backing this legend: a non-plan artifact ref (`research:...`, `attachment:...`, or custom `<doc>:`) or safe repo-relative file path; 1-5 unique entries. `why` is one line of at most 240 characters saying what this legend takes from the report.",
+            research_example,
+        ),
+    });
 
     if tier == PlanTier::Tale {
         fields.push(field_spec(
@@ -699,14 +723,10 @@ impl<'a> Validator<'a> {
             );
         }
 
-        let (phases, research, patch, bug_id, parent_bead) = match self.tier {
-            PlanTier::Tale => (Vec::new(), Vec::new(), None, None, None),
+        let research_entries = self.validate_research(mapping, &index);
+        let (phases, patch, bug_id, parent_bead) = match self.tier {
+            PlanTier::Tale => (Vec::new(), None, None, None),
             PlanTier::Epic | PlanTier::Legend => {
-                let research = if self.tier == PlanTier::Legend {
-                    self.validate_research(mapping, &index)
-                } else {
-                    Vec::new()
-                };
                 let patch = self
                     .optional_non_empty_string(mapping, "patch", &index)
                     .or_else(|| {
@@ -733,7 +753,7 @@ impl<'a> Validator<'a> {
                     &index,
                 );
                 let phases = self.validate_phases(mapping, &index);
-                (phases, research, patch, bug_id, parent_bead)
+                (phases, patch, bug_id, parent_bead)
             }
         };
 
@@ -780,7 +800,11 @@ impl<'a> Validator<'a> {
             title,
             expect_commit,
             phases,
-            research,
+            research: research_entries
+                .iter()
+                .map(|entry| entry.reference.clone())
+                .collect(),
+            research_entries,
             patch,
             bug_id,
             parent_bead,
@@ -910,21 +934,6 @@ impl<'a> Validator<'a> {
                 }
                 continue;
             }
-            if LEGEND_FIELDS.contains(&key) {
-                if self.tier != PlanTier::Legend {
-                    self.push(
-                        "warning",
-                        "research-inert-field",
-                        key,
-                        format!(
-                            "legend-only field `{key}` is inert when validating a {}",
-                            self.tier.as_str()
-                        ),
-                        index,
-                    );
-                }
-                continue;
-            }
             self.push(
                 "error",
                 "unknown-key",
@@ -966,142 +975,328 @@ impl<'a> Validator<'a> {
         Some(tier)
     }
 
+    /// Validate `research` and return its accepted entries in author order.
+    ///
+    /// Outside Authoring, a bad value on a tale or epic is a warning and only
+    /// that entry is dropped: archived plans carried the field before it had
+    /// any meaning there.
     fn validate_research(
         &mut self,
         mapping: &Mapping,
         index: &SourceIndex,
-    ) -> Vec<String> {
+    ) -> Vec<PlanResearchEntryWire> {
         let Some(value) = mapping_value(mapping, "research") else {
-            self.push(
-                "error",
-                "required-missing",
-                "research",
-                "required field `research` is missing",
-                index,
-            );
+            if self.tier == PlanTier::Legend {
+                self.push_research(
+                    "required-missing",
+                    "research",
+                    "required field `research` is missing",
+                    index,
+                );
+            }
             return Vec::new();
         };
-        match value {
-            YamlValue::String(raw) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    self.push(
-                        "error",
-                        "research-empty",
-                        "research",
-                        "field `research` must not be empty",
-                        index,
-                    );
-                    return Vec::new();
-                }
-                self.validate_research_entry(trimmed, "research", index)
-                    .into_iter()
-                    .collect()
-            }
-            YamlValue::Sequence(items) => {
-                if items.is_empty() {
-                    self.push(
-                        "error",
-                        "research-empty",
-                        "research",
-                        "field `research` list must contain 1 to 5 entries",
-                        index,
-                    );
-                    return Vec::new();
-                }
-                if items.len() > 5 {
-                    self.push(
-                        "error",
-                        "research-too-many",
-                        "research",
-                        format!(
-                            "field `research` accepts at most 5 entries, found {}",
-                            items.len()
-                        ),
-                        index,
-                    );
-                }
-                let mut normalized = Vec::with_capacity(items.len());
-                let mut seen = BTreeSet::new();
-                for (item_index, item) in items.iter().enumerate() {
-                    let item_path = format!("research[{item_index}]");
-                    let Some(raw) = item.as_str() else {
-                        self.push(
-                            "error",
-                            "type-mismatch",
-                            &item_path,
-                            format!(
-                                "research entry must be a string, found {}",
-                                yaml_type_name(item)
-                            ),
-                            index,
-                        );
-                        continue;
-                    };
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() {
-                        self.push(
-                            "error",
-                            "research-empty",
-                            &item_path,
-                            "research entry must not be empty",
-                            index,
-                        );
-                        continue;
-                    }
-                    if let Some(entry) =
-                        self.validate_research_entry(trimmed, &item_path, index)
-                    {
-                        if !seen.insert(entry.clone()) {
-                            self.push(
-                                "error",
-                                "research-duplicate",
-                                &item_path,
-                                format!(
-                                    "duplicate research locator `{trimmed}`"
-                                ),
-                                index,
-                            );
-                        } else {
-                            normalized.push(entry);
-                        }
-                    } else if !seen.insert(trimmed.to_string()) {
-                        self.push(
-                            "error",
-                            "research-duplicate",
-                            &item_path,
-                            format!("duplicate research locator `{trimmed}`"),
-                            index,
-                        );
-                    }
-                }
-                normalized
-            }
+        let items = match value {
+            YamlValue::String(_) => vec![("research".to_string(), value)],
+            YamlValue::Sequence(items) => items
+                .iter()
+                .enumerate()
+                .map(|(position, item)| (format!("research[{position}]"), item))
+                .collect(),
             _ => {
-                self.push(
-                    "error",
+                self.push_research(
                     "type-mismatch",
                     "research",
                     format!(
-                        "field `research` must be a string or list of strings, found {}",
+                        "field `research` must be a string or list of entries, found {}",
                         yaml_type_name(value)
                     ),
                     index,
                 );
-                Vec::new()
+                return Vec::new();
             }
+        };
+        if items.is_empty() {
+            self.push_research(
+                "research-empty",
+                "research",
+                "field `research` list must contain 1 to 5 entries",
+                index,
+            );
+        }
+        if items.len() > MAX_RESEARCH_ENTRIES {
+            self.push_research(
+                "research-too-many",
+                "research",
+                format!(
+                    "field `research` accepts at most {MAX_RESEARCH_ENTRIES} entries, found {}",
+                    items.len()
+                ),
+                index,
+            );
+        }
+
+        let drops_bad_entries = self.research_severity() == "warning";
+        let mut entries = Vec::with_capacity(items.len());
+        let mut seen = BTreeSet::new();
+        for (field_path, item) in items {
+            if drops_bad_entries && entries.len() == MAX_RESEARCH_ENTRIES {
+                break;
+            }
+            let Some((reference, entry)) =
+                self.validate_research_entry(item, &field_path, index)
+            else {
+                continue;
+            };
+            if entry.is_none() && drops_bad_entries {
+                continue;
+            }
+            if !seen.insert(reference.clone()) {
+                self.push_research(
+                    "research-duplicate",
+                    &field_path,
+                    format!("duplicate research locator `{reference}`"),
+                    index,
+                );
+                continue;
+            }
+            if self.mode == PlanValidationMode::Authoring {
+                self.check_research_link_overlap(
+                    mapping,
+                    &reference,
+                    &field_path,
+                    index,
+                );
+            }
+            entries.extend(entry);
+        }
+        entries
+    }
+
+    /// Validate one string or `{ref, why}` entry.
+    ///
+    /// Returns the reference that identifies the entry, plus the entry itself
+    /// when nothing is wrong with it. Returns `None` when it names nothing.
+    fn validate_research_entry(
+        &mut self,
+        item: &YamlValue,
+        field_path: &str,
+        index: &SourceIndex,
+    ) -> Option<(String, Option<PlanResearchEntryWire>)> {
+        let mut valid = true;
+        let (raw_ref, ref_path, raw_why) = match item {
+            YamlValue::String(_) => (item, field_path.to_string(), None),
+            YamlValue::Mapping(entry) => {
+                for key in entry.keys() {
+                    let key = key.as_str().unwrap_or("<non-string>");
+                    if !RESEARCH_ENTRY_FIELDS.contains(&key) {
+                        valid = false;
+                        self.push_research(
+                            "unknown-key",
+                            &format!("{field_path}.{key}"),
+                            format!(
+                                "unknown research entry field `{key}`; an entry has exactly `ref` and `why`"
+                            ),
+                            index,
+                        );
+                    }
+                }
+                let ref_path = format!("{field_path}.ref");
+                let Some(raw_ref) = mapping_value(entry, "ref") else {
+                    self.push_research(
+                        "required-missing",
+                        &ref_path,
+                        "research entry is missing `ref`",
+                        index,
+                    );
+                    return None;
+                };
+                (raw_ref, ref_path, mapping_value(entry, "why"))
+            }
+            _ => {
+                self.push_research(
+                    "type-mismatch",
+                    field_path,
+                    format!(
+                        "research entry must be a string or a mapping with `ref` and `why`, found {}",
+                        yaml_type_name(item)
+                    ),
+                    index,
+                );
+                return None;
+            }
+        };
+        let Some(authored) = raw_ref.as_str() else {
+            self.push_research(
+                "type-mismatch",
+                &ref_path,
+                format!(
+                    "research `ref` must be a string, found {}",
+                    yaml_type_name(raw_ref)
+                ),
+                index,
+            );
+            return None;
+        };
+        let authored = authored.trim();
+        if authored.is_empty() {
+            self.push_research(
+                "research-empty",
+                &ref_path,
+                "research entry must not be empty",
+                index,
+            );
+            return None;
+        }
+
+        let rendered = self.validate_research_ref(authored, &ref_path, index);
+        valid &= rendered.is_some();
+        let reference = rendered.unwrap_or_else(|| authored.to_string());
+        let needs_why = item.is_mapping()
+            || (self.tier != PlanTier::Legend
+                && self.mode == PlanValidationMode::Authoring);
+        let why = if needs_why {
+            let why = self
+                .validate_research_why(raw_why, &reference, field_path, index);
+            valid &= why.is_some();
+            why
+        } else {
+            None
+        };
+        let entry = valid.then(|| PlanResearchEntryWire {
+            reference: reference.clone(),
+            why,
+        });
+        Some((reference, entry))
+    }
+
+    fn validate_research_why(
+        &mut self,
+        value: Option<&YamlValue>,
+        reference: &str,
+        field_path: &str,
+        index: &SourceIndex,
+    ) -> Option<String> {
+        let why_path = format!("{field_path}.why");
+        let why = match value {
+            None | Some(YamlValue::Null) => "",
+            Some(YamlValue::String(why)) => why.trim(),
+            Some(other) => {
+                self.push_research(
+                    "type-mismatch",
+                    &why_path,
+                    format!(
+                        "research `why` must be a string, found {}",
+                        yaml_type_name(other)
+                    ),
+                    index,
+                );
+                return None;
+            }
+        };
+        if why.is_empty() {
+            let tier = self.tier.as_str();
+            self.push_research(
+                "research-why-missing",
+                &why_path,
+                format!(
+                    "research entry `{reference}` needs a `why`. Under `research:`, write:\n  - ref: {reference}\n    why: <what this {tier} takes from it>"
+                ),
+                index,
+            );
+            return None;
+        }
+        if why.contains(['\n', '\r']) {
+            self.push_research(
+                "research-why-invalid",
+                &why_path,
+                "research `why` must be a single line",
+                index,
+            );
+            return None;
+        }
+        let length = why.chars().count();
+        if length > MAX_ARTIFACT_LINK_DESCRIPTION_CHARS {
+            self.push_research(
+                "research-why-invalid",
+                &why_path,
+                format!(
+                    "research `why` must be at most {MAX_ARTIFACT_LINK_DESCRIPTION_CHARS} characters, found {length}"
+                ),
+                index,
+            );
+            return None;
+        }
+        Some(why.to_string())
+    }
+
+    /// Refuse a report that a `derives-from` entry in `links:` also names.
+    ///
+    /// Both fields write the same link, so one reason would overwrite the
+    /// other.
+    fn check_research_link_overlap(
+        &mut self,
+        mapping: &Mapping,
+        reference: &str,
+        field_path: &str,
+        index: &SourceIndex,
+    ) {
+        let Ok(reference) = canonicalize_artifact_link_ref(reference) else {
+            return;
+        };
+        let overlaps = mapping_value(mapping, "links")
+            .and_then(YamlValue::as_sequence)
+            .into_iter()
+            .flatten()
+            .filter_map(YamlValue::as_mapping)
+            .filter(|link| {
+                mapping_value(link, "relation")
+                    .and_then(YamlValue::as_str)
+                    .is_some_and(|relation| relation.trim() == "derives-from")
+            })
+            .filter_map(|link| mapping_value(link, "ref")?.as_str())
+            .filter_map(|target| canonicalize_artifact_link_ref(target).ok())
+            .any(|target| target == reference);
+        if overlaps {
+            self.push_research(
+                "research-link-overlap",
+                field_path,
+                format!(
+                    "`{reference}` is named in both `research` and a `derives-from` entry in `links`, which write the same link; keep the `research` entry and remove the one in `links`"
+                ),
+                index,
+            );
         }
     }
 
-    fn validate_research_entry(
+    fn research_severity(&self) -> &'static str {
+        if self.tier == PlanTier::Legend
+            || self.mode == PlanValidationMode::Authoring
+        {
+            "error"
+        } else {
+            "warning"
+        }
+    }
+
+    fn push_research(
+        &mut self,
+        code: &str,
+        field_path: &str,
+        message: impl Into<String>,
+        index: &SourceIndex,
+    ) {
+        self.push(self.research_severity(), code, field_path, message, index);
+    }
+
+    fn validate_research_ref(
         &mut self,
         entry: &str,
         field_path: &str,
         index: &SourceIndex,
     ) -> Option<String> {
         if entry.starts_with('@') {
-            self.push(
-                "error",
+            self.push_research(
                 "research-at-prefix",
                 field_path,
                 "research locator must not begin with `@`; write `<kind>:<arg>` or a repo-relative file path",
@@ -1115,8 +1310,7 @@ impl<'a> Validator<'a> {
         }
         let lower = entry.to_ascii_lowercase();
         if lower.starts_with("http://") || lower.starts_with("https://") {
-            self.push(
-                "error",
+            self.push_research(
                 "research-url-not-allowed",
                 field_path,
                 "cite a resolvable artifact reference or repo-relative file path; place external URLs in the plan body",
@@ -1204,16 +1398,14 @@ impl<'a> Validator<'a> {
                         kind_label, field_path, index,
                     );
                 } else if error.message.contains("do not support fragments") {
-                    self.push(
-                        "error",
+                    self.push_research(
                         "research-fragment-not-allowed",
                         field_path,
                         error.message,
                         index,
                     );
                 } else {
-                    self.push(
-                        "error",
+                    self.push_research(
                         "research-invalid-ref",
                         field_path,
                         format!(
@@ -1235,8 +1427,7 @@ impl<'a> Validator<'a> {
         index: &SourceIndex,
     ) -> Option<String> {
         if entry.contains('#') {
-            self.push(
-                "error",
+            self.push_research(
                 "research-fragment-not-allowed",
                 field_path,
                 "repo-relative file paths in `research` do not support `#` fragments",
@@ -1275,8 +1466,7 @@ impl<'a> Validator<'a> {
         field_path: &str,
         index: &SourceIndex,
     ) {
-        self.push(
-            "error",
+        self.push_research(
             "research-placeholder",
             field_path,
             format!(
@@ -1291,8 +1481,7 @@ impl<'a> Validator<'a> {
         field_path: &str,
         index: &SourceIndex,
     ) {
-        self.push(
-            "error",
+        self.push_research(
             "research-unsafe-path",
             field_path,
             "research file path must be a clean repo-relative path (no leading `/`, `~/`, or `..` segments)",
@@ -1306,8 +1495,7 @@ impl<'a> Validator<'a> {
         field_path: &str,
         index: &SourceIndex,
     ) {
-        self.push(
-            "error",
+        self.push_research(
             "research-kind-not-allowed",
             field_path,
             format!(
@@ -2205,6 +2393,13 @@ impl SourceIndex {
                     research_index = Some(next);
                     lines.insert(format!("research[{next}]"), file_line);
                 }
+                if let (Some(item), Some(key)) =
+                    (research_index, yaml_key(trimmed.trim_start_matches("- ")))
+                {
+                    lines
+                        .entry(format!("research[{item}].{key}"))
+                        .or_insert(file_line);
+                }
                 continue;
             }
             if in_decisions {
@@ -2341,6 +2536,7 @@ mod tests {
                 expect_commit: true,
                 phases: Vec::new(),
                 research: Vec::new(),
+                research_entries: Vec::new(),
                 patch: None,
                 bug_id: None,
                 parent_bead: None,
@@ -2639,6 +2835,7 @@ mod tests {
                     expect_commit: true,
                 }],
                 research: Vec::new(),
+                research_entries: Vec::new(),
                 patch: None,
                 bug_id: None,
                 parent_bead: None,
@@ -3164,6 +3361,7 @@ mod tests {
                 "tier",
                 "title",
                 "goal",
+                "research",
                 "size",
                 "expect_commit",
                 "model",
@@ -3198,6 +3396,7 @@ mod tests {
                 "tier",
                 "title",
                 "goal",
+                "research",
                 "model",
                 "decisions",
                 "decisions.<id>.ask",
@@ -3691,29 +3890,333 @@ mod tests {
         let res = plan_validate(&unknown, "legend").unwrap();
         assert!(!res.ok);
         assert_eq!(codes(&res), ["unknown-key"]);
+    }
 
-        let tale_with_research = valid_tale().replace(
-            "size: small\n",
-            "size: small\nresearch: research:202612/program_research.md\n",
-        );
-        let res = plan_validate(&tale_with_research, "tale").unwrap();
-        assert!(res.ok, "{:?}", res.diagnostics);
-        assert_eq!(codes(&res), ["research-inert-field"]);
-        assert_eq!(res.diagnostics[0].severity, "warning");
-        assert!(res.plan.unwrap().research.is_empty());
+    const REPORT: &str = "research:202612/program_research.md";
 
-        let epic_with_research = valid_epic().replace(
-            "model: claude/opus\n",
-            "model: claude/opus\nresearch: research:202612/program_research.md\n",
+    /// `(tier, plan)` pairs carrying `research` as their only extra field.
+    fn plans_with_research(research: &str) -> Vec<(&'static str, String)> {
+        let epic = valid_epic()
+            .replace("parent: ' sase/repos/plans/202607/parent.md '\n", "");
+        vec![
+            (
+                "tale",
+                valid_tale().replace(
+                    "size: small\n",
+                    &format!("size: small\n{research}"),
+                ),
+            ),
+            (
+                "epic",
+                epic.replace("phases:\n", &format!("{research}phases:\n")),
+            ),
+            (
+                "legend",
+                valid_legend().replace(
+                    "research: research:202612/program_research.md\n",
+                    research,
+                ),
+            ),
+        ]
+    }
+
+    fn reasoned_entry(reference: &str, why: &str) -> String {
+        format!("  - ref: {reference}\n    why: {why}\n")
+    }
+
+    #[test]
+    fn research_with_reasons_validates_on_every_tier_and_mode() {
+        let research = format!(
+            "research:\n{}{}",
+            reasoned_entry("research:202612/a.md#l10", "' Sets the rules '"),
+            reasoned_entry("docs/overview.md", "Names the two refusals"),
         );
-        let res = plan_validate(&epic_with_research, "epic").unwrap();
-        assert!(res.ok, "{:?}", res.diagnostics);
+        for (tier, content) in plans_with_research(&research) {
+            for mode in ["authoring", "launch", "archived"] {
+                let result =
+                    plan_validate_with_mode(&content, tier, mode).unwrap();
+                assert!(result.ok, "{tier}/{mode}: {:?}", result.diagnostics);
+                assert!(result.diagnostics.is_empty(), "{tier}/{mode}");
+                let plan = result.plan.unwrap();
+                assert_eq!(
+                    plan.research,
+                    ["research:202612/a.md#L10", "docs/overview.md"]
+                );
+                assert_eq!(
+                    serde_json::to_value(&plan).unwrap()["research_entries"],
+                    json!([
+                        {"ref": "research:202612/a.md#L10", "why": "Sets the rules"},
+                        {"ref": "docs/overview.md", "why": "Names the two refusals"},
+                    ])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn research_is_optional_on_tales_and_epics_and_absent_from_their_wire() {
+        for (tier, content) in plans_with_research("") {
+            for mode in ["authoring", "launch", "archived"] {
+                let result =
+                    plan_validate_with_mode(&content, tier, mode).unwrap();
+                if tier == "legend" {
+                    assert_eq!(codes(&result), ["required-missing"], "{mode}");
+                    continue;
+                }
+                assert!(result.diagnostics.is_empty(), "{tier}/{mode}");
+                let wire = serde_json::to_value(result.plan.unwrap()).unwrap();
+                assert!(wire.get("research").is_none());
+                assert!(wire.get("research_entries").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn plain_research_strings_need_a_reason_only_when_authoring_tales_and_epics(
+    ) {
+        for research in [
+            format!("research: {REPORT}\n"),
+            format!("research:\n  - {REPORT}\n"),
+        ] {
+            for (tier, content) in plans_with_research(&research) {
+                for mode in ["authoring", "launch", "archived"] {
+                    let result =
+                        plan_validate_with_mode(&content, tier, mode).unwrap();
+                    if tier != "legend" && mode == "authoring" {
+                        assert!(!result.ok, "{tier}/{mode}");
+                        assert_eq!(codes(&result), ["research-why-missing"]);
+                        let message = &result.diagnostics[0].message;
+                        assert!(
+                            message.contains(&format!(
+                                "\n  - ref: {REPORT}\n    why: <what this {tier} takes from it>"
+                            )),
+                            "{message}"
+                        );
+                        continue;
+                    }
+                    assert!(
+                        result.diagnostics.is_empty(),
+                        "{tier}/{mode}: {:?}",
+                        result.diagnostics
+                    );
+                    assert_eq!(
+                        result.plan.unwrap().research_entries,
+                        [PlanResearchEntryWire {
+                            reference: REPORT.to_string(),
+                            why: None,
+                        }]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bad_research_entries_fail_authoring_and_are_dropped_when_consumed() {
+        let long = "x".repeat(241);
+        let good = reasoned_entry("research:202612/good.md", "Sets the rules");
+        for (bad, code, field_path) in [
+            (
+                format!("  - ref: {REPORT}\n"),
+                "research-why-missing",
+                "research[1].why",
+            ),
+            (
+                reasoned_entry(REPORT, "'  '"),
+                "research-why-missing",
+                "research[1].why",
+            ),
+            (
+                reasoned_entry(REPORT, "\"two\\nlines\""),
+                "research-why-invalid",
+                "research[1].why",
+            ),
+            (
+                reasoned_entry(REPORT, &long),
+                "research-why-invalid",
+                "research[1].why",
+            ),
+            (
+                reasoned_entry(REPORT, "[a]"),
+                "type-mismatch",
+                "research[1].why",
+            ),
+            (
+                format!(
+                    "{}    description: extra\n",
+                    reasoned_entry(REPORT, "ok")
+                ),
+                "unknown-key",
+                "research[1].description",
+            ),
+            (
+                "  - why: Sets the rules\n".to_string(),
+                "required-missing",
+                "research[1].ref",
+            ),
+            (
+                reasoned_entry("''", "ok"),
+                "research-empty",
+                "research[1].ref",
+            ),
+            (
+                reasoned_entry("https://example.com/r", "ok"),
+                "research-url-not-allowed",
+                "research[1].ref",
+            ),
+            (
+                reasoned_entry("plan:202612/other.md", "ok"),
+                "research-kind-not-allowed",
+                "research[1].ref",
+            ),
+            (
+                reasoned_entry("research:202612/good.md", "again"),
+                "research-duplicate",
+                "research[1]",
+            ),
+            ("  - 42\n".to_string(), "type-mismatch", "research[1]"),
+        ] {
+            let research = format!("research:\n{good}{bad}");
+            for (tier, content) in plans_with_research(&research) {
+                for mode in ["authoring", "launch", "archived"] {
+                    let result =
+                        plan_validate_with_mode(&content, tier, mode).unwrap();
+                    let label = format!("{tier}/{mode}: {bad}");
+                    assert_eq!(codes(&result), [code], "{label}");
+                    let diagnostic = &result.diagnostics[0];
+                    assert_eq!(diagnostic.field_path, field_path, "{label}");
+                    if tier == "legend" || mode == "authoring" {
+                        assert_eq!(diagnostic.severity, "error", "{label}");
+                        assert!(!result.ok, "{label}");
+                    } else {
+                        assert_eq!(diagnostic.severity, "warning", "{label}");
+                        assert_eq!(
+                            result.plan.unwrap().research,
+                            ["research:202612/good.md"],
+                            "{label}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let limit = "x".repeat(240);
+        let research = format!("research:\n{}", reasoned_entry(REPORT, &limit));
+        for (tier, content) in plans_with_research(&research) {
+            assert!(plan_validate(&content, tier).unwrap().ok, "{tier}");
+        }
+    }
+
+    #[test]
+    fn malformed_research_collections_only_warn_on_consumed_tales_and_epics() {
+        let six: String = (1..=6)
+            .map(|n| reasoned_entry(&format!("docs/r{n}.md"), "ok"))
+            .collect();
+        for (research, code, kept) in [
+            ("research: {ref: docs/a.md, why: ok}\n", "type-mismatch", 0),
+            ("research:\n", "type-mismatch", 0),
+            ("research: []\n", "research-empty", 0),
+            (&*format!("research:\n{six}"), "research-too-many", 5),
+        ] {
+            for (tier, content) in plans_with_research(research) {
+                for mode in ["authoring", "launch", "archived"] {
+                    let result =
+                        plan_validate_with_mode(&content, tier, mode).unwrap();
+                    assert_eq!(codes(&result), [code], "{tier}/{mode}");
+                    let consumed = tier != "legend" && mode != "authoring";
+                    assert_eq!(result.ok, consumed, "{tier}/{mode}");
+                    if let Some(plan) = result.plan {
+                        assert_eq!(plan.research.len(), kept);
+                        assert_eq!(plan.research_entries.len(), kept);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dropped_research_entry_does_not_shadow_a_later_good_one() {
+        let research = format!(
+            "research:\n  - ref: {REPORT}\n{}",
+            reasoned_entry(REPORT, "Sets the rules")
+        );
+        let (tier, content) = plans_with_research(&research).remove(0);
+        let result =
+            plan_validate_with_mode(&content, tier, "archived").unwrap();
+        assert_eq!(codes(&result), ["research-why-missing"]);
         assert_eq!(
-            codes(&res),
-            ["research-inert-field", "parent-frontmatter-deprecated"]
+            result.plan.unwrap().research_entries[0].why.as_deref(),
+            Some("Sets the rules")
         );
-        assert_eq!(res.diagnostics[0].severity, "warning");
-        assert!(res.plan.unwrap().research.is_empty());
+    }
+
+    #[test]
+    fn research_diagnostics_point_at_the_entry_lines() {
+        let research = format!(
+            "research:\n{}  - ref: https://example.com\n    why: [a]\n",
+            reasoned_entry(REPORT, "ok")
+        );
+        let (tier, content) = plans_with_research(&research).remove(0);
+        let result = plan_validate(&content, tier).unwrap();
+        let lines: Vec<_> = result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.field_path.as_str(), diagnostic.line))
+            .collect();
+        assert_eq!(
+            lines,
+            [("research[1].ref", Some(9)), ("research[1].why", Some(10))]
+        );
+    }
+
+    #[test]
+    fn authoring_refuses_a_report_named_in_both_research_and_links() {
+        let link = |reference: &str, relation: &str| {
+            format!(
+                "research:\n{}links:\n  - ref: '{reference}'\n    relation: {relation}\n    description: background\n",
+                reasoned_entry("research:202612/a.md#l10", "Sets the rules")
+            )
+        };
+        for (reference, relation, refused) in [
+            ("research:202612/a.md#L10", "derives-from", true),
+            ("@research:202612/a.md#l10", "derives-from", true),
+            ("research:202612/b.md", "derives-from", false),
+            ("research:202612/a.md#L10", "related", false),
+        ] {
+            for (tier, content) in
+                plans_with_research(&link(reference, relation))
+            {
+                for mode in ["authoring", "launch", "archived"] {
+                    let result =
+                        plan_validate_with_mode(&content, tier, mode).unwrap();
+                    let label = format!("{tier}/{mode}: {reference}");
+                    if refused && mode == "authoring" {
+                        assert!(!result.ok, "{label}");
+                        assert_eq!(codes(&result), ["research-link-overlap"]);
+                    } else {
+                        assert!(result.diagnostics.is_empty(), "{label}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tale_and_epic_schema_offer_optional_research_with_a_valid_example() {
+        for tier in ["tale", "epic"] {
+            let schema = plan_frontmatter_schema(tier).unwrap();
+            let field = schema.iter().find(|f| f.name == "research").unwrap();
+            assert!(!field.required, "{tier}");
+            assert_eq!(field.field_type, "list of 1-5 {ref, why} mappings");
+            let research = format!("research: {}\n", field.example);
+            let (_, content) = plans_with_research(&research)
+                .into_iter()
+                .find(|(candidate, _)| *candidate == tier)
+                .unwrap();
+            let result = plan_validate(&content, tier).unwrap();
+            assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+            assert_eq!(result.plan.unwrap().research, [REPORT]);
+        }
     }
 
     #[test]
@@ -3724,7 +4227,10 @@ mod tests {
 
         let research = legend.iter().find(|f| f.name == "research").unwrap();
         assert!(research.required);
-        assert_eq!(research.field_type, "non-empty string or 1-5 list");
+        assert_eq!(
+            research.field_type,
+            "non-empty string or list of 1-5 strings or {ref, why} mappings"
+        );
 
         let phases = legend.iter().find(|f| f.name == "phases").unwrap();
         assert!(phases.required);
@@ -3789,7 +4295,7 @@ mod tests {
                 "bug_id: 99\n",
                 "parent_bead: sase-10\n",
                 "links:\n",
-                "  - ref: research:202612/program_research.md\n",
+                "  - ref: research:202612/background.md\n",
                 "    relation: derives-from\n",
                 "    description: background design\n",
                 "decisions:\n",

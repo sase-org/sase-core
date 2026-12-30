@@ -151,5 +151,5 @@ pub use wire::{
     ArtifactLinkDedupKeyWire, ArtifactLinkError, ArtifactLinkIndexWire,
     ArtifactLinkOriginWire, ArtifactLinkRowWire, ArtifactLinkUpsertKindWire,
     ArtifactLinkUpsertWire, BeadLinkDirectionWire, BeadLinkWire,
-    ARTIFACT_LINK_ROW_SCHEMA_VERSION,
+    ARTIFACT_LINK_ROW_SCHEMA_VERSION, MAX_ARTIFACT_LINK_DESCRIPTION_CHARS,
 };

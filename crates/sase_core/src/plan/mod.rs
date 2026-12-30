@@ -51,7 +51,8 @@ pub use search::{
 pub use validate::{
     plan_frontmatter_schema, plan_validate, plan_validate_with_mode,
     PlanDiagnosticWire, PlanFrontmatterFieldSpecWire, PlanPhaseWire,
-    PlanValidationMode, PlanValidationResultWire, ValidatedPlanWire,
+    PlanResearchEntryWire, PlanValidationMode, PlanValidationResultWire,
+    ValidatedPlanWire,
 };
 pub use wire::{
     PlanError, PlanReferenceResolutionWire, PlanSearchMatchWire, PlanWire,

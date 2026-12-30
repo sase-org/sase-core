@@ -12,7 +12,8 @@ use super::relation::{lookup_artifact_relation, ArtifactRelationWire};
 /// Schema version for v2 link rows and the indexes that store them.
 pub const ARTIFACT_LINK_ROW_SCHEMA_VERSION: u64 = 2;
 
-const MAX_DESCRIPTION_CHARS: usize = 240;
+/// Longest accepted link description, in characters.
+pub const MAX_ARTIFACT_LINK_DESCRIPTION_CHARS: usize = 240;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{kind}: {message}")]
@@ -299,9 +300,9 @@ pub fn validate_artifact_link_description(
             "link description must be a single line",
         ));
     }
-    if trimmed.chars().count() > MAX_DESCRIPTION_CHARS {
+    if trimmed.chars().count() > MAX_ARTIFACT_LINK_DESCRIPTION_CHARS {
         return Err(ArtifactLinkError::validation(format!(
-            "link description must be at most {MAX_DESCRIPTION_CHARS} characters"
+            "link description must be at most {MAX_ARTIFACT_LINK_DESCRIPTION_CHARS} characters"
         )));
     }
     Ok(trimmed.to_string())
