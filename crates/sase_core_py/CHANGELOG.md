@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.0](https://github.com/sase-org/sase-core/compare/v0.47.4...v0.48.0) - 2026-12-30
+
+### Added
+
+- *(plan)* accept research with a reason on every plan tier
+- *(runner-capacity)* lift small launch budgets to weight and add role weight resolver
+- *(memory-reads)* summarize target reads and return outgoing ones
+- *(memory-reads)* carry and query the target of a memory read
+- *(bead-takeover)* add pure bead takeover rule and Python binding
+- *(artifact-link)* add the project identity record for renamed projects
+- *(reboot)* verify unsaved holds and decide when a planned restart can proceed
+- *(reboot)* require takeover or failed launch proof to settle continuations
+- *(project-onboarding)* match configured projects and guard automatic adds
+- *(bead)* enforce standing task and run lifecycles
+- *(provider)* clear a disable only if it matches the reviewed record
+- *(axe-chop)* validate standing job findings and decide run starts and verdicts
+- *(hijack)* describe same-boot restart pauses in continuation prompts
+- *(reboot)* preserve pending pauses in status and fleet projections
+- *(machine-restart)* [**breaking**] bind continuation to a verified reboot hold
+- *(provider-usage)* pace size alias choices against weekly allowances
+- *(agent-hijack)* record whether a person or a restart holds a turn
+- *(bead)* close the bead a run works on together with the run
+
+### Fixed
+
+- *(sase-block)* set the model only from macro bodies and settle refused launches
+
 ## [0.47.4](https://github.com/sase-org/sase-core/compare/v0.47.3...v0.47.4) - 2026-12-27
 
 ### Added
