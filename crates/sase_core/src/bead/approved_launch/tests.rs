@@ -2,6 +2,7 @@ use super::*;
 use serde_json::json;
 use tempfile::tempdir;
 
+mod launch_refusal;
 mod submit_phase;
 
 const NOW: i64 = 1_766_000_000;
@@ -37,6 +38,7 @@ fn eval_input() -> AdmissionEvaluationInputWire {
             issues: vec![issue("open")],
         }],
         launch_proofs: vec![],
+        launch_refusals: vec![],
         source_reports: vec![SourceReportWire {
             via: "bob-tag".to_owned(),
             intake: SourceIntakeWire::On,

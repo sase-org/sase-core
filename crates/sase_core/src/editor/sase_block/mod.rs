@@ -1,11 +1,14 @@
 //! Pure source scan and catalog-backed analysis of a SASE block interior.
 
 mod analyze;
+mod model_facts;
 mod scan;
 mod wire;
 
 #[cfg(test)]
 mod analyze_tests;
+#[cfg(test)]
+mod model_facts_tests;
 #[cfg(test)]
 mod tests;
 

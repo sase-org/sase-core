@@ -41,6 +41,7 @@ fn catalogs() -> SaseBlockCatalogsWire {
             swarm_without_dispatch("stale_swarm"),
             enum_entry("typed"),
         ],
+        ..Default::default()
     }
 }
 
@@ -482,6 +483,7 @@ fn request_wrapper_matches_free_function() {
             text: text.to_string(),
             project_targets: catalogs.project_targets,
             macros: catalogs.macros,
+            macro_bodies: catalogs.macro_bodies,
         });
     assert_eq!(direct, via_request);
 }
@@ -505,6 +507,7 @@ fn named_plus_payload_binds_trailing_positional() {
     let catalogs = SaseBlockCatalogsWire {
         project_targets: Vec::new(),
         macros: vec![entry],
+        ..Default::default()
     };
     let analysis = analyze_sase_block("#name(a=1):: text", &catalogs);
     assert!(!has_code(&analysis, "missing_required_arg"));
@@ -518,6 +521,7 @@ fn required_text_macro_with_colon_is_clean() {
     let catalogs = SaseBlockCatalogsWire {
         project_targets: Vec::new(),
         macros: vec![entry],
+        ..Default::default()
     };
     let analysis = analyze_sase_block("#doit: text", &catalogs);
     assert!(!has_code(&analysis, "missing_required_arg"));
@@ -554,6 +558,7 @@ fn unresolved_bob_is_unknown_and_not_worker() {
     let catalogs = SaseBlockCatalogsWire {
         project_targets: Vec::new(),
         macros: vec![ordinary_entry("review", false)],
+        ..Default::default()
     };
     let analysis = analyze_sase_block("#bob(task-1)", &catalogs);
     assert!(!analysis.macros[0].is_worker);

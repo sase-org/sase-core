@@ -248,6 +248,7 @@ impl MacroLspServer {
                 &SaseBlockCatalogsWire {
                     project_targets: vcs.project_tags.clone(),
                     macros: Vec::new(),
+                    macro_bodies: Default::default(),
                 },
             );
             let leading = discovery

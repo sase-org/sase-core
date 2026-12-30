@@ -3,6 +3,8 @@
 //! Offsets are UTF-8 byte indexes into the scanned text. Editor diagnostics
 //! also carry UTF-16 [`EditorRange`] values so LSP clients can map them.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::editor::alternation::AlternationScanWire;
@@ -160,6 +162,10 @@ pub struct SaseBlockCatalogsWire {
     pub project_targets: Vec<ProjectTagTargetWire>,
     #[serde(default)]
     pub macros: Vec<MacroAssistEntry>,
+    /// Macro bodies by called name, aliases included. They decide which calls
+    /// set the worker's model; without them no call is known to.
+    #[serde(default)]
+    pub macro_bodies: BTreeMap<String, String>,
 }
 
 /// Request dict for the PyO3 `analyze_sase_block` binding.
@@ -170,6 +176,10 @@ pub struct SaseBlockAnalyzeRequestWire {
     pub project_targets: Vec<ProjectTagTargetWire>,
     #[serde(default)]
     pub macros: Vec<MacroAssistEntry>,
+    /// Macro bodies by called name, aliases included. They decide which calls
+    /// set the worker's model; without them no call is known to.
+    #[serde(default)]
+    pub macro_bodies: BTreeMap<String, String>,
 }
 
 impl SaseBlockAnalyzeRequestWire {
@@ -178,6 +188,7 @@ impl SaseBlockAnalyzeRequestWire {
         SaseBlockCatalogsWire {
             project_targets: self.project_targets.clone(),
             macros: self.macros.clone(),
+            macro_bodies: self.macro_bodies.clone(),
         }
     }
 }
@@ -191,7 +202,8 @@ pub struct SaseBlockAnalysisWire {
     pub directives: Vec<SaseBlockResolvedDirectiveWire>,
     pub has_command_substitution: bool,
     pub diagnostics: Vec<EditorDiagnostic>,
-    /// True when `%model`/`%m` or a model-role argument is present.
+    /// True when a top-level `%model`/`%m`, or a called macro whose body
+    /// holds one, sets the worker's model.
     #[serde(default)]
     pub sets_model: bool,
 }
@@ -242,6 +254,7 @@ pub struct SaseBlockResolvedMacroWire {
     pub plan_requested: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linker_requested: Option<bool>,
+    /// True when the called body, or a body it calls, sets the model.
     pub sets_model: bool,
     /// True when the declared dispatch prompt input was not supplied.
     pub prompt_omitted: bool,

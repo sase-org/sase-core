@@ -49,7 +49,7 @@ pub use approved_launch::{
     AdmissionConfigWire, AdmissionDecisionWire, AdmissionEvaluationInputWire,
     AdmissionProjectBeadsWire, AdmissionReasonCodeWire, AdmissionVerdictWire,
     ApprovedLaunchError, ApprovedLaunchStatusWire, DailyAdmissionCountWire,
-    LaunchGrantStateWire, LaunchGrantWire, LaunchProofWire,
+    LaunchGrantStateWire, LaunchGrantWire, LaunchProofWire, LaunchRefusalWire,
     ReservationStateWire, ReservationWire, SourceIntakeWire, SourceReportWire,
     SubmitPhaseWire, APPROVED_LAUNCH_WIRE_SCHEMA_VERSION,
 };

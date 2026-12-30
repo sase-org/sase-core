@@ -200,6 +200,8 @@ impl MacroLspServer {
                 &SaseBlockCatalogsWire {
                     project_targets: vcs_catalog.project_tags.clone(),
                     macros: entries.as_ref().clone(),
+                    // Completion metadata carries no macro bodies.
+                    macro_bodies: Default::default(),
                 },
             )
             .diagnostics

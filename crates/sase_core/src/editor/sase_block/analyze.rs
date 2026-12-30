@@ -8,7 +8,7 @@ use crate::editor::macro_args::{
 };
 use crate::editor::token::DocumentSnapshot;
 use crate::editor::wire::{
-    DiagnosticSeverity, EditorDiagnostic, MacroAssistEntry, MacroInputHint,
+    DiagnosticSeverity, EditorDiagnostic, MacroAssistEntry,
 };
 use crate::macro_catalog::TaskDispatchWire;
 use crate::macro_input_types::parse_bool_input;
@@ -16,6 +16,7 @@ use crate::project_tag::{
     resolve_project_tag, ProjectTagResolutionWire, ProjectTagTargetWire,
 };
 
+use super::model_facts::{is_conditional, MacroModelFacts, MacroModelIndex};
 use super::scan::scan_sase_block;
 use super::wire::{
     SaseBlockAnalysisWire, SaseBlockAnalyzeRequestWire, SaseBlockArgWire,
@@ -52,12 +53,22 @@ pub fn analyze_sase_block(
             resolve_project_ref(project, &catalogs.project_targets, has_targets)
         })
         .collect::<Vec<_>>();
-    let macros = scanned
+    let mut model_index = MacroModelIndex::new(&catalogs.macro_bodies);
+    let (macros, model_facts): (Vec<_>, Vec<_>) = scanned
         .calls
         .iter()
         .filter(|call| !call.nested)
-        .map(|call| resolve_macro(call, &catalogs.macros, has_catalog))
-        .collect::<Vec<_>>();
+        .map(|call| {
+            let facts = model_index.facts(&call.name);
+            let resolved = resolve_macro(
+                call,
+                &catalogs.macros,
+                has_catalog,
+                facts.sets_model,
+            );
+            (resolved, facts)
+        })
+        .unzip();
     let directives = scanned
         .directives
         .iter()
@@ -68,6 +79,7 @@ pub fn analyze_sase_block(
     let sets_model = directives.iter().any(|directive| directive.sets_model)
         || macros.iter().any(|macro_call| macro_call.sets_model);
 
+    let conditional = is_conditional(text, &scanned);
     let mut diagnostics = scanned.diagnostics;
     push_project_diagnostics(&mut diagnostics, &project_refs, has_targets);
     push_macro_diagnostics(
@@ -79,6 +91,14 @@ pub fn analyze_sase_block(
     );
     push_directive_diagnostics(&mut diagnostics, &directives);
     push_owner_diagnostics(&mut diagnostics, &macros);
+    if !conditional {
+        push_model_diagnostics(
+            &mut diagnostics,
+            &directives,
+            &macros,
+            &model_facts,
+        );
+    }
     push_fan_out_diagnostics(
         &mut diagnostics,
         &document,
@@ -265,6 +285,7 @@ fn resolve_macro(
     call: &SaseBlockCallWire,
     catalog: &[MacroAssistEntry],
     has_catalog: bool,
+    sets_model: bool,
 ) -> SaseBlockResolvedMacroWire {
     let entry = catalog.iter().find(|entry| entry.name == call.name);
     let is_planning_marker = PLANNING_MARKERS.contains(&call.name.as_str());
@@ -272,11 +293,10 @@ fn resolve_macro(
     let task_dispatch = entry.and_then(|entry| entry.task_dispatch.clone());
     let is_dispatch = task_dispatch.is_some();
     let tags = entry.map(|entry| entry.tags.clone()).unwrap_or_default();
-    let (plan_requested, linker_requested, sets_model, prompt_omitted) =
-        match entry {
-            Some(entry) => dispatch_facts(call, entry, task_dispatch.as_ref()),
-            None => (None, None, false, true),
-        };
+    let (plan_requested, linker_requested, prompt_omitted) = match entry {
+        Some(entry) => dispatch_facts(call, entry, task_dispatch.as_ref()),
+        None => (None, None, true),
+    };
     SaseBlockResolvedMacroWire {
         name: call.name.clone(),
         start: call.start,
@@ -326,13 +346,9 @@ fn dispatch_facts(
     call: &SaseBlockCallWire,
     entry: &MacroAssistEntry,
     dispatch: Option<&TaskDispatchWire>,
-) -> (Option<bool>, Option<bool>, bool, bool) {
-    let sets_model = call.args.iter().any(|arg| {
-        input_for_arg(call, entry, arg)
-            .is_some_and(|input| input.value_role.as_deref() == Some("model"))
-    });
+) -> (Option<bool>, Option<bool>, bool) {
     let Some(dispatch) = dispatch else {
-        return (None, None, sets_model, true);
+        return (None, None, true);
     };
     let prompt_omitted = supplied_arg(call, entry, &dispatch.prompt_input)
         .is_none()
@@ -344,7 +360,7 @@ fn dispatch_facts(
         .map(|name| infer_bool_arg(call, entry, name))
         .collect::<Vec<_>>();
     let linker_requested = combine_bool_flags(&linker_flags);
-    (plan_requested, linker_requested, sets_model, prompt_omitted)
+    (plan_requested, linker_requested, prompt_omitted)
 }
 
 fn combine_bool_flags(flags: &[Option<bool>]) -> Option<bool> {
@@ -445,27 +461,6 @@ fn framing_supplies_input(
         .filter(|input| !input.keyword_only)
         .nth(positional)
         .is_some_and(|input| input.name == name)
-}
-
-fn input_for_arg<'a>(
-    call: &SaseBlockCallWire,
-    entry: &'a MacroAssistEntry,
-    arg: &SaseBlockArgWire,
-) -> Option<&'a MacroInputHint> {
-    if let Some(name) = arg.name.as_deref() {
-        return entry.inputs.iter().find(|input| input.name == name);
-    }
-    let positional = call
-        .args
-        .iter()
-        .filter(|other| other.name.is_none() && other.start <= arg.start)
-        .count()
-        .saturating_sub(1);
-    entry
-        .inputs
-        .iter()
-        .filter(|input| !input.keyword_only)
-        .nth(positional)
 }
 
 fn resolve_directive(
@@ -781,6 +776,42 @@ fn push_owner_diagnostics(
                     planner.name
                 ),
             ));
+        }
+    }
+}
+
+/// Report the first call or directive that gives one worker a second model.
+fn push_model_diagnostics(
+    diagnostics: &mut Vec<EditorDiagnostic>,
+    directives: &[SaseBlockResolvedDirectiveWire],
+    macros: &[SaseBlockResolvedMacroWire],
+    model_facts: &[MacroModelFacts],
+) {
+    let mut setters = directives
+        .iter()
+        .filter(|directive| directive.sets_model)
+        .map(|directive| (directive.start, directive.range, 1, false))
+        .chain(macros.iter().zip(model_facts).map(|(macro_call, facts)| {
+            (
+                macro_call.start,
+                macro_call.range,
+                facts.certain_setters,
+                facts.member_conflict,
+            )
+        }))
+        .collect::<Vec<_>>();
+    setters.sort_by_key(|(start, ..)| *start);
+    let mut total = 0usize;
+    for (_, range, count, member_conflict) in setters {
+        total = total.saturating_add(count);
+        if total > 1 || member_conflict {
+            diagnostics.push(EditorDiagnostic::new(
+                range,
+                DiagnosticSeverity::Error,
+                "multiple_models_in_sase_block",
+                "This SASE block sets one worker's model twice. Keep one `%model` directive or one model-setting macro.",
+            ));
+            return;
         }
     }
 }

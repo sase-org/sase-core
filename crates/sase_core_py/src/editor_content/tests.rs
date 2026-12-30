@@ -729,6 +729,20 @@ fn analyze_sase_block_binding_round_trips_fixtures() {
             "{codes:?}"
         );
 
+        let mut with_bodies =
+            block_request("%m:sonnet #research_swarm", macros.clone());
+        with_bodies["macro_bodies"] = json!({"research_swarm": "%m:opus"});
+        let with_bodies = json_value_to_py(py, &with_bodies).unwrap();
+        let with_bodies = analyze
+            .call1((with_bodies.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        let with_bodies = py_to_json_value(&with_bodies).unwrap();
+        assert_eq!(with_bodies["macros"][0]["sets_model"], json!(true));
+        assert_eq!(
+            with_bodies["diagnostics"][0]["code"],
+            json!("multiple_models_in_sase_block")
+        );
+
         let malformed = json_value_to_py(
             py,
             &block_request("#research_swarm:bar(baz)", macros),

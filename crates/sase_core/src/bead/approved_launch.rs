@@ -223,6 +223,18 @@ pub struct LaunchProofWire {
     pub done_marker_exists: bool,
 }
 
+/// A submitted launch that verifiably ended before any agent could start.
+///
+/// The caller verifies the refusal against its exact proc. An exit code alone
+/// is not a refusal, so a caller that is not sure sends nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchRefusalWire {
+    pub project: String,
+    pub request_id: String,
+    pub bead_id: String,
+    pub proc_id: String,
+}
+
 /// All facts needed by the pure admission evaluator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdmissionEvaluationInputWire {
@@ -231,6 +243,8 @@ pub struct AdmissionEvaluationInputWire {
     pub project_beads: Vec<AdmissionProjectBeadsWire>,
     #[serde(default)]
     pub launch_proofs: Vec<LaunchProofWire>,
+    #[serde(default)]
+    pub launch_refusals: Vec<LaunchRefusalWire>,
     #[serde(default)]
     pub source_reports: Vec<SourceReportWire>,
     #[serde(default)]
@@ -264,6 +278,8 @@ pub enum AdmissionReasonCodeWire {
     Retired,
     LaunchProven,
     LaunchUnproven,
+    /// Settles a submitted attempt that started no agent.
+    LaunchRefused,
     BeadUnknown,
     BeadNotOpen,
     Blocked,
@@ -464,6 +480,23 @@ pub fn evaluate_admission(
             continue;
         }
 
+        // A verified refusal settles the failed attempt. It comes before the
+        // predicates that decide whether new work may start, because a new
+        // blocker, a source hold or a cap says nothing about the old attempt.
+        // Launch proof always wins, so it falls through to those predicates.
+        if !proof
+            && reservation.is_some_and(|reservation| {
+                launch_was_refused(grant, reservation, &input.launch_refusals)
+            })
+        {
+            decisions.push(decision(
+                AdmissionVerdictWire::Retire,
+                AdmissionReasonCodeWire::LaunchRefused,
+                "launch refused".to_owned(),
+            ));
+            continue;
+        }
+
         // Predicate 3: blockers are computed by the shared bead domain.
         let blockers = project_beads
             .map(|project| active_blocker_ids(&project.issues, &grant.bead_id))
@@ -618,6 +651,40 @@ fn submit_is_resumable(reservation: &ReservationWire, now_unix: i64) -> bool {
     reservation.state == ReservationStateWire::Reserved
         && reservation.submit_phase == Some(SubmitPhaseWire::Preparing)
         && (0..=RESUMABLE_SUBMIT_WINDOW_SECONDS).contains(&age)
+}
+
+/// Whether a verified refusal names exactly this reservation's submit.
+///
+/// A reused proc can be `submitted` while its phase still says `preparing`. A
+/// `reserved` row qualifies only once its submit may have happened, which is
+/// the lost-acknowledgement case. A `released` row is a settlement that broke
+/// off before its grant retired.
+fn launch_was_refused(
+    grant: &LaunchGrantWire,
+    reservation: &ReservationWire,
+    refusals: &[LaunchRefusalWire],
+) -> bool {
+    let eligible = match reservation.state {
+        ReservationStateWire::Submitted | ReservationStateWire::Released => {
+            true
+        }
+        ReservationStateWire::Reserved => {
+            reservation.submit_phase == Some(SubmitPhaseWire::Submitting)
+        }
+        ReservationStateWire::Launched => false,
+    };
+    let Some(proc_id) = reservation.proc_id.as_deref() else {
+        return false;
+    };
+    eligible
+        && !proc_id.trim().is_empty()
+        && reservation.bead_id == grant.bead_id
+        && refusals.iter().any(|refusal| {
+            refusal.project == grant.project
+                && refusal.request_id == grant.request_id
+                && refusal.bead_id == grant.bead_id
+                && refusal.proc_id == proc_id
+        })
 }
 
 /// Create a grant, returning the prior exact request on idempotent retry.
