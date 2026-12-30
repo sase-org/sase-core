@@ -6,13 +6,15 @@
 //! bounded pass cannot starve on a protected prefix.
 
 use super::maintenance::{upsert_record, ABANDONED_DONE_OUTCOME};
+use super::observation::{
+    begin_index_write, observe_artifact_dir, ObservationStamp, ObservedRecord,
+};
 use super::record_summary::{MarkerSignatures, RecordSummary};
 use super::refresh::projects_root_key;
 use crate::agent_launch::{
     list_workspace_claims_from_content, WorkspaceClaimWire,
 };
 use crate::agent_runtime::parse_runtime_timestamp;
-use crate::agent_scan::scanner::scan_agent_artifact_dir;
 use crate::agent_scan::wire::{
     decode_agent_artifact_record_json, AgentArtifactRecordWire,
     AgentArtifactScanOptionsWire, DoneMarkerWire,
@@ -293,14 +295,14 @@ struct TerminalizationCandidate {
     stored: MarkerSignatures,
 }
 
+/// Each repair carries the stamp taken before its evidence was read.
 enum Repair {
-    SourceDone(AgentArtifactRecordWire),
-    Synthesize(AgentArtifactRecordWire),
+    SourceDone(ObservedRecord),
+    Synthesize(ObservedRecord),
 }
 
 struct Observation {
     candidate: TerminalizationCandidate,
-    observed_signatures: MarkerSignatures,
     repair: Option<Repair>,
     skip: Option<SkipReason>,
     claim_depends_on_absence: bool,
@@ -360,7 +362,7 @@ pub(super) fn run_terminalization_pass(
         observations.len() < usize::try_from(limit).unwrap_or(usize::MAX)
     });
 
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let tx = begin_index_write(conn)?;
     for observation in observations {
         counters.examined += 1;
         match apply_observation(&tx, observation, options, witnesses)? {
@@ -441,16 +443,19 @@ fn observe_candidate(
     stale_after: Duration,
     witnesses: &TerminalizationWitnesses,
 ) -> Observation {
-    let current = MarkerSignatures::from_artifact_dir(&candidate.artifact_dir);
     let projects_root = PathBuf::from(&candidate.row_projects_root);
     let artifact_dir = PathBuf::from(&candidate.artifact_dir);
-    let refreshed = if candidate.stored == current {
+    let stamp = ObservationStamp::take(&artifact_dir);
+    let observed = if candidate.stored == stamp.signatures {
         match decode_agent_artifact_record_json(&candidate.record_json) {
-            Ok(record) => record,
+            Ok(record) => ObservedRecord {
+                projects_root,
+                record,
+                stamp,
+            },
             Err(_) => {
                 return Observation {
                     candidate,
-                    observed_signatures: current,
                     repair: None,
                     skip: Some(SkipReason::Unknown),
                     claim_depends_on_absence: false,
@@ -458,12 +463,11 @@ fn observe_candidate(
             }
         }
     } else {
-        match scan_agent_artifact_dir(&projects_root, &artifact_dir, options) {
-            Some(record) => record,
+        match observe_artifact_dir(&projects_root, &artifact_dir, options) {
+            Some(observed) => observed,
             None => {
                 return Observation {
                     candidate,
-                    observed_signatures: current,
                     repair: None,
                     skip: Some(SkipReason::Unknown),
                     claim_depends_on_absence: false,
@@ -472,11 +476,11 @@ fn observe_candidate(
         }
     };
 
+    let refreshed = &observed.record;
     if refreshed.has_done_marker || refreshed.done.is_some() {
         return Observation {
             candidate,
-            observed_signatures: current,
-            repair: Some(Repair::SourceDone(refreshed)),
+            repair: Some(Repair::SourceDone(observed)),
             skip: None,
             claim_depends_on_absence: false,
         };
@@ -487,7 +491,6 @@ fn observe_candidate(
     {
         return Observation {
             candidate,
-            observed_signatures: current,
             repair: None,
             skip: Some(SkipReason::Live),
             claim_depends_on_absence: false,
@@ -499,7 +502,6 @@ fn observe_candidate(
     else {
         return Observation {
             candidate,
-            observed_signatures: current,
             repair: None,
             skip: Some(SkipReason::Unknown),
             claim_depends_on_absence: false,
@@ -508,16 +510,14 @@ fn observe_candidate(
     if !artifact_dir_is_stale(latest_modified, stale_after, witnesses.now) {
         return Observation {
             candidate,
-            observed_signatures: current,
             repair: None,
             skip: Some(SkipReason::Fresh),
             claim_depends_on_absence: false,
         };
     }
-    if record_is_remote(&refreshed, witnesses.local_machine.as_deref()) {
+    if record_is_remote(refreshed, witnesses.local_machine.as_deref()) {
         return Observation {
             candidate,
-            observed_signatures: current,
             repair: None,
             skip: Some(SkipReason::Unknown),
             claim_depends_on_absence: false,
@@ -526,13 +526,12 @@ fn observe_candidate(
 
     let project_file = PathBuf::from(&refreshed.project_file);
     match claim_protection(
-        &refreshed,
+        refreshed,
         &witnesses.claims.claims_for(&project_file),
     ) {
         ClaimProtection::Protect => {
             return Observation {
                 candidate,
-                observed_signatures: current,
                 repair: None,
                 skip: Some(SkipReason::Claim),
                 claim_depends_on_absence: false,
@@ -541,7 +540,6 @@ fn observe_candidate(
         ClaimProtection::Unreadable => {
             return Observation {
                 candidate,
-                observed_signatures: current,
                 repair: None,
                 skip: Some(SkipReason::Unknown),
                 claim_depends_on_absence: false,
@@ -550,11 +548,10 @@ fn observe_candidate(
         ClaimProtection::None => {}
     }
 
-    match process_observation(&refreshed, witnesses.process.as_ref()) {
+    match process_observation(refreshed, witnesses.process.as_ref()) {
         ProcessIdentityObservation::MatchingLive => {
             return Observation {
                 candidate,
-                observed_signatures: current,
                 repair: None,
                 skip: Some(SkipReason::Live),
                 claim_depends_on_absence: false,
@@ -564,7 +561,6 @@ fn observe_candidate(
         ProcessIdentityObservation::Unknown => {
             return Observation {
                 candidate,
-                observed_signatures: current,
                 repair: None,
                 skip: Some(SkipReason::Unknown),
                 claim_depends_on_absence: false,
@@ -573,7 +569,6 @@ fn observe_candidate(
         _ => {
             return Observation {
                 candidate,
-                observed_signatures: current,
                 repair: None,
                 skip: Some(SkipReason::Unknown),
                 claim_depends_on_absence: false,
@@ -581,11 +576,15 @@ fn observe_candidate(
         }
     }
 
-    let terminalized =
-        terminalized_abandoned_record(refreshed, Some(latest_modified));
+    let terminalized = ObservedRecord {
+        record: terminalized_abandoned_record(
+            observed.record,
+            Some(latest_modified),
+        ),
+        ..observed
+    };
     Observation {
         candidate,
-        observed_signatures: current,
         repair: Some(Repair::Synthesize(terminalized)),
         skip: None,
         claim_depends_on_absence: true,
@@ -607,12 +606,6 @@ fn apply_observation(
     if let Some(reason) = observation.skip {
         return Ok(ApplyResult::Skip(reason));
     }
-    let current = MarkerSignatures::from_artifact_dir(
-        &observation.candidate.artifact_dir,
-    );
-    let projects_root = PathBuf::from(&observation.candidate.row_projects_root);
-    let artifact_dir = PathBuf::from(&observation.candidate.artifact_dir);
-
     let stored_json: Option<String> = conn
         .query_row(
             "SELECT record_json FROM agent_artifacts WHERE artifact_dir = ?1",
@@ -629,37 +622,37 @@ fn apply_observation(
     }
 
     match observation.repair {
-        Some(Repair::SourceDone(record)) => {
+        Some(Repair::SourceDone(observed)) => {
+            let current = current_signatures(&observed);
             if current.done.is_none() {
                 return Ok(ApplyResult::Skip(SkipReason::Race));
             }
-            let applied = if current == observation.observed_signatures {
-                record
+            let applied = if current == observed.stamp.signatures {
+                observed
             } else {
-                match scan_agent_artifact_dir(
-                    &projects_root,
-                    &artifact_dir,
+                match observe_artifact_dir(
+                    &observed.projects_root,
+                    Path::new(&observed.record.artifact_dir),
                     options,
                 ) {
                     Some(fresh)
-                        if fresh.has_done_marker || fresh.done.is_some() =>
+                        if fresh.record.has_done_marker
+                            || fresh.record.done.is_some() =>
                     {
                         fresh
                     }
                     _ => return Ok(ApplyResult::Skip(SkipReason::Race)),
                 }
             };
-            upsert_record(conn, &projects_root, &applied)?;
+            upsert_record(conn, &applied)?;
             Ok(ApplyResult::SourceDone)
         }
-        Some(Repair::Synthesize(record)) => {
-            if current != observation.observed_signatures {
-                return Ok(ApplyResult::Skip(SkipReason::Race));
-            }
+        Some(Repair::Synthesize(observed)) => {
+            let record = &observed.record;
             if observation.claim_depends_on_absence {
                 let project_file = PathBuf::from(&record.project_file);
                 match claim_protection(
-                    &record,
+                    record,
                     &witnesses.claims.refresh(&project_file),
                 ) {
                     ClaimProtection::None => {}
@@ -671,11 +664,20 @@ fn apply_observation(
                     }
                 }
             }
-            upsert_record(conn, &projects_root, &record)?;
+            // Last check before the write, after the claim read, so a run
+            // that came alive meanwhile is never stored as abandoned.
+            if current_signatures(&observed) != observed.stamp.signatures {
+                return Ok(ApplyResult::Skip(SkipReason::Race));
+            }
+            upsert_record(conn, &observed)?;
             Ok(ApplyResult::Synthesize)
         }
         None => Ok(ApplyResult::Skip(SkipReason::Unknown)),
     }
+}
+
+fn current_signatures(observed: &ObservedRecord) -> MarkerSignatures {
+    MarkerSignatures::from_artifact_dir(&observed.record.artifact_dir)
 }
 
 fn select_terminalization_candidates(

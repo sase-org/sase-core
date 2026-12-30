@@ -1,11 +1,10 @@
 use super::super::changes::read_meta;
 use super::super::maintenance::upsert_record;
+use super::super::observation::{observe_artifact_dir, ObservedRecord};
 use super::super::storage::open_index;
 use super::super::*;
 use super::support::{artifact, write_json};
 use crate::agent_cleanup::AgentCleanupIdentityWire;
-use crate::agent_scan::scanner::scan_agent_artifact_dir;
-use crate::agent_scan::wire::AgentArtifactRecordWire;
 use crate::agent_scan::wire::AgentArtifactScanOptionsWire;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -36,11 +35,8 @@ fn cursor(index: &Path) -> (String, u64) {
     (epoch, head)
 }
 
-fn scan_record(
-    projects: &Path,
-    artifact_dir: &Path,
-) -> AgentArtifactRecordWire {
-    scan_agent_artifact_dir(
+fn scan_record(projects: &Path, artifact_dir: &Path) -> ObservedRecord {
+    observe_artifact_dir(
         projects,
         artifact_dir,
         &AgentArtifactScanOptionsWire::default(),
@@ -70,8 +66,7 @@ fn cursor_is_monotonic_and_ignores_indexed_at_only_upserts() {
     )
     .unwrap();
     let tx = conn.transaction().unwrap();
-    upsert_record(&tx, &projects, &scan_record(&projects, &artifact_dir))
-        .unwrap();
+    upsert_record(&tx, &scan_record(&projects, &artifact_dir)).unwrap();
     tx.commit().unwrap();
     assert_eq!(cursor(&index).1, initial_head);
 
@@ -112,8 +107,7 @@ fn upsert_bumps_for_each_consumed_content_class() {
         conn.execute(mutation, [artifact_dir_text.as_str()])
             .unwrap();
         let tx = conn.transaction().unwrap();
-        upsert_record(&tx, &projects, &scan_record(&projects, &artifact_dir))
-            .unwrap();
+        upsert_record(&tx, &scan_record(&projects, &artifact_dir)).unwrap();
         tx.commit().unwrap();
         expected_head += 1;
         assert_eq!(cursor(&index).1, expected_head, "mutation: {mutation}");
@@ -239,10 +233,10 @@ fn content_sequence_is_visible_only_after_writer_transaction_commits() {
     let (epoch, start) = cursor(&index);
     let mut conn = open_index(&index).unwrap();
     let tx = conn.transaction().unwrap();
-    let mut record = scan_record(&projects, &artifact_dir);
-    record.agent_meta.as_mut().unwrap().name =
+    let mut observed = scan_record(&projects, &artifact_dir);
+    observed.record.agent_meta.as_mut().unwrap().name =
         Some("pending-change".to_string());
-    upsert_record(&tx, &projects, &record).unwrap();
+    upsert_record(&tx, &observed).unwrap();
 
     let uncommitted = changes_since(&index, &epoch, start, 257).unwrap();
     assert_eq!(uncommitted.head, start);

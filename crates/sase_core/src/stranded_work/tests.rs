@@ -1584,3 +1584,201 @@ fn omitted_relaunch_in_flight_defaults_to_false() {
     assert_eq!(verdict.state, "stranded");
     assert_eq!(verdict.reason.as_deref(), Some("kept"));
 }
+
+/// One linked member of the `dev-3w.1.2` incident shape.
+fn linked(
+    name: &str,
+    kind: &str,
+    timestamp: &str,
+    parent: Option<&str>,
+    started: f64,
+    ended: f64,
+) -> StrandedWorkMemberFactsWire {
+    StrandedWorkMemberFactsWire {
+        turn_kind: kind.to_string(),
+        started_at: Some(started),
+        ended_at: Some(ended),
+        session: Some("dev-3w.1.2".to_string()),
+        role: Some(if kind == "agent" { "root" } else { kind }.to_string()),
+        artifact_timestamp: Some(timestamp.to_string()),
+        parent_timestamp: parent.map(str::to_string),
+        ..agent(name)
+    }
+}
+
+/// A root that ends 7s after the member that really ran last.
+fn late_root_session() -> Vec<StrandedWorkMemberFactsWire> {
+    vec![
+        linked("plan", "agent", "t1", None, OLD - 900.0, OLD),
+        linked("esc", "agent", "t2", Some("t1"), OLD - 300.0, OLD - 7.0),
+    ]
+}
+
+/// Verdict for `members`, asserting that input order does not matter.
+fn verdict_for(
+    members: Vec<StrandedWorkMemberFactsWire>,
+) -> StrandedWorkVerdictWire {
+    let mut reversed = members.clone();
+    reversed.reverse();
+    let mut forward = bead("dev-3w.1.2", "phase");
+    forward.members = members;
+    let mut backward = bead("dev-3w.1.2", "phase");
+    backward.members = reversed;
+    let verdict = reduce(forward, vec![]);
+    assert_eq!(verdict, reduce(backward, vec![]));
+    verdict
+}
+
+#[test]
+fn late_root_steps_aside_for_its_last_agent() {
+    let verdict = verdict_for(late_root_session());
+    assert_eq!(verdict.last_turn.as_deref(), Some("esc"));
+    assert_eq!(
+        verdict.last_turn_artifact_dir.as_deref(),
+        Some("/artifacts/esc")
+    );
+
+    // The declared action comes from the same turn.
+    let mut kept = late_root_session();
+    kept[1].declared_bead_action = Some("keep".to_string());
+    let verdict = verdict_for(kept);
+    assert_eq!(verdict.reason.as_deref(), Some("kept"));
+    assert_eq!(verdict.declared_bead_action.as_deref(), Some("keep"));
+
+    // A later gate changes neither.
+    let mut gated = late_root_session();
+    gated.push(linked(
+        "gate",
+        "gate",
+        "t3",
+        Some("t2"),
+        OLD - 6.0,
+        OLD - 5.0,
+    ));
+    assert_eq!(verdict_for(gated).last_turn.as_deref(), Some("esc"));
+}
+
+#[test]
+fn late_root_does_not_hide_a_failed_followup() {
+    let mut gate =
+        linked("gate", "gate", "t2", Some("t1"), OLD - 9.0, OLD - 7.0);
+    gate.followup_outcome = Some("failed".to_string());
+    let verdict = verdict_for(vec![
+        linked("plan", "agent", "t1", None, OLD - 900.0, OLD),
+        gate,
+    ]);
+    assert_eq!(verdict.reason.as_deref(), Some("followup_failed"));
+    // A gate alone leaves the root as the last agent.
+    assert_eq!(verdict.last_turn.as_deref(), Some("plan"));
+}
+
+#[test]
+fn root_without_a_linked_agent_keeps_the_recency_order() {
+    let lone = vec![linked("plan", "agent", "t1", None, OLD - 900.0, OLD)];
+    assert_eq!(verdict_for(lone).last_turn.as_deref(), Some("plan"));
+
+    // Missing root record: nothing links to `plan`.
+    let mut broken = late_root_session();
+    broken[1].parent_timestamp = Some("gone".to_string());
+    assert_eq!(verdict_for(broken).last_turn.as_deref(), Some("plan"));
+
+    // Two members claim the parent timestamp, so the link is ambiguous.
+    let mut ambiguous = late_root_session();
+    ambiguous.push(linked(
+        "twin",
+        "agent",
+        "t1",
+        None,
+        OLD - 900.0,
+        OLD - 60.0,
+    ));
+    assert_eq!(verdict_for(ambiguous).last_turn.as_deref(), Some("plan"));
+
+    // A cycle never reaches the root.
+    let mut cyclic = late_root_session();
+    cyclic[1].parent_timestamp = Some("t3".to_string());
+    cyclic.push(linked(
+        "c",
+        "agent",
+        "t3",
+        Some("t2"),
+        OLD - 90.0,
+        OLD - 60.0,
+    ));
+    assert_eq!(verdict_for(cyclic).last_turn.as_deref(), Some("plan"));
+
+    // A numbered follow-up also has role `root`, but its parent rules it out.
+    let mut numbered = late_root_session();
+    numbered.push(linked(
+        "one",
+        "agent",
+        "t3",
+        Some("t2"),
+        OLD - 5.0,
+        OLD + 5.0,
+    ));
+    assert_eq!(verdict_for(numbered).last_turn.as_deref(), Some("one"));
+}
+
+#[test]
+fn late_root_yields_with_missing_or_tied_starts() {
+    let mut missing = late_root_session();
+    missing[0].started_at = None;
+    missing[1].started_at = None;
+    assert_eq!(verdict_for(missing).last_turn.as_deref(), Some("esc"));
+
+    let mut tied = late_root_session();
+    tied[0].started_at = Some(OLD - 300.0);
+    assert_eq!(verdict_for(tied).last_turn.as_deref(), Some("esc"));
+}
+
+#[test]
+fn an_older_generation_does_not_move_the_newer_root_aside() {
+    // Same session name, two generations; only the older one has a follow-up.
+    let mut members = late_root_session();
+    members.push(linked("next", "agent", "t9", None, OLD + 10.0, OLD + 20.0));
+    assert_eq!(verdict_for(members).last_turn.as_deref(), Some("next"));
+}
+
+#[test]
+fn live_root_still_owns_the_bead() {
+    let mut members = late_root_session();
+    members[0].lifecycle = "running".to_string();
+    members[0].process_live = true;
+    members[0].ended_at = None;
+    let verdict = verdict_for(members);
+    assert_eq!(verdict.state, "owned");
+    assert_eq!(verdict.owner.as_deref(), Some("plan"));
+}
+
+#[test]
+fn stood_down_recovery_is_never_the_last_turn() {
+    let stood_down = |parent: &str| StrandedWorkMemberFactsWire {
+        strand_stood_down: true,
+        ..linked("skip", "agent", "t5", Some(parent), OLD + 50.0, OLD + 60.0)
+    };
+    let mut members = late_root_session();
+    members[1].declared_bead_action = Some("keep".to_string());
+    members.push(stood_down("t2"));
+    let verdict = verdict_for(members);
+    assert_eq!(verdict.last_turn.as_deref(), Some("esc"));
+    assert_eq!(verdict.reason.as_deref(), Some("kept"));
+
+    // It is not the descendant that moves a root aside either.
+    let verdict = verdict_for(vec![
+        linked("plan", "agent", "t1", None, OLD - 900.0, OLD),
+        stood_down("t1"),
+    ]);
+    assert_eq!(verdict.last_turn.as_deref(), Some("plan"));
+
+    // A child that landed is still the cause when only the skip is newer.
+    let mut landed = bead("dev-3w.1.2", "phase");
+    landed.members = vec![
+        linked("plan", "agent", "t1", None, OLD - 900.0, OLD),
+        stood_down("t1"),
+    ];
+    let mut child = context_bead("child", "epic", "closed", "dev-3w.1.2");
+    child.closed_at = Some(OLD + 30.0);
+    let verdict = reduce(landed, vec![child]);
+    assert_eq!(verdict.reason.as_deref(), Some("child_landed"));
+}

@@ -7,11 +7,16 @@ use super::index_wire::{
     AgentArtifactIndexUpdateWire, AGENT_ARTIFACT_INDEX_SCHEMA_VERSION,
     DEFAULT_HIDDEN_TERMINAL_HOT_ROWS,
 };
+use super::observation::{
+    begin_index_write, observe_artifact_dir, run_after_observe_hook,
+    shared_row_scan_options, store_observed, ObservationStamp, ObservedRecord,
+};
 use super::output_variables::{
     canonical_output_variable_json, output_variable_scalar_text,
 };
 use super::placeholders;
 use super::record_summary::{MarkerSignatures, RecordSummary};
+use super::selection::pending_refresh_row_from_sql;
 use super::storage::{
     open_index, open_index_for_rebuild, open_index_with_busy_timeout,
     resolve_index_artifact_dir, AGENT_ARTIFACT_INDEX_WAL_SIZE_LIMIT_BYTES,
@@ -21,16 +26,14 @@ use super::terminalization::{
     clear_terminalization_cursors, run_terminalization_pass,
     TerminalizationWitnesses,
 };
-use crate::agent_scan::scanner::{
-    scan_agent_artifact_dir, scan_agent_artifacts,
-};
+use crate::agent_scan::scanner::scan_agent_artifacts_observed;
 use crate::agent_scan::wire::{
     decode_agent_artifact_record_json, AgentArtifactRecordWire,
     AgentArtifactScanOptionsWire,
 };
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub(super) const ABANDONED_DONE_OUTCOME: &str = "abandoned";
@@ -42,17 +45,41 @@ pub fn rebuild_agent_artifact_index(
     options: AgentArtifactScanOptionsWire,
 ) -> Result<AgentArtifactIndexUpdateWire, String> {
     let mut conn = open_index_for_rebuild(index_path)?;
-    let snapshot = scan_agent_artifacts(projects_root, options);
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    // Each directory is stamped before the walk reads it. Stamping the
+    // finished snapshot instead would sign files the scan never saw.
+    let mut stamps: BTreeMap<String, ObservationStamp> = BTreeMap::new();
+    let snapshot = scan_agent_artifacts_observed(
+        projects_root,
+        shared_row_scan_options(&options),
+        |artifact_dir| {
+            stamps.insert(
+                artifact_dir.to_string_lossy().into_owned(),
+                ObservationStamp::take(artifact_dir),
+            );
+        },
+    );
+    run_after_observe_hook(projects_root);
+    let tx = begin_index_write(&conn)?;
+    let late_records =
+        observe_rows_missed_by_walk(&tx, projects_root, &stamps, &options)?;
     reset_agent_artifact_index_cursor(&tx)?;
     tx.execute("DELETE FROM agent_artifacts", [])
         .map_err(|e| e.to_string())?;
     clear_terminalization_cursors(&tx)?;
 
     let mut rows_indexed = 0u64;
-    for record in &snapshot.records {
-        upsert_record(&tx, projects_root, record)?;
-        rows_indexed += 1;
+    let walked_records = snapshot.records.into_iter().filter_map(|record| {
+        let stamp = stamps.remove(&record.artifact_dir)?;
+        Some(ObservedRecord {
+            projects_root: projects_root.to_path_buf(),
+            record,
+            stamp,
+        })
+    });
+    for mut observed in walked_records.chain(late_records) {
+        if store_observed(&tx, &mut observed, &options)? {
+            rows_indexed += 1;
+        }
     }
     tx.commit().map_err(|e| e.to_string())?;
     let retention = enforce_hidden_terminal_retention(
@@ -73,6 +100,43 @@ pub fn rebuild_agent_artifact_index(
     })
 }
 
+/// Observe in-scope rows whose directory the rebuild's walk never visited.
+///
+/// A runner can create its directory and store its row after the walk passed
+/// that point. The table reset would drop the row and nothing would put it
+/// back until the runner's next marker write.
+fn observe_rows_missed_by_walk(
+    conn: &Connection,
+    projects_root: &Path,
+    walked: &BTreeMap<String, ObservationStamp>,
+    options: &AgentArtifactScanOptionsWire,
+) -> Result<Vec<ObservedRecord>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT artifact_dir FROM agent_artifacts WHERE projects_root = ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let indexed_dirs = stmt
+        .query_map([projects_root.to_string_lossy().as_ref()], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(indexed_dirs
+        .iter()
+        .filter(|artifact_dir| !walked.contains_key(*artifact_dir))
+        .filter_map(|artifact_dir| {
+            observe_artifact_dir(
+                projects_root,
+                Path::new(artifact_dir),
+                options,
+            )
+        })
+        .filter(|observed| !walked.contains_key(&observed.record.artifact_dir))
+        .collect())
+}
+
 /// Upsert one artifact directory row by reparsing its marker files.
 pub fn upsert_agent_artifact_index_row(
     index_path: &Path,
@@ -80,34 +144,25 @@ pub fn upsert_agent_artifact_index_row(
     artifact_dir: &Path,
     options: AgentArtifactScanOptionsWire,
 ) -> Result<AgentArtifactIndexUpdateWire, String> {
-    let mut conn = open_index(index_path)?;
-    let Some(record) =
-        scan_agent_artifact_dir(projects_root, artifact_dir, &options)
-    else {
-        return Ok(AgentArtifactIndexUpdateWire {
-            schema_version: AGENT_ARTIFACT_INDEX_SCHEMA_VERSION,
-            index_path: index_path.to_string_lossy().into_owned(),
-            projects_root: projects_root.to_string_lossy().into_owned(),
-            rows_indexed: 0,
-            rows_deleted: 0,
-            rows_skipped: 1,
-            hidden_terminal_rows_retained: 0,
-            hidden_terminal_rows_pruned: 0,
-            ..AgentArtifactIndexUpdateWire::default()
-        });
-    };
-
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-    upsert_record(&tx, projects_root, &record)?;
-    tx.commit().map_err(|e| e.to_string())?;
+    let conn = open_index(index_path)?;
+    let stored =
+        match observe_artifact_dir(projects_root, artifact_dir, &options) {
+            Some(mut observed) => {
+                let tx = begin_index_write(&conn)?;
+                let stored = store_observed(&tx, &mut observed, &options)?;
+                tx.commit().map_err(|e| e.to_string())?;
+                stored
+            }
+            None => false,
+        };
 
     Ok(AgentArtifactIndexUpdateWire {
         schema_version: AGENT_ARTIFACT_INDEX_SCHEMA_VERSION,
         index_path: index_path.to_string_lossy().into_owned(),
         projects_root: projects_root.to_string_lossy().into_owned(),
-        rows_indexed: 1,
+        rows_indexed: stored as u64,
         rows_deleted: 0,
-        rows_skipped: 0,
+        rows_skipped: !stored as u64,
         hidden_terminal_rows_retained: 0,
         hidden_terminal_rows_pruned: 0,
         ..AgentArtifactIndexUpdateWire::default()
@@ -132,10 +187,10 @@ pub fn delete_agent_artifact_index_row_with_busy_timeout(
     artifact_dir: &Path,
     busy_timeout: Duration,
 ) -> Result<AgentArtifactIndexUpdateWire, String> {
-    let mut conn = open_index_with_busy_timeout(index_path, busy_timeout)?;
+    let conn = open_index_with_busy_timeout(index_path, busy_timeout)?;
     let artifact_dir =
         resolve_index_artifact_dir(&conn, &artifact_dir.to_string_lossy())?;
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let tx = begin_index_write(&conn)?;
     tx.execute(
         "DELETE FROM agent_output_variables WHERE artifact_dir = ?1",
         [artifact_dir.as_str()],
@@ -300,7 +355,7 @@ pub(super) fn enforce_hidden_terminal_retention(
     if plan.pruned_dirs.is_empty() {
         return Ok(plan);
     }
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let tx = begin_index_write(conn)?;
     delete_agent_artifact_projection_rows(&tx, &plan.pruned_dirs)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(HiddenTerminalRetentionPlan {
@@ -528,73 +583,92 @@ pub(super) fn delete_agent_artifact_projection_rows(
 pub(super) fn repair_abandoned_agent_artifact_index_rows(
     conn: &mut Connection,
 ) -> Result<u64, String> {
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-    let updates: Vec<(String, AgentArtifactRecordWire)> = {
-        let mut stmt = tx
-            .prepare(
-                "SELECT projects_root, hidden, cl_name, record_json \
-                 FROM agent_artifacts \
-                 WHERE has_done_marker = 1 \
-                   AND done_outcome = ?1",
-            )
-            .map_err(|e| e.to_string())?;
-        let mut rows = stmt
-            .query([ABANDONED_DONE_OUTCOME])
-            .map_err(|e| e.to_string())?;
-        let mut updates = Vec::new();
-        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            let projects_root: String =
-                row.get(0).map_err(|e| e.to_string())?;
-            let row_hidden: i64 = row.get(1).map_err(|e| e.to_string())?;
-            let row_cl_name: Option<String> =
-                row.get(2).map_err(|e| e.to_string())?;
-            let record_json: String = row.get(3).map_err(|e| e.to_string())?;
-            let Ok(mut record) =
-                decode_agent_artifact_record_json(&record_json)
-            else {
-                continue;
-            };
-            if record
-                .done
-                .as_ref()
-                .and_then(|done| done.outcome.as_deref())
-                .is_none_or(|outcome| outcome != ABANDONED_DONE_OUTCOME)
-            {
-                continue;
-            }
-            let meta_cl_name = record
-                .agent_meta
-                .as_ref()
-                .and_then(|meta| meta.cl_name.clone())
-                .filter(|name| !name.is_empty());
-            let mut changed = row_hidden == 0
-                || (meta_cl_name.is_some()
-                    && cl_name_is_unknownish(row_cl_name.as_deref()));
-            if let Some(done) = record.done.as_mut() {
-                if !done.hidden {
-                    done.hidden = true;
-                    changed = true;
-                }
-                if let Some(cl_name) = meta_cl_name {
-                    if cl_name_is_unknownish(done.cl_name.as_deref()) {
-                        done.cl_name = Some(cl_name);
-                        changed = true;
-                    }
-                }
-            }
-            if changed {
-                updates.push((projects_root, record));
-            }
-        }
-        updates
-    };
-
-    let repaired = updates.len() as u64;
-    for (projects_root, record) in updates {
-        upsert_record(&tx, Path::new(&projects_root), &record)?;
+    if select_abandoned_row_repairs(conn)?.is_empty() {
+        return Ok(0);
+    }
+    let tx = begin_index_write(conn)?;
+    let updates = select_abandoned_row_repairs(&tx)?;
+    for observed in &updates {
+        upsert_record(&tx, observed)?;
     }
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(repaired)
+    Ok(updates.len() as u64)
+}
+
+/// Abandoned rows whose stored JSON needs hiding or a better CL name.
+///
+/// Nothing is scanned, so each update keeps the signatures and `indexed_at`
+/// its row already has. New ones would claim the disk had been read.
+fn select_abandoned_row_repairs(
+    conn: &Connection,
+) -> Result<Vec<ObservedRecord>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT artifact_dir, projects_root, \
+             agent_meta_sig, done_sig, running_sig, waiting_sig, \
+             pending_question_sig, workflow_state_sig, plan_path_sig, \
+             prompt_steps_sig, macros_sig, \
+             hidden, cl_name, record_json, indexed_at \
+             FROM agent_artifacts \
+             WHERE has_done_marker = 1 \
+               AND done_outcome = ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query([ABANDONED_DONE_OUTCOME])
+        .map_err(|e| e.to_string())?;
+    let mut updates = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let stored = pending_refresh_row_from_sql(row)?;
+        let row_hidden: i64 = row.get(11).map_err(|e| e.to_string())?;
+        let row_cl_name: Option<String> =
+            row.get(12).map_err(|e| e.to_string())?;
+        let record_json: String = row.get(13).map_err(|e| e.to_string())?;
+        let indexed_at: String = row.get(14).map_err(|e| e.to_string())?;
+        let Ok(mut record) = decode_agent_artifact_record_json(&record_json)
+        else {
+            continue;
+        };
+        if record
+            .done
+            .as_ref()
+            .and_then(|done| done.outcome.as_deref())
+            .is_none_or(|outcome| outcome != ABANDONED_DONE_OUTCOME)
+        {
+            continue;
+        }
+        let meta_cl_name = record
+            .agent_meta
+            .as_ref()
+            .and_then(|meta| meta.cl_name.clone())
+            .filter(|name| !name.is_empty());
+        let mut changed = row_hidden == 0
+            || (meta_cl_name.is_some()
+                && cl_name_is_unknownish(row_cl_name.as_deref()));
+        if let Some(done) = record.done.as_mut() {
+            if !done.hidden {
+                done.hidden = true;
+                changed = true;
+            }
+            if let Some(cl_name) = meta_cl_name {
+                if cl_name_is_unknownish(done.cl_name.as_deref()) {
+                    done.cl_name = Some(cl_name);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            updates.push(ObservedRecord {
+                projects_root: PathBuf::from(stored.row_projects_root),
+                record,
+                stamp: ObservationStamp {
+                    signatures: stored.stored,
+                    observed_at: indexed_at,
+                },
+            });
+        }
+    }
+    Ok(updates)
 }
 
 pub(crate) fn cl_name_is_unknownish(cl_name: Option<&str>) -> bool {
@@ -603,13 +677,22 @@ pub(crate) fn cl_name_is_unknownish(cl_name: Option<&str>) -> bool {
         .unwrap_or(true)
 }
 
+/// Write one row exactly as observed.
+///
+/// The signatures and `indexed_at` come from the observation, never from the
+/// disk or clock at write time: see [`super::observation`]. Scanned records
+/// go through [`store_observed`], which first checks they are still current.
 pub(super) fn upsert_record(
     conn: &Connection,
-    projects_root: &Path,
-    record: &AgentArtifactRecordWire,
+    observed: &ObservedRecord,
 ) -> Result<(), String> {
+    let ObservedRecord {
+        projects_root,
+        record,
+        stamp,
+    } = observed;
+    let signatures = &stamp.signatures;
     let summary = RecordSummary::from_record(record);
-    let signatures = MarkerSignatures::from_artifact_dir(&record.artifact_dir);
     let done_outcome = record
         .done
         .as_ref()
@@ -621,7 +704,7 @@ pub(super) fn upsert_record(
         &record.artifact_dir,
         &summary.status,
         summary.hidden,
-        &signatures,
+        signatures,
         &record_json,
     )?;
     let change_seq = if content_changed {
@@ -653,7 +736,7 @@ pub(super) fn upsert_record(
             ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30,
             ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40,
             ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51, ?52,
-            CURRENT_TIMESTAMP
+            ?53
         )
         ON CONFLICT(artifact_dir) DO UPDATE SET
             projects_root = excluded.projects_root,
@@ -708,7 +791,7 @@ pub(super) fn upsert_record(
             change_seq = CASE WHEN ?51 IS NULL
                 THEN agent_artifacts.change_seq ELSE ?51 END,
             launch_bead_id = excluded.launch_bead_id,
-            indexed_at = CURRENT_TIMESTAMP
+            indexed_at = excluded.indexed_at
         "#,
         ),
         params![
@@ -764,6 +847,7 @@ pub(super) fn upsert_record(
             summary.lookup_session,
             change_seq,
             summary.launch_bead_id,
+            stamp.observed_at,
         ],
     )
     .map_err(|e| e.to_string())?;

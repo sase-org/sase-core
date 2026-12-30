@@ -7,6 +7,7 @@ use super::lineage::{
     DismissalReconcileCandidate, IndexedLineageRow,
     MAX_RELATED_ARTIFACT_QUERY_ITERATIONS,
 };
+use super::observation::begin_index_write;
 use super::record_index_sql_statements;
 use super::record_summary::RecordSummary;
 use super::selection::{
@@ -48,10 +49,10 @@ pub fn replace_agent_artifact_index_dismissed_agents_with_force(
     force: bool,
 ) -> Result<AgentArtifactIndexUpdateWire, String> {
     let mut sql_statements = 0u64;
-    let mut conn = open_index(index_path)?;
+    let conn = open_index(index_path)?;
     let desired: BTreeSet<AgentCleanupIdentityWire> =
         dismissed.iter().cloned().collect();
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let tx = begin_index_write(&conn)?;
     sql_statements += 1;
     let current = load_dismissed_identity_set(&tx)?;
     let changed = current != desired;
@@ -119,7 +120,7 @@ pub fn reconcile_agent_artifact_index_dismissed_agent_session_members(
     index_path: &Path,
     dry_run: bool,
 ) -> Result<AgentArtifactIndexDismissalReconcileWire, String> {
-    let mut conn = open_index(index_path)?;
+    let conn = open_index(index_path)?;
     let mut sql_statements = 0u64;
     let dismissed =
         DismissedIndex::from_identities(load_dismissed_identity_set(&conn)?);
@@ -179,7 +180,7 @@ pub fn reconcile_agent_artifact_index_dismissed_agent_session_members(
         return Ok(report);
     }
 
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let tx = begin_index_write(&conn)?;
     sql_statements += 1;
     sql_statements += insert_dismissed_identities(&tx, additions.iter())?;
     tx.commit().map_err(|e| e.to_string())?;

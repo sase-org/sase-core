@@ -1,5 +1,6 @@
 use super::super::dismissal::insert_dismissed_identities;
 use super::super::maintenance::upsert_record;
+use super::super::observation::{ObservationStamp, ObservedRecord};
 use super::super::storage::open_index;
 use super::super::*;
 use super::support::{
@@ -8,11 +9,12 @@ use super::support::{
 };
 use crate::agent_cleanup::AgentCleanupIdentityWire;
 use crate::agent_scan::wire::{
-    AgentArtifactRecordShapeWire, AgentArtifactScanOptionsWire,
+    AgentArtifactRecordShapeWire, AgentArtifactRecordWire,
+    AgentArtifactScanOptionsWire,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
 #[test]
@@ -596,6 +598,15 @@ fn dismissed_replace_diffs_instead_of_rewriting_the_table() {
     assert_eq!(forced.rows_deleted, 1_000);
 }
 
+/// Wrap a fabricated record that has no directory behind it.
+fn unscanned(record: AgentArtifactRecordWire) -> ObservedRecord {
+    ObservedRecord {
+        projects_root: PathBuf::from("/proj"),
+        stamp: ObservationStamp::take(Path::new(&record.artifact_dir)),
+        record,
+    }
+}
+
 #[test]
 fn dismissal_reconcile_is_set_based_on_large_fixture() {
     let tmp = tempdir().unwrap();
@@ -605,8 +616,12 @@ fn dismissal_reconcile_is_set_based_on_large_fixture() {
     let root_ts = "20260515120000";
     upsert_record(
         &tx,
-        Path::new("/proj"),
-        &fixture_dead_agent_session_record(root_ts, "fam", None, Some("fam")),
+        &unscanned(fixture_dead_agent_session_record(
+            root_ts,
+            "fam",
+            None,
+            Some("fam"),
+        )),
     )
     .unwrap();
     let member_count = 10_000usize;
@@ -614,13 +629,12 @@ fn dismissal_reconcile_is_set_based_on_large_fixture() {
         let timestamp = format!("20260516{i:06}");
         upsert_record(
             &tx,
-            Path::new("/proj"),
-            &fixture_dead_agent_session_record(
+            &unscanned(fixture_dead_agent_session_record(
                 &timestamp,
                 &format!("fam--{i}"),
                 Some(root_ts),
                 Some("fam"),
-            ),
+            )),
         )
         .unwrap();
     }

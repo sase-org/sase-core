@@ -246,6 +246,12 @@ pub struct DoneMarkerWire {
     /// Name of the chain predecessor that set `STOP`, when recorded.
     #[serde(default)]
     pub stopped_by: Option<String>,
+    /// `true` for an automatic strand recovery that ended before it ran
+    /// because its bead no longer needed it. The marker keeps `outcome:
+    /// "completed"` so waits on the member resolve, but the run has no
+    /// transcript and is never a session's last turn.
+    #[serde(default)]
+    pub strand_stood_down: bool,
     /// Project-scoped import journal key for transaction-gated history.
     #[serde(default)]
     pub imported_transaction_key: Option<String>,

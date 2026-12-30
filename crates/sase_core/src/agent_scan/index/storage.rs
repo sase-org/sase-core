@@ -30,7 +30,33 @@ pub const AGENT_ARTIFACT_INDEX_WAL_SIZE_LIMIT_BYTES: u64 = 67_108_864;
 pub(super) const GATE_TURN_INDEX_COLUMN: &str = "gate_turn_id";
 
 pub(super) fn open_index(index_path: &Path) -> Result<Connection, String> {
-    open_index_with_busy_timeout(index_path, DEFAULT_INDEX_BUSY_TIMEOUT)
+    open_index_with_busy_timeout(index_path, default_busy_timeout())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_BUSY_TIMEOUT: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Shorten [`open_index`]'s contention window while `body` runs.
+#[cfg(test)]
+pub(super) fn with_index_busy_timeout<T>(
+    timeout: Duration,
+    body: impl FnOnce() -> T,
+) -> T {
+    TEST_BUSY_TIMEOUT.with(|cell| cell.set(Some(timeout)));
+    let result = body();
+    TEST_BUSY_TIMEOUT.with(|cell| cell.set(None));
+    result
+}
+
+fn default_busy_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(timeout) = TEST_BUSY_TIMEOUT.with(|cell| cell.get()) {
+        return timeout;
+    }
+    DEFAULT_INDEX_BUSY_TIMEOUT
 }
 
 pub(super) fn open_index_with_busy_timeout(

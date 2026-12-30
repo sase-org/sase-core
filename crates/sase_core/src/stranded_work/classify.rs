@@ -89,8 +89,9 @@ fn member_recency(member: &StrandedWorkMemberFactsWire) -> f64 {
 ///
 /// A session root mirrors its final member's done marker with the same
 /// `finished_at`, so ties on `ended_at` are expected. The root always starts
-/// before its successors, so the later-started member is the real last turn
-/// and a mirrored root can never outrank the member it mirrors.
+/// before its successors, so the later-started member is the real last turn.
+/// A root whose own marker ends up later than its last member's is handled
+/// before this ordering applies: see [`root_steps_aside`].
 fn cmp_member_recency(
     left: &StrandedWorkMemberFactsWire,
     right: &StrandedWorkMemberFactsWire,
@@ -105,24 +106,103 @@ fn cmp_member_recency(
         .then_with(|| left.name.cmp(&right.name))
 }
 
-/// Newest member by the single member-ordering rule, so shuffled input still
-/// reduces identically.
+fn is_agent_turn(member: &StrandedWorkMemberFactsWire) -> bool {
+    normalize_field(&member.turn_kind) == "agent"
+}
+
+/// Trimmed link value; blank becomes absent. Links compare exactly.
+fn link_value(value: &Option<String>) -> Option<&str> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+/// A finished session root: role `root`, no parent, and a terminal
+/// lifecycle.
+fn is_finished_root(member: &StrandedWorkMemberFactsWire) -> bool {
+    normalize_optional(&member.role).as_deref() == Some("root")
+        && link_value(&member.parent_timestamp).is_none()
+        && !is_non_terminal_lifecycle(&normalize_field(&member.lifecycle))
+}
+
+/// Whether `member`'s recorded parent chain leads to `root` inside one
+/// session. A missing, ambiguous, or cyclic link proves nothing.
+fn descends_from_root(
+    member: &StrandedWorkMemberFactsWire,
+    root: &StrandedWorkMemberFactsWire,
+    members: &[StrandedWorkMemberFactsWire],
+) -> bool {
+    let Some(session) = link_value(&root.session) else {
+        return false;
+    };
+    if link_value(&member.session) != Some(session) {
+        return false;
+    }
+    let mut current = member;
+    let mut seen = BTreeSet::new();
+    while let Some(parent) = link_value(&current.parent_timestamp) {
+        if !seen.insert(parent) {
+            return false;
+        }
+        let mut matches = members.iter().filter(|candidate| {
+            link_value(&candidate.session) == Some(session)
+                && link_value(&candidate.artifact_timestamp) == Some(parent)
+        });
+        let Some(next) = matches.next() else {
+            return false;
+        };
+        if matches.next().is_some() {
+            return false;
+        }
+        if std::ptr::eq(next, root) {
+            return true;
+        }
+        current = next;
+    }
+    false
+}
+
+/// Whether a finished root yields to a later member of its own generation.
+///
+/// A root's done marker can be stamped after its last member finished, so its
+/// `ended_at` does not say that it ran last. The parent chain does.
+fn root_steps_aside(
+    member: &StrandedWorkMemberFactsWire,
+    members: &[StrandedWorkMemberFactsWire],
+    yields_to: fn(&StrandedWorkMemberFactsWire) -> bool,
+) -> bool {
+    is_finished_root(member)
+        && members.iter().any(|other| {
+            !other.strand_stood_down
+                && yields_to(other)
+                && descends_from_root(other, member, members)
+        })
+}
+
+/// Newest member that ran, by the single member-ordering rule, so shuffled
+/// input still reduces identically. A finished root yields to any linked
+/// member, so it cannot hide a failed monitor or gate follow-up.
 fn newest_member(
     members: &[StrandedWorkMemberFactsWire],
 ) -> Option<&StrandedWorkMemberFactsWire> {
     members
         .iter()
+        .filter(|member| !member.strand_stood_down)
+        .filter(|member| !root_steps_aside(member, members, |_| true))
         .max_by(|left, right| cmp_member_recency(left, right))
 }
 
-/// Newest member whose turn kind is `agent`, by the single member-ordering
-/// rule.
+/// Newest member that ran and whose turn kind is `agent`, by the single
+/// member-ordering rule. A finished root yields only to a linked agent turn:
+/// with just a gate or monitor after it, the root is the last agent.
 fn newest_agent_member(
     members: &[StrandedWorkMemberFactsWire],
 ) -> Option<&StrandedWorkMemberFactsWire> {
     members
         .iter()
-        .filter(|member| normalize_field(&member.turn_kind) == "agent")
+        .filter(|member| !member.strand_stood_down && is_agent_turn(member))
+        .filter(|member| !root_steps_aside(member, members, is_agent_turn))
         .max_by(|left, right| cmp_member_recency(left, right))
 }
 
@@ -328,7 +408,8 @@ fn is_child_landed(
         }
         let landed_at = child.closed_at.unwrap_or(f64::NEG_INFINITY);
         let newer_agent = bead.members.iter().any(|member| {
-            normalize_field(&member.turn_kind) == "agent"
+            !member.strand_stood_down
+                && is_agent_turn(member)
                 && member_recency(member) > landed_at
         });
         if !newer_agent {

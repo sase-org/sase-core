@@ -9,17 +9,17 @@ use super::index_wire::{
     AgentArtifactCandidateFieldWire, AgentArtifactCandidateFilterWire,
     AgentArtifactIndexFreshnessWire, AgentArtifactIndexQueryWire,
 };
-use super::maintenance::{
-    delete_agent_artifact_projection_rows, upsert_record,
+use super::maintenance::delete_agent_artifact_projection_rows;
+use super::observation::{
+    begin_index_write, narrow_record_for_caller, observe_artifact_dir,
+    store_observed, ObservedRecord, UnwrittenRepairs,
 };
 use super::placeholders;
 use super::record_summary::{MarkerSignatures, RecordSummary};
 use crate::agent_cleanup::AgentCleanupIdentityWire;
 use crate::agent_runtime::is_real_monitor_member_record;
 use crate::agent_scan::context::ClanGenerationKey;
-use crate::agent_scan::scanner::{
-    project_allowed_by_filter, scan_agent_artifact_dir,
-};
+use crate::agent_scan::scanner::project_allowed_by_filter;
 use crate::agent_scan::wire::{
     decode_agent_artifact_record_json, AgentArtifactRecordWire,
     AgentArtifactScanOptionsWire, AgentArtifactScanStatsWire,
@@ -33,15 +33,22 @@ use std::path::PathBuf;
 pub(super) const TERMINAL_WORKFLOW_STATUSES: &[&str] =
     &["completed", "failed", "cancelled", "noop"];
 
+/// One selected row: decoded from the index, or read again from disk.
+enum ResolvedRow {
+    Indexed(Box<AgentArtifactRecordWire>),
+    Rescanned(Box<ObservedRecord>),
+}
+
 pub(super) fn select_records(
     conn: &Connection,
     query: SelectRecordsQuery,
     stats: &mut AgentArtifactScanStatsWire,
+    unwritten: &mut UnwrittenRepairs,
     by_dir: &mut BTreeMap<String, AgentArtifactRecordWire>,
-    options: &AgentArtifactScanOptionsWire,
     project_filter: Option<&BTreeSet<String>>,
     clan_keys: Option<&mut BTreeSet<ClanGenerationKey>>,
 ) -> Result<(), String> {
+    let options = query.options;
     let pending =
         if query.candidate_filter.is_some() || query.agents_list_projection {
             select_pending_rows_for_candidate_filter(
@@ -55,12 +62,10 @@ pub(super) fn select_records(
     // writing. All filesystem and signature work happens outside any
     // transaction; the write phase below applies the collected repairs
     // and removals inside one transaction per pass.
-    let mut resolved: Vec<(String, AgentArtifactRecordWire)> =
+    let mut resolved: Vec<(String, ResolvedRow)> =
         Vec::with_capacity(pending.len());
-    // `repairs` holds the write-phase upsert inputs as indexes into
-    // `resolved`, so the refreshed record is never cloned.
-    let mut repairs: Vec<(PathBuf, usize)> = Vec::new();
-    let mut missing = Vec::new();
+    let mut has_repairs = false;
+    let mut missing: Vec<(PathBuf, String)> = Vec::new();
     for row in pending {
         let PendingRow {
             artifact_dir,
@@ -73,7 +78,7 @@ pub(super) fn select_records(
                 match decode_agent_artifact_record_json(&record_json) {
                     Ok(record) => {
                         stats.record_json_decoded += 1;
-                        record
+                        ResolvedRow::Indexed(Box::new(record))
                     }
                     Err(_) => {
                         stats.json_decode_errors += 1;
@@ -89,7 +94,7 @@ pub(super) fn select_records(
                     match decode_agent_artifact_record_json(&record_json) {
                         Ok(record) => {
                             stats.record_json_decoded += 1;
-                            record
+                            ResolvedRow::Indexed(Box::new(record))
                         }
                         Err(_) => {
                             stats.json_decode_errors += 1;
@@ -99,18 +104,17 @@ pub(super) fn select_records(
                 } else {
                     let projects_root = PathBuf::from(&row_projects_root);
                     let scanned_dir = PathBuf::from(&artifact_dir);
-                    match scan_agent_artifact_dir(
+                    match observe_artifact_dir(
                         &projects_root,
                         &scanned_dir,
                         options,
                     ) {
-                        Some(refreshed) => {
-                            stats.rows_repaired += 1;
-                            repairs.push((projects_root, resolved.len()));
-                            refreshed
+                        Some(observed) => {
+                            has_repairs = true;
+                            ResolvedRow::Rescanned(Box::new(observed))
                         }
                         None => {
-                            missing.push(artifact_dir);
+                            missing.push((projects_root, artifact_dir));
                             continue;
                         }
                     }
@@ -121,22 +125,54 @@ pub(super) fn select_records(
     }
     // Write phase: one transaction per pass. Repairs stay best-effort:
     // persisting the refreshed record lets the next query see fresh
-    // data without re-doing the rescan, and upsert failure is
-    // non-fatal — the refreshed record is still returned below.
-    if query.freshness == AgentArtifactIndexFreshnessWire::Revalidate
-        && (!repairs.is_empty() || !missing.is_empty())
-    {
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        for (projects_root, index) in &repairs {
-            let _ = upsert_record(&tx, projects_root, &resolved[*index].1);
+    // data without re-doing the rescan, and a busy lock or a failed upsert
+    // is non-fatal — the refreshed record is still returned below.
+    // Removals are not best-effort.
+    let tx = if !missing.is_empty() {
+        Some(begin_index_write(conn)?)
+    } else if has_repairs {
+        unwritten.begin_repair_write(conn)?
+    } else {
+        None
+    };
+    if let Some(tx) = tx {
+        let mut gone: Vec<String> = Vec::new();
+        for (artifact_dir, row) in &mut resolved {
+            let ResolvedRow::Rescanned(observed) = row else {
+                continue;
+            };
+            match store_observed(&tx, observed, options) {
+                Ok(true) => stats.rows_repaired += 1,
+                Ok(false) => gone.push(artifact_dir.clone()),
+                Err(_) => unwritten.records.push((**observed).clone()),
+            }
         }
-        if !missing.is_empty() {
-            stats.rows_removed += missing.len() as u64;
-            delete_agent_artifact_projection_rows(&tx, &missing)?;
+        resolved.retain(|(artifact_dir, _)| !gone.contains(artifact_dir));
+        // A directory that is back belongs in the index and the result.
+        for (projects_root, artifact_dir) in missing {
+            let path = PathBuf::from(&artifact_dir);
+            let restored = observe_artifact_dir(&projects_root, &path, options);
+            if let Some(mut observed) = restored {
+                if store_observed(&tx, &mut observed, options)? {
+                    stats.rows_repaired += 1;
+                    resolved.push((
+                        artifact_dir,
+                        ResolvedRow::Rescanned(Box::new(observed)),
+                    ));
+                    continue;
+                }
+            }
+            gone.push(artifact_dir);
         }
+        stats.rows_removed += gone.len() as u64;
+        delete_agent_artifact_projection_rows(&tx, &gone)?;
         tx.commit().map_err(|e| e.to_string())?;
     }
-    for (artifact_dir, record) in resolved {
+    for (artifact_dir, row) in resolved {
+        let (mut record, rescanned) = match row {
+            ResolvedRow::Indexed(record) => (*record, false),
+            ResolvedRow::Rescanned(observed) => (observed.record, true),
+        };
         if !project_allowed_by_filter(&record.project_name, project_filter) {
             continue;
         }
@@ -147,10 +183,104 @@ pub(super) fn select_records(
             query.include_hidden,
             query.only_monitors,
         )? {
+            if rescanned {
+                narrow_record_for_caller(&mut record, options);
+            }
             by_dir.insert(artifact_dir, record);
         }
     }
     Ok(())
+}
+
+/// Apply repairs the index could not store to an uncached query result.
+///
+/// Refresh passes run before the SQL name and session filter. When their
+/// batch could not be stored, SQL still filters on the old columns, so a run
+/// that just took its session name would be missed and one that just left it
+/// would be returned.
+pub(super) fn apply_unwritten_repairs(
+    conn: &Connection,
+    query: &AgentArtifactIndexQueryWire,
+    options: &AgentArtifactScanOptionsWire,
+    project_filter: Option<&BTreeSet<String>>,
+    unwritten: UnwrittenRepairs,
+    mut clan_keys: Option<&mut BTreeSet<ClanGenerationKey>>,
+    by_dir: &mut BTreeMap<String, AgentArtifactRecordWire>,
+) -> Result<(), String> {
+    let filter = query.candidate_filter.as_ref();
+    let filter_uses_machine = filter.is_some_and(candidate_filter_uses_machine);
+    for observed in unwritten.records {
+        let mut record = observed.record;
+        let artifact_dir = record.artifact_dir.clone();
+        if !project_allowed_by_filter(&record.project_name, project_filter) {
+            continue;
+        }
+        let candidate = IndexedCandidateRow::from_record(&record);
+        if !candidate_matches_query_filter(&candidate, filter) {
+            // Machine queries also return relatives that do not match.
+            if !filter_uses_machine {
+                by_dir.remove(&artifact_dir);
+            }
+            continue;
+        }
+        if by_dir.contains_key(&artifact_dir)
+            || !record_fits_query(conn, &record, query, by_dir)?
+        {
+            continue;
+        }
+        collect_candidate_clan_key(&candidate, clan_keys.as_deref_mut());
+        if candidate_kept_for_hydration(
+            &candidate,
+            query.agents_list_projection,
+        ) {
+            narrow_record_for_caller(&mut record, options);
+            by_dir.insert(artifact_dir, record);
+        }
+    }
+    Ok(())
+}
+
+/// Whether any tier the query asked for selects `record` and has room.
+fn record_fits_query(
+    conn: &Connection,
+    record: &AgentArtifactRecordWire,
+    query: &AgentArtifactIndexQueryWire,
+    by_dir: &BTreeMap<String, AgentArtifactRecordWire>,
+) -> Result<bool, String> {
+    let has_room =
+        |limit: Option<u32>, in_tier: fn(&AgentArtifactRecordWire) -> bool| {
+            limit.is_none_or(|limit| {
+                by_dir.values().filter(|other| in_tier(other)).count()
+                    < limit as usize
+            })
+        };
+    let tiers = [
+        (
+            query.include_active
+                && has_room(query.active_limit, record_is_active),
+            RecordSelection::Active,
+        ),
+        (
+            query.include_recent_completed
+                && has_room(query.recent_completed_limit, record_is_completed),
+            RecordSelection::Completed,
+        ),
+        (query.include_full_history, RecordSelection::Visible),
+    ];
+    for (open, selection) in tiers {
+        if open
+            && record_matches_selection(
+                conn,
+                record,
+                selection,
+                query.include_hidden,
+                query.only_monitors,
+            )?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn select_pending_rows_for_query(
@@ -361,7 +491,8 @@ pub(super) enum RecordSelection {
     Visible,
 }
 
-pub(super) struct SelectRecordsQuery {
+pub(super) struct SelectRecordsQuery<'a> {
+    pub(super) options: &'a AgentArtifactScanOptionsWire,
     pub(super) where_sql: String,
     pub(super) limit: Option<u32>,
     pub(super) selection: RecordSelection,
@@ -412,6 +543,31 @@ pub(super) struct IndexedCandidateRow {
 }
 
 impl IndexedCandidateRow {
+    /// The candidate columns this record would have once stored.
+    fn from_record(record: &AgentArtifactRecordWire) -> Self {
+        let summary = RecordSummary::from_record(record);
+        Self {
+            artifact_dir: record.artifact_dir.clone(),
+            project_name: record.project_name.clone(),
+            agent_type: summary.agent_type,
+            cl_name: summary.cl_name,
+            model: summary.model,
+            llm_provider: summary.llm_provider,
+            source_machine: summary.source_machine,
+            imported_owner_machine: summary.imported_owner_machine,
+            workflow_dir_name: record.workflow_dir_name.clone(),
+            has_done_marker: record.has_done_marker,
+            has_running_marker: record.running.is_some(),
+            has_workflow_state: record.workflow_state.is_some(),
+            agent_clan: summary.agent_clan,
+            agent_clan_generation: summary.agent_clan_generation,
+            agent_session: summary.agent_session,
+            agent_name: summary.agent_name,
+            launch_bead_id: summary.launch_bead_id,
+            selection: CandidateSelection::Visible,
+        }
+    }
+
     pub(super) fn scalar_values(
         &self,
         field: AgentArtifactCandidateFieldWire,

@@ -19,6 +19,7 @@ mod lookup_identity;
 mod lookup_recovery;
 mod maintenance;
 mod named_selection;
+mod observation;
 mod output_variables;
 mod query;
 mod query_cache;

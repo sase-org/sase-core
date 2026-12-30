@@ -3,14 +3,14 @@ use super::index_wire::{
     AgentAliasHistoryQueryWire, AgentAliasHistoryWire, AgentAliasRunWire,
     AgentArtifactIndexFreshnessWire, AGENT_ALIAS_HISTORY_WIRE_SCHEMA_VERSION,
 };
-use super::maintenance::upsert_record;
+use super::observation::{
+    observe_artifact_dir, store_observed, UnwrittenRepairs,
+};
 use super::placeholders;
 use super::record_summary::MarkerSignatures;
 use super::selection::{pending_refresh_row_from_sql, PendingRefreshRow};
 use super::storage::{open_index, open_index_read_only};
-use crate::agent_scan::scanner::{
-    scan_agent_artifact_dir, select_raw_prompt_path,
-};
+use crate::agent_scan::scanner::select_raw_prompt_path;
 use crate::agent_scan::wire::{
     decode_agent_artifact_record_json, AgentArtifactScanOptionsWire,
     AgentMetaWire,
@@ -99,6 +99,7 @@ pub(super) fn refresh_alias_history_candidates(
     }
 
     let options = AgentArtifactScanOptionsWire::default();
+    let mut repairs = Vec::new();
     for row in pending {
         let current = MarkerSignatures::from_artifact_dir(&row.artifact_dir);
         if row.stored == current {
@@ -106,15 +107,22 @@ pub(super) fn refresh_alias_history_candidates(
         }
         let projects_root = PathBuf::from(&row.row_projects_root);
         let artifact_dir = PathBuf::from(&row.artifact_dir);
-        if let Some(refreshed) =
-            scan_agent_artifact_dir(&projects_root, &artifact_dir, &options)
-        {
-            if let Ok(tx) = conn.unchecked_transaction() {
-                if upsert_record(&tx, &projects_root, &refreshed).is_ok() {
-                    let _ = tx.commit();
-                }
-            }
+        repairs.extend(observe_artifact_dir(
+            &projects_root,
+            &artifact_dir,
+            &options,
+        ));
+    }
+    if repairs.is_empty() {
+        return Ok(());
+    }
+    // Best-effort: with the lock busy, the history answers from stored rows.
+    let mut unwritten = UnwrittenRepairs::default();
+    if let Ok(Some(tx)) = unwritten.begin_repair_write(conn) {
+        for observed in &mut repairs {
+            let _ = store_observed(&tx, observed, &options);
         }
+        let _ = tx.commit();
     }
     Ok(())
 }

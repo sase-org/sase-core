@@ -1,6 +1,8 @@
 use super::index_wire::AgentArtifactIndexQueryWire;
-use super::maintenance::{
-    delete_agent_artifact_projection_rows, upsert_record,
+use super::maintenance::delete_agent_artifact_projection_rows;
+use super::observation::{
+    begin_index_write, observe_artifact_dir, still_missing_dirs,
+    store_observed, ObservedRecord, UnwrittenRepairs,
 };
 use super::placeholders;
 use super::record_summary::MarkerSignatures;
@@ -9,11 +11,11 @@ use super::selection::{
     PendingRefreshRow,
 };
 use crate::agent_scan::scanner::{
-    list_agent_artifact_dirs, project_filter_for_scan, scan_agent_artifact_dir,
+    list_agent_artifact_dirs, project_filter_for_scan,
 };
 use crate::agent_scan::wire::{
-    is_supported_workflow_dir, AgentArtifactRecordWire,
-    AgentArtifactScanOptionsWire, AgentArtifactScanStatsWire,
+    is_supported_workflow_dir, AgentArtifactScanOptionsWire,
+    AgentArtifactScanStatsWire,
 };
 use chrono::{TimeZone, Utc};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
@@ -194,11 +196,17 @@ fn workflow_in_reconcile_scope(
     }
 }
 
+/// Bring the index in line with the artifact tree inside the walked scope.
+///
+/// Deletions and discoveries must be stored or the call fails. A batch of
+/// repairs alone is best-effort: when the write lock stays busy, the fresh
+/// records are left in `unwritten` for the query to use.
 pub(super) fn reconcile_source_directories(
     conn: &Connection,
     projects_root: &Path,
     options: &AgentArtifactScanOptionsWire,
     stats: &mut AgentArtifactScanStatsWire,
+    unwritten: &mut UnwrittenRepairs,
 ) -> Result<(), String> {
     let discovery_options = discovery_scan_options(options);
     let project_filter =
@@ -231,14 +239,11 @@ pub(super) fn reconcile_source_directories(
         .difference(&source_dirs)
         .cloned()
         .collect();
-    if !missing.is_empty() {
-        stats.rows_removed += missing.len() as u64;
-    }
 
     // Scan phase: all filesystem and signature work happens outside any
     // transaction. The write phase below applies the collected repairs
     // and discoveries inside one transaction per pass.
-    let mut repairs: Vec<(PathBuf, AgentArtifactRecordWire)> = Vec::new();
+    let mut repairs: Vec<ObservedRecord> = Vec::new();
     let mut dirty_dirs = Vec::new();
     for (artifact_dir, indexed_at, workflow_dir_name) in &indexed_rows {
         if !workflow_in_reconcile_scope(workflow_dir_name, &discovery_options) {
@@ -276,47 +281,74 @@ pub(super) fn reconcile_source_directories(
             }
             let row_projects_root = PathBuf::from(&row.row_projects_root);
             let artifact_dir = PathBuf::from(&row.artifact_dir);
-            if let Some(refreshed) = scan_agent_artifact_dir(
+            repairs.extend(observe_artifact_dir(
                 &row_projects_root,
                 &artifact_dir,
                 options,
-            ) {
-                repairs.push((row_projects_root, refreshed));
-                stats.rows_repaired += 1;
-            }
+            ));
         }
     }
 
-    let mut discoveries: Vec<AgentArtifactRecordWire> = Vec::new();
+    let mut discoveries: Vec<ObservedRecord> = Vec::new();
     for artifact_dir in source_dirs.difference(&indexed_dirs) {
-        let path = PathBuf::from(artifact_dir);
-        if let Some(record) =
-            scan_agent_artifact_dir(projects_root, &path, options)
-        {
-            discoveries.push(record);
-            stats.rows_discovered += 1;
-        }
+        discoveries.extend(observe_artifact_dir(
+            projects_root,
+            Path::new(artifact_dir),
+            options,
+        ));
     }
 
-    // Write phase: one transaction per pass. Repairs stay best-effort
-    // (a failed repair must not abort the batch), while a failed
-    // discovery upsert still propagates with `?` as before.
+    // Write phase: one transaction per pass.
     if missing.is_empty() && repairs.is_empty() && discoveries.is_empty() {
         return Ok(());
     }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    if !missing.is_empty() {
-        let missing_dirs: Vec<String> = missing.iter().cloned().collect();
-        delete_agent_artifact_projection_rows(&tx, &missing_dirs)?;
-    }
-    for (row_projects_root, refreshed) in &repairs {
-        let _ = upsert_record(&tx, row_projects_root, refreshed);
-    }
-    for record in &discoveries {
-        upsert_record(&tx, projects_root, record)?;
+    let tx = if missing.is_empty() && discoveries.is_empty() {
+        match unwritten.begin_repair_write(conn)? {
+            Some(tx) => tx,
+            None => {
+                unwritten.records.extend(repairs);
+                return Ok(());
+            }
+        }
+    } else {
+        begin_index_write(conn)?
+    };
+    let missing_dirs = still_missing_dirs(
+        missing
+            .into_iter()
+            .map(|dir| (projects_root.to_path_buf(), dir)),
+        &discovery_options,
+    );
+    stats.rows_removed += missing_dirs.len() as u64;
+    delete_agent_artifact_projection_rows(&tx, &missing_dirs)?;
+    stats.rows_repaired += store_repairs(&tx, repairs, options, unwritten);
+    for mut observed in discoveries {
+        if store_observed(&tx, &mut observed, options)? {
+            stats.rows_discovered += 1;
+        }
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Store repairs under a held write lock, returning how many were stored.
+///
+/// One failed repair must not abort the batch, so it is left in `unwritten`.
+fn store_repairs(
+    conn: &Connection,
+    repairs: Vec<ObservedRecord>,
+    options: &AgentArtifactScanOptionsWire,
+    unwritten: &mut UnwrittenRepairs,
+) -> u64 {
+    let mut stored = 0;
+    for mut observed in repairs {
+        match store_observed(conn, &mut observed, options) {
+            Ok(true) => stored += 1,
+            Ok(false) => {}
+            Err(_) => unwritten.records.push(observed),
+        }
+    }
+    stored
 }
 
 pub(super) fn repair_stale_rows_for_query(
@@ -325,6 +357,7 @@ pub(super) fn repair_stale_rows_for_query(
     options: &AgentArtifactScanOptionsWire,
     project_filter: Option<&BTreeSet<String>>,
     stats: &mut AgentArtifactScanStatsWire,
+    unwritten: &mut UnwrittenRepairs,
 ) -> Result<(), String> {
     let mut clauses: Vec<&str> = Vec::new();
     if !query.include_hidden {
@@ -344,7 +377,7 @@ pub(super) fn repair_stale_rows_for_query(
         format!("WHERE {}", clauses.join(" OR ")),
         project_filter,
     );
-    refresh_stale_rows(conn, &where_sql, options, stats)
+    refresh_stale_rows(conn, &where_sql, options, stats, unwritten)
 }
 
 pub(super) fn refresh_stale_rows(
@@ -352,6 +385,7 @@ pub(super) fn refresh_stale_rows(
     where_sql: &str,
     options: &AgentArtifactScanOptionsWire,
     stats: &mut AgentArtifactScanStatsWire,
+    unwritten: &mut UnwrittenRepairs,
 ) -> Result<(), String> {
     let sql = refresh_stale_rows_sql(where_sql);
     let mut pending: Vec<PendingRefreshRow> = Vec::new();
@@ -366,7 +400,7 @@ pub(super) fn refresh_stale_rows(
     // Scan phase: all filesystem and signature work happens outside
     // any transaction. The write phase below applies the collected
     // repairs and removals inside one transaction per pass.
-    let mut repairs: Vec<(PathBuf, AgentArtifactRecordWire)> = Vec::new();
+    let mut repairs: Vec<ObservedRecord> = Vec::new();
     let mut missing = Vec::new();
     for row in pending {
         stats.marker_signatures_checked += 1;
@@ -376,28 +410,31 @@ pub(super) fn refresh_stale_rows(
         }
         let projects_root = PathBuf::from(&row.row_projects_root);
         let artifact_dir = PathBuf::from(&row.artifact_dir);
-        if let Some(refreshed) =
-            scan_agent_artifact_dir(&projects_root, &artifact_dir, options)
-        {
-            repairs.push((projects_root, refreshed));
-            stats.rows_repaired += 1;
-        } else {
-            missing.push(row.artifact_dir);
+        match observe_artifact_dir(&projects_root, &artifact_dir, options) {
+            Some(observed) => repairs.push(observed),
+            None => missing.push((projects_root, row.artifact_dir)),
         }
     }
     if repairs.is_empty() && missing.is_empty() {
         return Ok(());
     }
-    // Write phase: one transaction per pass. Repairs stay best-effort
-    // (a failed repair must not abort the batch), as before.
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    for (projects_root, refreshed) in &repairs {
-        let _ = upsert_record(&tx, projects_root, refreshed);
-    }
-    if !missing.is_empty() {
-        stats.rows_removed += missing.len() as u64;
-        delete_agent_artifact_projection_rows(&tx, &missing)?;
-    }
+    // Write phase: one transaction per pass. Repairs alone are best-effort;
+    // removals are not.
+    let tx = if missing.is_empty() {
+        match unwritten.begin_repair_write(conn)? {
+            Some(tx) => tx,
+            None => {
+                unwritten.records.extend(repairs);
+                return Ok(());
+            }
+        }
+    } else {
+        begin_index_write(conn)?
+    };
+    stats.rows_repaired += store_repairs(&tx, repairs, options, unwritten);
+    let missing_dirs = still_missing_dirs(missing, options);
+    stats.rows_removed += missing_dirs.len() as u64;
+    delete_agent_artifact_projection_rows(&tx, &missing_dirs)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(())
 }

@@ -10,6 +10,7 @@ mod lineage;
 mod lineage_batch;
 mod lookup;
 mod machine_projection;
+mod observation;
 mod query_cache;
 mod readers;
 mod self_heal;

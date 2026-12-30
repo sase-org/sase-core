@@ -136,10 +136,44 @@ pub fn scan_agent_artifacts(
     )
 }
 
+/// Scan the whole tree, calling `before_visit` on each candidate directory
+/// before anything in it is read.
+///
+/// Capacity-only scans do not report their candidates.
+pub(crate) fn scan_agent_artifacts_observed(
+    projects_root: &Path,
+    options: AgentArtifactScanOptionsWire,
+    before_visit: impl FnMut(&Path),
+) -> AgentArtifactScanWire {
+    scan_agent_artifacts_visiting(
+        projects_root,
+        options,
+        crate::host_liveness::process_is_provably_missing,
+        before_visit,
+    )
+}
+
 fn scan_agent_artifacts_with_process_observation<F>(
     projects_root: &Path,
     options: AgentArtifactScanOptionsWire,
     process_is_missing: F,
+) -> AgentArtifactScanWire
+where
+    F: Fn(i32) -> bool + Copy,
+{
+    scan_agent_artifacts_visiting(
+        projects_root,
+        options,
+        process_is_missing,
+        |_| {},
+    )
+}
+
+fn scan_agent_artifacts_visiting<F>(
+    projects_root: &Path,
+    options: AgentArtifactScanOptionsWire,
+    process_is_missing: F,
+    mut before_visit: impl FnMut(&Path),
 ) -> AgentArtifactScanWire
 where
     F: Fn(i32) -> bool + Copy,
@@ -178,6 +212,7 @@ where
             let mut completed_records = 0u32;
             for candidate in candidates {
                 stats.artifact_dirs_visited += 1;
+                before_visit(&candidate.artifact_dir);
                 let has_done_marker =
                     candidate.artifact_dir.join("done.json").exists();
                 if has_done_marker
@@ -1135,17 +1170,46 @@ pub fn scan_agent_artifact_dir(
     artifact_dir: &Path,
     options: &AgentArtifactScanOptionsWire,
 ) -> Option<AgentArtifactRecordWire> {
+    scan_agent_artifact_dir_observed(
+        projects_root,
+        artifact_dir,
+        options,
+        |_| (),
+    )
+    .map(|(record, ())| record)
+}
+
+/// [`scan_agent_artifact_dir`], calling `before_read` on the resolved
+/// directory before any marker file is read.
+pub(crate) fn scan_agent_artifact_dir_observed<T>(
+    projects_root: &Path,
+    artifact_dir: &Path,
+    options: &AgentArtifactScanOptionsWire,
+    before_read: impl FnOnce(&Path) -> T,
+) -> Option<(AgentArtifactRecordWire, T)> {
     let candidate =
         exact_artifact_candidate(projects_root, artifact_dir, options)?;
+    let observed = before_read(&candidate.artifact_dir);
     let mut stats = AgentArtifactScanStatsWire::default();
-    Some(scan_artifact_dir(
+    let record = scan_artifact_dir(
         &candidate.project_name,
         &candidate.project_dir,
         &candidate.workflow_dir_name,
         &candidate.artifact_dir,
         options,
         &mut stats,
-    ))
+    );
+    Some((record, observed))
+}
+
+/// The directory [`scan_agent_artifact_dir`] would read, without reading it.
+pub(crate) fn resolve_scannable_artifact_dir(
+    projects_root: &Path,
+    artifact_dir: &Path,
+    options: &AgentArtifactScanOptionsWire,
+) -> Option<PathBuf> {
+    exact_artifact_candidate(projects_root, artifact_dir, options)
+        .map(|candidate| candidate.artifact_dir)
 }
 
 fn exact_artifact_candidate(
@@ -2866,6 +2930,7 @@ fn done_marker_from_object(data: &Map<String, Value>) -> DoneMarkerWire {
         hidden: coerce_bool_truthy(data.get("hidden")),
         repeat_stopped: coerce_bool_truthy(data.get("repeat_stopped")),
         stopped_by: coerce_str(data.get("stopped_by")),
+        strand_stood_down: coerce_bool_truthy(data.get("strand_stood_down")),
         imported_transaction_key: coerce_str(
             data.get("imported_transaction_key"),
         ),

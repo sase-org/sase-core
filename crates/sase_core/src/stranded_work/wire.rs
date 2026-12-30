@@ -140,6 +140,24 @@ pub struct StrandedWorkMemberFactsWire {
     pub started_at: Option<f64>,
     #[serde(default)]
     pub ended_at: Option<f64>,
+    /// Session the member belongs to. With `role`, `artifact_timestamp` and
+    /// `parent_timestamp` it links a follow-up to the root it came from.
+    /// Members from older producers omit all four and keep the plain
+    /// recency ordering.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// Recorded session role. Numbered follow-ups are also written as
+    /// `root`, so a real root additionally has no `parent_timestamp`.
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub artifact_timestamp: Option<String>,
+    #[serde(default)]
+    pub parent_timestamp: Option<String>,
+    /// An automatic recovery that ended without running because the bead no
+    /// longer needed it. It is never the turn that stranded a bead.
+    #[serde(default)]
+    pub strand_stood_down: bool,
 }
 
 /// Reducer input: every bead plus the settle grace.

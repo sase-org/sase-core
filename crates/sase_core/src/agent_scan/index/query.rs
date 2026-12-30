@@ -8,6 +8,7 @@ use super::index_wire::{
     DEFAULT_HIDDEN_TERMINAL_HOT_ROWS,
 };
 use super::maintenance::plan_hidden_terminal_retention;
+use super::observation::UnwrittenRepairs;
 use super::output_variables::{
     select_clan_context, select_clan_context_for_keys,
 };
@@ -17,8 +18,9 @@ use super::refresh::{
     source_reconcile_watermark_valid, stamp_source_reconcile_watermark,
 };
 use super::selection::{
-    active_where, completed_where, projection_clan_keys_sink, select_records,
-    visible_where, RecordSelection, SelectRecordsQuery,
+    active_where, apply_unwritten_repairs, completed_where,
+    projection_clan_keys_sink, select_records, visible_where, RecordSelection,
+    SelectRecordsQuery,
 };
 use super::storage::{
     count_table_rows, open_index, open_index_read_only,
@@ -311,6 +313,7 @@ pub(crate) fn query_agent_artifact_index_reusable_for_shape(
     let mut by_dir: BTreeMap<String, AgentArtifactRecordWire> = BTreeMap::new();
     let project_filter = project_filter_for_scan(projects_root, &options);
     let mut source_reconciled = false;
+    let mut unwritten = UnwrittenRepairs::default();
     if query.freshness == AgentArtifactIndexFreshnessWire::Revalidate {
         if query.include_full_history {
             reconcile_source_directories(
@@ -318,19 +321,24 @@ pub(crate) fn query_agent_artifact_index_reusable_for_shape(
                 projects_root,
                 &options,
                 &mut stats,
+                &mut unwritten,
             )?;
             // The watermark claims a full-root source reconcile, so only
             // a walk that covered that scope may stamp it. A scoped walk
             // (the stranded query's `only_workflow_dirs`, for example)
             // reconciles only its workflow scope and must report its
-            // history as incomplete.
+            // history as incomplete. So must a pass whose repairs could not
+            // be stored.
             let covers_all_projects = options.only_projects.is_empty()
                 && (options.include_project_states.is_empty()
                     || options
                         .include_project_states
                         .iter()
                         .any(|state| state == "all"));
-            if covers_all_projects && options.only_workflow_dirs.is_empty() {
+            if covers_all_projects
+                && options.only_workflow_dirs.is_empty()
+                && unwritten.is_complete()
+            {
                 stamp_source_reconcile_watermark(&conn, projects_root)?;
                 source_reconciled = true;
             }
@@ -341,6 +349,7 @@ pub(crate) fn query_agent_artifact_index_reusable_for_shape(
             &options,
             project_filter.as_ref(),
             &mut stats,
+            &mut unwritten,
         )?;
     } else if query.include_full_history {
         source_reconciled =
@@ -352,7 +361,9 @@ pub(crate) fn query_agent_artifact_index_reusable_for_shape(
     // Reuse validation would need to hash every matching payload plus prove
     // membership against that same pushdown set, so keep these reads on the
     // uncached candidate path instead of walking the whole project history.
-    let cacheable = !should_use_windowed_candidate_query(&query)
+    // Results that rest on unstored repairs are never cached either.
+    let cacheable = unwritten.is_complete()
+        && !should_use_windowed_candidate_query(&query)
         && session_name_pushdown_predicate(query.candidate_filter.as_ref())
             .is_none();
     let cache_identity = query_cache::QueryIdentity {
@@ -392,6 +403,7 @@ pub(crate) fn query_agent_artifact_index_reusable_for_shape(
             select_records(
                 &conn,
                 SelectRecordsQuery {
+                    options: &options,
                     where_sql: active_where(
                         query.include_hidden,
                         project_filter.as_ref(),
@@ -405,8 +417,8 @@ pub(crate) fn query_agent_artifact_index_reusable_for_shape(
                     agents_list_projection: query.agents_list_projection,
                 },
                 &mut stats,
+                &mut unwritten,
                 &mut by_dir,
-                &options,
                 project_filter.as_ref(),
                 projection_clan_keys_sink(&query, &mut projection_clan_keys),
             )?;
@@ -416,6 +428,7 @@ pub(crate) fn query_agent_artifact_index_reusable_for_shape(
             select_records(
                 &conn,
                 SelectRecordsQuery {
+                    options: &options,
                     where_sql: completed_where(
                         query.include_hidden,
                         project_filter.as_ref(),
@@ -429,8 +442,8 @@ pub(crate) fn query_agent_artifact_index_reusable_for_shape(
                     agents_list_projection: query.agents_list_projection,
                 },
                 &mut stats,
+                &mut unwritten,
                 &mut by_dir,
-                &options,
                 project_filter.as_ref(),
                 projection_clan_keys_sink(&query, &mut projection_clan_keys),
             )?;
@@ -440,6 +453,7 @@ pub(crate) fn query_agent_artifact_index_reusable_for_shape(
             select_records(
                 &conn,
                 SelectRecordsQuery {
+                    options: &options,
                     where_sql: visible_where(
                         query.include_hidden,
                         project_filter.as_ref(),
@@ -453,14 +467,26 @@ pub(crate) fn query_agent_artifact_index_reusable_for_shape(
                     agents_list_projection: query.agents_list_projection,
                 },
                 &mut stats,
+                &mut unwritten,
                 &mut by_dir,
-                &options,
                 project_filter.as_ref(),
                 projection_clan_keys_sink(&query, &mut projection_clan_keys),
             )?;
         }
         None
     };
+    let repairs_stored = unwritten.is_complete();
+    if !cache_hit && !repairs_stored {
+        apply_unwritten_repairs(
+            &conn,
+            &query,
+            &options,
+            project_filter.as_ref(),
+            unwritten,
+            projection_clan_keys_sink(&query, &mut projection_clan_keys),
+            &mut by_dir,
+        )?;
+    }
 
     let mut fresh_records: Vec<AgentArtifactRecordWire> =
         by_dir.into_values().collect();
@@ -487,6 +513,7 @@ pub(crate) fn query_agent_artifact_index_reusable_for_shape(
         } else {
             let records = std::sync::Arc::new(fresh_records);
             let generation = if cacheable
+                && repairs_stored
                 && stats.json_decode_errors == 0
                 && stats.os_errors == 0
                 && stats.rows_repaired == 0
