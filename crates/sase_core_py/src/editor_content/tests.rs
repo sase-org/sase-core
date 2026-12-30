@@ -745,7 +745,7 @@ fn analyze_sase_block_binding_round_trips_fixtures() {
 
         let malformed = json_value_to_py(
             py,
-            &block_request("#research_swarm:bar(baz)", macros),
+            &block_request("#research_swarm:bar(baz)", macros.clone()),
         )
         .unwrap();
         let malformed = analyze
@@ -762,6 +762,94 @@ fn analyze_sase_block_binding_round_trips_fixtures() {
             codes.iter().any(|code| code == "malformed_macro_call"),
             "{codes:?}"
         );
+
+        let mut undeclared_macros = macros;
+        undeclared_macros.push(assist_entry(
+            "three_phase",
+            &[],
+            false,
+            Vec::new(),
+        ));
+        let mut undeclared =
+            block_request("#three_phase", undeclared_macros.clone());
+        undeclared["macro_bodies"] =
+            json!({"three_phase": "Step 1\n---\nStep 2\n---\nStep 3"});
+        let undeclared = json_value_to_py(py, &undeclared).unwrap();
+        let undeclared = analyze
+            .call1((undeclared.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        let undeclared = py_to_json_value(&undeclared).unwrap();
+        let undeclared_codes = undeclared["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["code"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            undeclared_codes
+                .iter()
+                .any(|c| c == "missing_task_dispatch"),
+            "{undeclared_codes:?}"
+        );
+
+        let script_if = json_value_to_py(
+            py,
+            &block_request(
+                "%if::\n```bash\nexit 1\n```\nFix it.",
+                undeclared_macros.clone(),
+            ),
+        )
+        .unwrap();
+        let script_if = analyze
+            .call1((script_if.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        let script_if = py_to_json_value(&script_if).unwrap();
+        let script_if_codes = script_if["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["code"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            script_if_codes
+                .iter()
+                .any(|c| c == "unsupported_if_directive"),
+            "{script_if_codes:?}"
+        );
+
+        let proc_req = json_value_to_py(
+            py,
+            &block_request(
+                "%proc(bash=\"echo hi\")",
+                undeclared_macros.clone(),
+            ),
+        )
+        .unwrap();
+        let proc_res = analyze
+            .call1((proc_req.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        let proc_res = py_to_json_value(&proc_res).unwrap();
+        let proc_codes = proc_res["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["code"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            proc_codes.iter().any(|c| c == "unsupported_proc_directive"),
+            "{proc_codes:?}"
+        );
+
+        let static_if = json_value_to_py(
+            py,
+            &block_request("%if(should_run=true)\nFix it.", undeclared_macros),
+        )
+        .unwrap();
+        let static_if = analyze
+            .call1((static_if.bind(py).downcast::<PyDict>().unwrap(),))
+            .unwrap();
+        let static_if = py_to_json_value(&static_if).unwrap();
+        assert_eq!(static_if["diagnostics"], json!([]));
     });
 }
 

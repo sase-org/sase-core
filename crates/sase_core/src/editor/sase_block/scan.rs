@@ -7,6 +7,7 @@
 use regex::Regex;
 use std::sync::OnceLock;
 
+use crate::agent_launch::launch_directive_ignored_ranges;
 use crate::editor::alternation::{
     scan_alternations_with_ignored, AlternationScanWire,
 };
@@ -71,12 +72,14 @@ pub fn scan_sase_block(text: &str) -> SaseBlockScanWire {
     let literal_zones = prompt_literal_zone_ranges(text);
     let mut ignored = literal_zones.clone();
     ignored.extend(jinja_tag_ranges(text));
+    let mut directive_ignored = launch_directive_ignored_ranges(text);
+    directive_ignored.extend(jinja_tag_ranges(text));
 
     let (segment_spans, separator_spans) = block_segments(text);
     let mut calls = collect_calls(text, &ignored);
     clip_payloads(text, &mut calls);
 
-    let mut directives = collect_directives(text, &ignored);
+    let mut directives = collect_directives(text, &directive_ignored);
     let mut project_refs =
         collect_project_refs(text, &document, &segment_spans, &ignored, &calls);
     mark_nested(&calls, &mut directives, &mut project_refs);

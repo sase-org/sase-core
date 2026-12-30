@@ -38,10 +38,36 @@ fn catalogs() -> SaseBlockCatalogsWire {
             worker_entry("custom_work", &[WORK_TASK_TAG]),
             worker_entry("bob", &[]),
             ordinary_entry("review", true),
+            ordinary_entry("three_phase", false),
+            ordinary_entry("three_phase_wrapper", false),
+            ordinary_entry("fork_macro", false),
+            ordinary_entry("fenced_dash", false),
+            ordinary_entry("guarded_macro", false),
+            ordinary_entry("proc_macro", false),
+            ordinary_entry("static_if_macro", false),
             swarm_without_dispatch("stale_swarm"),
             enum_entry("typed"),
         ],
-        ..Default::default()
+        macro_bodies: [
+            (
+                "research_swarm",
+                "%id:s.a %clan:s\nPart 1\n---\n%id:s.final %wait:s.a\n%if(should_run={{ plan }})\nPart 2",
+            ),
+            (
+                "three_phase",
+                "Draft a plan for {{ ticket }}.\n---\n%wait\nImplement {{ ticket }}.\n---\n%wait\nReview {{ ticket }}.",
+            ),
+            ("three_phase_wrapper", "Intro.\n#three_phase(login)"),
+            ("fork_macro", "%{%m:opus | %m:sonnet} Fix it."),
+            ("fenced_dash", "Example:\n```markdown\nA\n---\nB\n```\nDone."),
+            ("guarded_macro", "%if::\n```bash\nexit 1\n```\nFix it."),
+            ("proc_macro", "%proc(bash=\"echo hi\")"),
+            ("static_if_macro", "%if(should_run={{ flag }})\nFix it."),
+            ("stale_swarm", "Single step body with stale swarm tag."),
+        ]
+        .into_iter()
+        .map(|(name, body)| (name.to_string(), body.to_string()))
+        .collect(),
     }
 }
 
@@ -374,9 +400,109 @@ fn ordinary_macro_keeps_required_args() {
 }
 
 #[test]
-fn stale_swarm_fails_before_direct_work() {
-    let analysis = analyze("#stale_swarm");
-    assert!(has_code(&analysis, "missing_task_dispatch"));
+fn undeclared_macro_swarm_uses_macro_bodies_not_swarm_tag() {
+    let three_phase = analyze("#three_phase(login)");
+    assert!(has_code(&three_phase, "missing_task_dispatch"));
+
+    let wrapped = analyze("#three_phase_wrapper");
+    assert!(has_code(&wrapped, "missing_task_dispatch"));
+
+    let forked = analyze("#fork_macro");
+    assert!(has_code(&forked, "missing_task_dispatch"));
+
+    // A declared swarm with a multi-step body stays valid.
+    let declared = analyze("#research_swarm");
+    assert!(!has_code(&declared, "missing_task_dispatch"));
+
+    // A stale `swarm` tag on a single-step body does not trigger the error.
+    let tagged_single = analyze("#stale_swarm:prompt");
+    assert!(!has_code(&tagged_single, "missing_task_dispatch"));
+
+    // A fenced `---` inside a macro body is not a multi-step swarm.
+    let fenced = analyze("#fenced_dash");
+    assert!(!has_code(&fenced, "missing_task_dispatch"));
+}
+
+#[test]
+fn script_if_and_proc_directives_are_errors_while_static_if_is_legal() {
+    for text in [
+        "%if::\n```bash\nexit 1\n```\nFix it.",
+        "%if::\n\n```python\nraise SystemExit(1)\n```\nFix it.",
+        "%if::\nNot a fence",
+        "%if(should_run=true)::\n```bash\nexit 1\n```\nFix it.",
+        "%if(bash=\"exit 1\")\nFix it.",
+        "%if(\"exit 1\")\nFix it.",
+        "%if()\nFix it.",
+        "%if:foo\nFix it.",
+        "%if+\nFix it.",
+    ] {
+        let analysis = analyze(text);
+        assert!(
+            has_code(&analysis, "unsupported_if_directive"),
+            "expected unsupported_if_directive for {text:?}, got {:?}",
+            codes(&analysis)
+        );
+    }
+
+    // The range for `%if::` with a fence stops at the fence, not trailing prose.
+    let fenced_if = analyze("%if::\n```bash\nexit 1\n```\nFix it.");
+    let diag = fenced_if
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "unsupported_if_directive")
+        .expect("unsupported_if_directive");
+    assert_eq!(diag.range.start.line, 0);
+    assert!(diag.range.end.line <= 4, "{:?}", diag.range);
+
+    for text in [
+        "%proc(bash=\"echo hi\")",
+        "%proc(\"echo hi\")",
+        "%proc::\n```bash\necho hi\n```\nFix it.",
+        "%proc(timeout=30)::\n```bash\necho hi\n```",
+        "%proc:foo",
+        "%proc+",
+    ] {
+        let analysis = analyze(text);
+        assert!(
+            has_code(&analysis, "unsupported_proc_directive"),
+            "expected unsupported_proc_directive for {text:?}, got {:?}",
+            codes(&analysis)
+        );
+    }
+
+    // Static `%if(should_run=...)`, fenced/inline decoys, and bare prose stay legal.
+    for text in [
+        "%if(should_run=true)\nFix it.",
+        "%if(should_run=false)\nFix it.",
+        "%if(should_run={{ flag }})\nFix it.",
+        "%if is plain text",
+        "stop un-admitted %if/%proc units",
+        "Fix %proc timeout handling",
+        "Regarding %proc: check logs",
+        "```\n%if::\n%proc(bash=\"echo hi\")\n```\nFix it.",
+        "Write `%if::` and `%proc(bash=\"echo hi\")` in docs.",
+    ] {
+        let analysis = analyze(text);
+        assert!(
+            !has_code(&analysis, "unsupported_if_directive")
+                && !has_code(&analysis, "unsupported_proc_directive"),
+            "unexpected error for {text:?}: {:?}",
+            codes(&analysis)
+        );
+    }
+
+    // Macro bodies carrying `%if::` or `%proc` are also refused; static `%if` is not.
+    assert!(has_code(
+        &analyze("#guarded_macro"),
+        "unsupported_if_directive"
+    ));
+    assert!(has_code(
+        &analyze("#proc_macro"),
+        "unsupported_proc_directive"
+    ));
+    let static_macro = analyze("#static_if_macro");
+    assert!(!has_code(&static_macro, "unsupported_if_directive"));
+    assert!(!has_code(&static_macro, "unsupported_proc_directive"));
 }
 
 #[test]

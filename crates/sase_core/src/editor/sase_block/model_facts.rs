@@ -8,13 +8,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::editor::exclusion::jinja_tag_ranges;
 
+use super::analyze::{is_directive_like_typed_token, is_static_if_directive};
 use super::scan::scan_sase_block;
 use super::wire::{SaseBlockDirectiveWire, SaseBlockScanWire};
 
 const MODEL_DIRECTIVE: &str = "model";
 const JINJA_STATEMENT: &str = "{%";
 
-/// How one called macro affects the model of the workers it launches.
+/// How one called macro affects the workers it launches.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct MacroModelFacts {
     /// Some body on the call path holds a model directive.
@@ -26,13 +27,26 @@ pub(super) struct MacroModelFacts {
     pub certain_setters: usize,
     /// A later segment of the expansion is certain to receive two models.
     pub member_conflict: bool,
+    /// The body, or a body it calls, expands to more than one step or fans out.
+    pub multi_step: bool,
+    /// The body, or a body it calls, carries an unsupported `%if` directive
+    /// (such as a `%if::` script guard).
+    pub has_script_if: bool,
+    /// The body, or a body it calls, carries a `%proc` directive.
+    pub has_proc: bool,
 }
 
-/// One macro body, reduced to what decides its model facts.
+/// One macro body, reduced to what decides its model and shape facts.
 struct BodyScan {
     segments: Vec<BodySegment>,
     /// The body may emit fewer directives than its source shows.
     conditional: bool,
+    /// The body directly has more than one non-blank step or top-level fan-out.
+    multi_step: bool,
+    /// The body directly carries a non-static `%if` directive.
+    has_script_if: bool,
+    /// The body directly carries a `%proc` directive.
+    has_proc: bool,
 }
 
 #[derive(Default)]
@@ -109,7 +123,12 @@ fn resolve<'a>(
     if !active.insert(name) {
         return MacroModelFacts::default();
     }
-    let mut facts = MacroModelFacts::default();
+    let mut facts = MacroModelFacts {
+        multi_step: scan.multi_step,
+        has_script_if: scan.has_script_if,
+        has_proc: scan.has_proc,
+        ..MacroModelFacts::default()
+    };
     for (index, segment) in scan.segments.iter().enumerate() {
         let mut setters = segment.model_directives;
         facts.sets_model |= setters > 0;
@@ -117,6 +136,9 @@ fn resolve<'a>(
             let called = resolve(call, scans, active, settled);
             facts.sets_model |= called.sets_model;
             facts.member_conflict |= called.member_conflict;
+            facts.multi_step |= called.multi_step;
+            facts.has_script_if |= called.has_script_if;
+            facts.has_proc |= called.has_proc;
             setters = setters.saturating_add(called.certain_setters);
         }
         if index == 0 {
@@ -135,7 +157,8 @@ fn resolve<'a>(
 }
 
 fn scan_body(body: &str) -> BodyScan {
-    let scanned = scan_sase_block(&blank_jinja_statements(body));
+    let blanked = blank_jinja_statements(body);
+    let scanned = scan_sase_block(&blanked);
     let mut segments = scanned
         .segments
         .iter()
@@ -147,8 +170,37 @@ fn scan_body(body: &str) -> BodyScan {
             .iter()
             .position(|segment| segment.start <= start && start < segment.end)
     };
+    let mut has_script_if = false;
+    let mut has_proc = false;
     for directive in &scanned.directives {
-        if directive.nested || !is_model_directive(directive) {
+        if directive.nested {
+            continue;
+        }
+        if directive.canonical_name == "proc"
+            && is_directive_like_typed_token(
+                &blanked,
+                directive.start,
+                &directive.raw_name,
+            )
+        {
+            has_proc = true;
+        } else if directive.canonical_name == "if"
+            && is_directive_like_typed_token(
+                &blanked,
+                directive.start,
+                &directive.raw_name,
+            )
+            && !is_static_if_directive(
+                &blanked,
+                directive.start,
+                &directive.raw_name,
+                &directive.args,
+                directive.is_open,
+            )
+        {
+            has_script_if = true;
+        }
+        if !is_model_directive(directive) {
             continue;
         }
         if let Some(index) = segment_at(directive.start) {
@@ -160,9 +212,25 @@ fn scan_body(body: &str) -> BodyScan {
             segments[index].calls.push(call.name.clone());
         }
     }
+    let non_blank_segments = scanned
+        .segments
+        .iter()
+        .filter(|segment| {
+            blanked
+                .get(segment.start..segment.end)
+                .is_some_and(|text| !text.trim().is_empty())
+        })
+        .count();
+    let has_fan_out = scanned
+        .alternations
+        .iter()
+        .any(|record| record.depth == 0 && !record.separators.is_empty());
     BodyScan {
         segments: drop_blank_leading_segments(body, &scanned, segments),
         conditional: is_conditional(body, &scanned),
+        multi_step: non_blank_segments > 1 || has_fan_out,
+        has_script_if,
+        has_proc,
     }
 }
 

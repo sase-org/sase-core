@@ -4,12 +4,14 @@ use crate::editor::diagnostics::{
     macro_arg_value_unresolvable, validate_macro_call_args,
 };
 use crate::editor::macro_args::{
-    MacroArgSyntax, ParsedMacroArg, ParsedMacroArgName, ParsedMacroCall,
+    find_matching_paren_for_args, MacroArgSyntax, ParsedMacroArg,
+    ParsedMacroArgName, ParsedMacroCall,
 };
 use crate::editor::token::DocumentSnapshot;
 use crate::editor::wire::{
-    DiagnosticSeverity, EditorDiagnostic, MacroAssistEntry,
+    DiagnosticSeverity, EditorDiagnostic, EditorRange, MacroAssistEntry,
 };
+use crate::fenced_code::{scan_directive_owned_fences, CodeDirectiveScanWire};
 use crate::macro_catalog::TaskDispatchWire;
 use crate::macro_input_types::parse_bool_input;
 use crate::project_tag::{
@@ -29,7 +31,6 @@ use super::wire::{
 const PLANNING_MARKERS: &[&str] = &["plan", "tale", "epic", "if_so_plan"];
 const BOB_WORKFLOW: &str = "bob";
 const WORK_TASK_TAG: &str = "work_task_bead";
-const SWARM_TAG: &str = "swarm";
 const IDENTITY_DIRECTIVES: &[&str] = &["id", "clan"];
 const MODEL_DIRECTIVES: &[&str] = &["model"];
 
@@ -86,10 +87,11 @@ pub fn analyze_sase_block(
         &mut diagnostics,
         &document,
         &macros,
+        &model_facts,
         &catalogs.macros,
         has_catalog,
     );
-    push_directive_diagnostics(&mut diagnostics, &directives);
+    push_directive_diagnostics(&mut diagnostics, &document, text, &directives);
     push_owner_diagnostics(&mut diagnostics, &macros);
     if !conditional {
         push_model_diagnostics(
@@ -580,13 +582,14 @@ fn push_macro_diagnostics(
     diagnostics: &mut Vec<EditorDiagnostic>,
     document: &DocumentSnapshot,
     macros: &[SaseBlockResolvedMacroWire],
+    model_facts: &[MacroModelFacts],
     catalog: &[MacroAssistEntry],
     has_catalog: bool,
 ) {
     if !has_catalog {
         return;
     }
-    for macro_call in macros {
+    for (macro_call, facts) in macros.iter().zip(model_facts) {
         let known = PLANNING_MARKERS.contains(&macro_call.name.as_str())
             || macro_call.resolved_name.is_some();
         if !known {
@@ -603,15 +606,35 @@ fn push_macro_diagnostics(
         else {
             continue;
         };
-        if entry.tags.iter().any(|tag| tag == SWARM_TAG)
-            && entry.task_dispatch.is_none()
-        {
+        if facts.multi_step && entry.task_dispatch.is_none() {
             diagnostics.push(EditorDiagnostic::new(
                 macro_call.range,
                 DiagnosticSeverity::Error,
                 "missing_task_dispatch",
                 format!(
-                    "Macro `{}` is tagged as a swarm but has no `task_dispatch` declaration. Direct work cannot be selected until the declaration is restored.",
+                    "Macro `{}` expands to more than one agent but has no `task_dispatch` declaration. Use a declared swarm or add `task_dispatch` before running it in a SASE block.",
+                    macro_call.name
+                ),
+            ));
+        }
+        if facts.has_script_if {
+            diagnostics.push(EditorDiagnostic::new(
+                macro_call.range,
+                DiagnosticSeverity::Error,
+                "unsupported_if_directive",
+                format!(
+                    "Macro `{}` uses a `%if::` script guard, which is not supported in a SASE block. Use `%if(should_run=...)` for static omission or run it through `sase run`.",
+                    macro_call.name
+                ),
+            ));
+        }
+        if facts.has_proc {
+            diagnostics.push(EditorDiagnostic::new(
+                macro_call.range,
+                DiagnosticSeverity::Error,
+                "unsupported_proc_directive",
+                format!(
+                    "Macro `{}` uses `%proc`, which is not supported in a SASE block. Run commands inside an agent prompt or use `sase run` instead.",
                     macro_call.name
                 ),
             ));
@@ -700,10 +723,129 @@ fn parsed_call(call: &SaseBlockResolvedMacroWire) -> ParsedMacroCall {
     }
 }
 
+/// Whether a `%if` or `%proc` token has directive-like punctuation rather
+/// than appearing as bare prose (such as `"%if is plain text"` or
+/// `"stop un-admitted %if/%proc units"`).
+pub(super) fn is_directive_like_typed_token(
+    text: &str,
+    start: usize,
+    raw_name: &str,
+) -> bool {
+    let suffix_start = start + 1 + raw_name.len();
+    let Some(after_name) = text.get(suffix_start..) else {
+        return false;
+    };
+    after_name.starts_with('(')
+        || after_name.starts_with('+')
+        || after_name.starts_with("::")
+        || (after_name.starts_with(':')
+            && after_name[1..]
+                .chars()
+                .next()
+                .is_some_and(|ch| !ch.is_whitespace()))
+}
+
+/// Whether a `%if` directive uses the legal static `%if(should_run=...)`
+/// form rather than a script guard (`%if::`) or another unsupported form.
+pub(super) fn is_static_if_directive(
+    text: &str,
+    start: usize,
+    raw_name: &str,
+    args: &[SaseBlockArgWire],
+    is_open: bool,
+) -> bool {
+    let suffix_start = start + 1 + raw_name.len();
+    let Some(after_name) = text.get(suffix_start..) else {
+        return false;
+    };
+    if !after_name.starts_with('(') {
+        return false;
+    }
+    if is_open {
+        return args.is_empty()
+            || args
+                .iter()
+                .all(|arg| arg.name.as_deref() == Some("should_run"));
+    }
+    let Some(close_idx) = find_matching_paren_for_args(text, suffix_start)
+    else {
+        return false;
+    };
+    if text
+        .get(close_idx + 1..)
+        .is_some_and(|tail| tail.starts_with(':'))
+    {
+        return false;
+    }
+    args.len() == 1 && args[0].name.as_deref() == Some("should_run")
+}
+
+fn typed_directive_range(
+    document: &DocumentSnapshot,
+    text: &str,
+    directive: &SaseBlockResolvedDirectiveWire,
+    owned_fences: &CodeDirectiveScanWire,
+) -> EditorRange {
+    if let Some(owned) = owned_fences.directives.iter().find(|entry| {
+        entry.name == directive.canonical_name
+            && entry.span[0] <= directive.start
+            && directive.start < entry.span[1]
+    }) {
+        if let Some(range) =
+            document.byte_range_to_range(owned.span[0], owned.span[1])
+        {
+            return range;
+        }
+    }
+    let suffix_start = directive.start + 1 + directive.raw_name.len();
+    if let Some(after_name) = text.get(suffix_start..) {
+        if after_name.starts_with("::") {
+            if let Some(range) =
+                document.byte_range_to_range(directive.start, suffix_start + 2)
+            {
+                return range;
+            }
+        } else if after_name.starts_with('(') {
+            if let Some(close_idx) =
+                find_matching_paren_for_args(text, suffix_start)
+            {
+                let end = if text
+                    .get(close_idx + 1..)
+                    .is_some_and(|tail| tail.starts_with("::"))
+                {
+                    close_idx + 3
+                } else {
+                    close_idx + 1
+                };
+                if let Some(range) =
+                    document.byte_range_to_range(directive.start, end)
+                {
+                    return range;
+                }
+            }
+        }
+    }
+    directive.range
+}
+
 fn push_directive_diagnostics(
     diagnostics: &mut Vec<EditorDiagnostic>,
+    document: &DocumentSnapshot,
+    text: &str,
     directives: &[SaseBlockResolvedDirectiveWire],
 ) {
+    let needs_fence_scan = directives.iter().any(|directive| {
+        matches!(directive.canonical_name.as_str(), "if" | "proc")
+    });
+    let owned_fences = if needs_fence_scan {
+        scan_directive_owned_fences(text)
+    } else {
+        CodeDirectiveScanWire {
+            schema_version: 1,
+            directives: Vec::new(),
+            diagnostics: Vec::new(),
+        }
+    };
     for directive in directives {
         if crate::editor::canonical_directive_name(&directive.raw_name)
             .is_none()
@@ -724,6 +866,40 @@ fn push_directive_diagnostics(
                     "User `%{}` is reserved for compilation. Remove identity directives from the SASE block.",
                     directive.raw_name
                 ),
+            ));
+        }
+        if directive.canonical_name == "proc"
+            && is_directive_like_typed_token(
+                text,
+                directive.start,
+                &directive.raw_name,
+            )
+        {
+            diagnostics.push(EditorDiagnostic::new(
+                typed_directive_range(document, text, directive, &owned_fences),
+                DiagnosticSeverity::Error,
+                "unsupported_proc_directive",
+                "The `%proc` directive is not supported in a SASE block. Run commands inside an agent prompt or use `sase run` instead.",
+            ));
+        } else if directive.canonical_name == "if"
+            && is_directive_like_typed_token(
+                text,
+                directive.start,
+                &directive.raw_name,
+            )
+            && !is_static_if_directive(
+                text,
+                directive.start,
+                &directive.raw_name,
+                &directive.args,
+                directive.is_open,
+            )
+        {
+            diagnostics.push(EditorDiagnostic::new(
+                typed_directive_range(document, text, directive, &owned_fences),
+                DiagnosticSeverity::Error,
+                "unsupported_if_directive",
+                "Script guard `%if::` is not supported in a SASE block. Use `%if(should_run=...)` for static omission or run `%if::` through `sase run`.",
             ));
         }
     }

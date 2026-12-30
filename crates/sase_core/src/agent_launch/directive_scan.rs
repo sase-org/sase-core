@@ -171,6 +171,26 @@ pub(crate) fn launch_literal_zone_ranges(prompt: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
+/// Literal zones for directive scanning: like [`launch_literal_zone_ranges`],
+/// except `%if` and `%proc` directive markers themselves remain visible while
+/// tokens inside their argument spans stay inert.
+pub(crate) fn launch_directive_ignored_ranges(
+    prompt: &str,
+) -> Vec<(usize, usize)> {
+    let mut ranges = fenced_block_ranges(prompt);
+    ranges.extend(disabled_region_ranges(prompt));
+    ranges.extend(
+        code_directive_call_ranges(prompt)
+            .into_iter()
+            .filter(|(start, end)| start + 1 < *end)
+            .map(|(start, end)| (start + 1, end)),
+    );
+    if prompt.contains('`') {
+        ranges.extend(launch_inline_literal_ranges(prompt));
+    }
+    ranges
+}
+
 fn code_directive_call_ranges(prompt: &str) -> Vec<(usize, usize)> {
     directive_occurrences(prompt)
         .unwrap_or_default()
