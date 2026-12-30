@@ -178,6 +178,9 @@ pub fn normalize_persisted_queue_capacity(
 /// Normalize persisted capacity forms for admission and continuation
 /// reauthoring. An integer wins over a multiplier when both are present so an
 /// older integer-only writer cannot accidentally change an existing budget.
+/// An authored integer or `<M>x` budget below `effective_weight` is lifted to
+/// `effective_weight` so a heavy agent with a small budget (such as `%q:1`)
+/// waits for occupied load to drain rather than deadlocking forever.
 pub fn normalize_persisted_queue_capacity_with_multiplier(
     queue_capacity: Option<u32>,
     queue_capacity_explicit: bool,
@@ -193,12 +196,16 @@ pub fn normalize_persisted_queue_capacity_with_multiplier(
         None
     };
     if let Some(multiplier) = multiplier {
+        let admission_limit =
+            match resolve_queue_capacity_multiplier(multiplier, global_limit) {
+                Some(budget) if queue_weight_is_valid(global_limit) => {
+                    lift_authored_budget(budget, effective_weight)
+                }
+                Some(budget) => budget,
+                None => global_limit,
+            };
         return PersistedQueueCapacityNormWire {
-            admission_limit: resolve_queue_capacity_multiplier(
-                multiplier,
-                global_limit,
-            )
-            .unwrap_or(global_limit),
+            admission_limit,
             authored_capacity: None,
             authored_multiplier: Some(multiplier),
             authored_explicit: true,
@@ -229,7 +236,10 @@ pub fn normalize_persisted_queue_capacity_with_multiplier(
             reauthor_multiplier: None,
         },
         Some(capacity) => PersistedQueueCapacityNormWire {
-            admission_limit: f64::from(capacity),
+            admission_limit: lift_authored_budget(
+                f64::from(capacity),
+                effective_weight,
+            ),
             authored_capacity: Some(capacity),
             authored_multiplier: None,
             authored_explicit: true,
@@ -246,6 +256,14 @@ pub fn normalize_persisted_queue_capacity_with_multiplier(
             reauthor_capacity: None,
             reauthor_multiplier: None,
         },
+    }
+}
+
+fn lift_authored_budget(budget: f64, effective_weight: f64) -> f64 {
+    if authored_queue_weight_is_valid(effective_weight) {
+        budget.max(effective_weight)
+    } else {
+        budget
     }
 }
 
@@ -392,11 +410,6 @@ pub fn collect_queue_fields_with_flags(
                 }
             }
             Err(error) => errors.push(error),
-        }
-    }
-    if errors.is_empty() {
-        if let Err(error) = validate_queue_budget_fields(&fields) {
-            errors.push(error);
         }
     }
     if errors.is_empty() {
@@ -933,26 +946,6 @@ fn capacity_kind_to_wire(kind: QueueCapacityKind) -> QueueCapacityValueWire {
     }
 }
 
-fn validate_queue_budget_fields(
-    fields: &QueueFieldsWire,
-) -> Result<(), QueueParseErrorWire> {
-    if fields.queue_capacity_multiplier.is_some() {
-        return Ok(());
-    }
-    if let (Some(capacity), Some(weight)) =
-        (fields.queue_capacity, fields.weight)
-    {
-        if weight > f64::from(capacity) {
-            return Err(queue_error(
-                "queue-weight-exceeds-capacity",
-                "%queue weight exceeds this launch's capacity budget; the launch could never be admitted. Increase capacity or lower weight.",
-                None,
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn parse_priority(
     raw: &str,
     span: Option<[usize; 2]>,
@@ -1347,19 +1340,27 @@ mod tests {
     }
 
     #[test]
-    fn weight_over_capacity_is_rejected_unconditionally() {
-        let occurrence = occ(
-            "%q(capacity=1, w=2)",
-            vec![named("capacity", "1"), named("w", "2")],
-        );
-        let errors = collect_err(std::slice::from_ref(&occurrence));
-        assert_eq!(errors[0].code, "queue-weight-exceeds-capacity");
+    fn weight_over_capacity_is_accepted() {
+        let single = collect_ok(&[occ(
+            "%q(1, w=4)",
+            vec![positional("1"), named("w", "4")],
+        )]);
+        assert_eq!(single.queue_capacity, Some(1));
+        assert_eq!(single.weight, Some(4.0));
 
-        let composed = collect_err(&[
+        let named_capacity = collect_ok(&[occ(
+            "%q(capacity=1, w=4)",
+            vec![named("capacity", "1"), named("w", "4")],
+        )]);
+        assert_eq!(named_capacity.queue_capacity, Some(1));
+        assert_eq!(named_capacity.weight, Some(4.0));
+
+        let composed = collect_ok(&[
             occ("%q:1", vec![positional("1")]),
-            occ("%q(w=2)", vec![named("w", "2")]),
+            occ("%q(w=4)", vec![named("w", "4")]),
         ]);
-        assert_eq!(composed[0].code, "queue-weight-exceeds-capacity");
+        assert_eq!(composed.queue_capacity, Some(1));
+        assert_eq!(composed.weight, Some(4.0));
     }
 
     #[test]
@@ -1946,5 +1947,88 @@ mod tests {
             queue_capacity_multiplier_from_map(invalid.as_object().unwrap()),
             None
         );
+    }
+
+    #[test]
+    fn authored_budget_below_weight_lifts_admission_limit_only() {
+        let lifted_int = normalize_persisted_queue_capacity_with_multiplier(
+            Some(1),
+            true,
+            None,
+            4.0,
+            32.0,
+            true,
+        );
+        assert_eq!(lifted_int.admission_limit, 4.0);
+        assert_eq!(lifted_int.authored_capacity, Some(1));
+        assert_eq!(lifted_int.reauthor_capacity, Some(1));
+        assert!(lifted_int.authored_explicit);
+        assert!(!lifted_int.legacy_zero);
+
+        let lifted_fractional =
+            normalize_persisted_queue_capacity_with_multiplier(
+                Some(1),
+                true,
+                None,
+                1.25,
+                8.0,
+                true,
+            );
+        assert_eq!(lifted_fractional.admission_limit, 1.25);
+        assert_eq!(lifted_fractional.authored_capacity, Some(1));
+        assert_eq!(lifted_fractional.reauthor_capacity, Some(1));
+
+        let shared_small = normalize_persisted_queue_capacity_with_multiplier(
+            Some(1),
+            true,
+            None,
+            0.25,
+            8.0,
+            true,
+        );
+        assert_eq!(shared_small.admission_limit, 1.0);
+        assert_eq!(shared_small.authored_capacity, Some(1));
+        assert_eq!(shared_small.reauthor_capacity, Some(1));
+
+        let zero_weight = normalize_persisted_queue_capacity_with_multiplier(
+            Some(1),
+            true,
+            None,
+            0.0,
+            8.0,
+            true,
+        );
+        assert_eq!(zero_weight.admission_limit, 1.0);
+
+        let lifted_multiplier =
+            normalize_persisted_queue_capacity_with_multiplier(
+                None,
+                false,
+                Some(0.5),
+                4.0,
+                4.0,
+                true,
+            );
+        assert_eq!(lifted_multiplier.admission_limit, 4.0);
+        assert_eq!(lifted_multiplier.authored_multiplier, Some(0.5));
+        assert_eq!(lifted_multiplier.reauthor_multiplier, Some(0.5));
+        assert!(lifted_multiplier.authored_explicit);
+
+        let unauthored = normalize_persisted_queue_capacity_with_multiplier(
+            None, false, None, 4.0, 1.0, true,
+        );
+        assert_eq!(unauthored.admission_limit, 1.0);
+        assert_eq!(unauthored.authored_capacity, None);
+        assert_eq!(unauthored.reauthor_capacity, None);
+
+        let invalid_global = normalize_persisted_queue_capacity_with_multiplier(
+            None,
+            false,
+            Some(0.5),
+            4.0,
+            0.0,
+            true,
+        );
+        assert_eq!(invalid_global.admission_limit, 0.0);
     }
 }

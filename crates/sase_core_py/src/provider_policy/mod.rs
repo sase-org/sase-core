@@ -1315,6 +1315,25 @@ pub(crate) fn py_runner_capacity_snapshot<'py>(
     json_value_to_py(py, &value)
 }
 
+#[pyfunction]
+#[pyo3(name = "resolve_turn_queue_weight")]
+pub(crate) fn py_resolve_turn_queue_weight<'py>(
+    py: Python<'py>,
+    request: &Bound<'_, PyAny>,
+) -> PyResult<PyObject> {
+    let value = py_to_json_value(request)?;
+    let request: sase_core::runner_capacity::TurnQueueWeightRequestWire =
+        serde_json::from_value(value).map_err(|err| {
+            PyValueError::new_err(format!(
+                "invalid turn queue weight request: {err}"
+            ))
+        })?;
+    let resolved =
+        sase_core::runner_capacity::resolve_turn_queue_weight(&request)
+            .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    serialize_to_py(py, &resolved)
+}
+
 pub(crate) fn register_provider_policy(
     m: &Bound<'_, PyModule>,
 ) -> PyResult<()> {
@@ -1323,6 +1342,7 @@ pub(crate) fn register_provider_policy(
         m
     )?)?;
     m.add_function(wrap_pyfunction!(py_runner_capacity_snapshot, m)?)?;
+    m.add_function(wrap_pyfunction!(py_resolve_turn_queue_weight, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_effort_override_wire_schema_version,
         m

@@ -223,6 +223,7 @@ fn id_spelling_reserved_words_and_types_are_rejected() {
         "wait",
         "epic_launch_mode",
         "capacity",
+        "weight",
     ] {
         let decisions = format!(
             "decisions:\n  {reserved}:\n    ask: Do it?\n    default: false\n"

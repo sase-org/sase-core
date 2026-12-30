@@ -200,12 +200,27 @@ fn multiplier_capacity_resolves_for_waiters_and_preserves_legacy_behavior() {
     let mut over_limit =
         waiting("over-limit", "2026-09-10T00:00:00Z", Some(8.0));
     over_limit.queue_capacity_multiplier = Some(1.5);
-    let blocked =
-        snapshot_with_flags(5.0, vec![over_limit], &capacity_budget_flags());
-    assert_eq!(waiter(&blocked, "over-limit").admission_limit, 7.5);
+    let lifted = snapshot_with_flags(
+        5.0,
+        vec![over_limit.clone()],
+        &capacity_budget_flags(),
+    );
+    assert_eq!(waiter(&lifted, "over-limit").admission_limit, 8.0);
+    assert_eq!(
+        waiter(&lifted, "over-limit").queue_capacity_multiplier,
+        Some(1.5)
+    );
+    assert!(waiter(&lifted, "over-limit").eligible);
+
+    let blocked = snapshot_with_flags(
+        5.0,
+        vec![running("busy", Some(0.25)), over_limit],
+        &capacity_budget_flags(),
+    );
+    assert_eq!(waiter(&blocked, "over-limit").admission_limit, 8.0);
     assert_eq!(
         waiter(&blocked, "over-limit").blockers[0].code,
-        "weight-exceeds-limit"
+        "insufficient-capacity"
     );
 
     let mut integer_wins =
@@ -226,4 +241,70 @@ fn multiplier_capacity_resolves_for_waiters_and_preserves_legacy_behavior() {
     let legacy_waiter = waiter(&legacy_result, "legacy");
     assert_eq!(legacy_waiter.queue_capacity_multiplier, Some(1.5));
     assert_eq!(legacy_waiter.admission_limit, 7.5);
+}
+
+#[test]
+fn budget_below_weight_lifts_to_own_weight_for_integer_and_multiplier() {
+    let mut heavy_budget_one =
+        waiting("heavy-budget-one", "2026-09-10T00:00:00Z", Some(4.0));
+    heavy_budget_one.queue_capacity = Some(1);
+    heavy_budget_one.queue_capacity_explicit = true;
+
+    let idle = snapshot(32.0, vec![heavy_budget_one.clone()]);
+    let idle_waiter = waiter(&idle, "heavy-budget-one");
+    assert_eq!(idle_waiter.queue_capacity, Some(1));
+    assert_eq!(idle_waiter.admission_limit, 4.0);
+    assert!(idle_waiter.eligible);
+
+    let busy = snapshot(
+        32.0,
+        vec![running("light-busy", Some(0.25)), heavy_budget_one],
+    );
+    let busy_waiter = waiter(&busy, "heavy-budget-one");
+    assert_eq!(busy_waiter.queue_capacity, Some(1));
+    assert_eq!(busy_waiter.admission_limit, 4.0);
+    assert!(!busy_waiter.eligible);
+    assert_eq!(busy_waiter.blockers[0].code, "insufficient-capacity");
+    assert_eq!(busy_waiter.capacity_shortfall, 0.25);
+
+    let mut small_budget_one =
+        waiting("small-budget-one", "2026-09-10T00:00:00Z", Some(0.25));
+    small_budget_one.queue_capacity = Some(1);
+    small_budget_one.queue_capacity_explicit = true;
+    let shared = snapshot(
+        32.0,
+        vec![running("light-busy", Some(0.25)), small_budget_one],
+    );
+    let shared_waiter = waiter(&shared, "small-budget-one");
+    assert_eq!(shared_waiter.admission_limit, 1.0);
+    assert!(shared_waiter.eligible);
+
+    let mut heavy_half_x =
+        waiting("heavy-half-x", "2026-09-10T00:00:00Z", Some(4.0));
+    heavy_half_x.queue_capacity_multiplier = Some(0.5);
+
+    let half_idle = snapshot(4.0, vec![heavy_half_x.clone()]);
+    let half_idle_waiter = waiter(&half_idle, "heavy-half-x");
+    assert_eq!(half_idle_waiter.queue_capacity_multiplier, Some(0.5));
+    assert_eq!(half_idle_waiter.admission_limit, 4.0);
+    assert!(half_idle_waiter.eligible);
+
+    let half_busy =
+        snapshot(4.0, vec![running("light-busy", Some(0.25)), heavy_half_x]);
+    let half_busy_waiter = waiter(&half_busy, "heavy-half-x");
+    assert_eq!(half_busy_waiter.queue_capacity_multiplier, Some(0.5));
+    assert_eq!(half_busy_waiter.admission_limit, 4.0);
+    assert!(!half_busy_waiter.eligible);
+    assert_eq!(half_busy_waiter.blockers[0].code, "insufficient-capacity");
+    assert_eq!(half_busy_waiter.capacity_shortfall, 0.25);
+
+    // Once the lifted heavy agent is running, later launches still use their
+    // own budgets (here the machine limit of 8).
+    let mut running_heavy = running("running-heavy", Some(4.0));
+    running_heavy.queue_capacity = Some(1);
+    running_heavy.queue_capacity_explicit = true;
+    let later = waiting("later", "2026-09-10T00:00:01Z", Some(4.0));
+    let later_result = snapshot(8.0, vec![running_heavy, later]);
+    assert!(waiter(&later_result, "later").eligible);
+    assert_eq!(waiter(&later_result, "later").admission_limit, 8.0);
 }

@@ -6,6 +6,7 @@ mod candidate;
 mod capacity_math;
 mod claims;
 mod holds;
+mod role_weight;
 mod support;
 mod waiters;
 mod wire;

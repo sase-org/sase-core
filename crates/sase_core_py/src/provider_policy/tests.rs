@@ -1999,3 +1999,84 @@ fn provider_usage_load_with_floors_binding() {
         .is_err());
     });
 }
+
+#[test]
+fn resolve_turn_queue_weight_binding_round_trips() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "role_weight_test").unwrap();
+        register_provider_policy(&module).unwrap();
+        let resolve = module.getattr("resolve_turn_queue_weight").unwrap();
+
+        let role_req = json_value_to_py(
+            py,
+            &json!({
+                "turn_role": "coder",
+                "role_weights": {"coder": 4.0, "epic_phase": 4.0, "epic_land": 4.0},
+                "predecessor": {"weight": 1.0, "weight_explicit": false, "is_coder": false},
+                "same_process": false,
+            }),
+        )
+        .unwrap();
+        let role_out = resolve.call1((role_req,)).unwrap();
+        assert_eq!(
+            py_to_json_value(&role_out).unwrap(),
+            json!({
+                "weight": 4.0,
+                "explicit": true,
+                "source": "role",
+                "queue_weight_role": "coder",
+                "starts_role": true,
+                "claim_action": "acquire",
+                "weight_changed": true,
+                "weight_increased": true,
+            })
+        );
+
+        let zero_req = json_value_to_py(
+            py,
+            &json!({
+                "panel_weight": 0.0,
+                "turn_role": "coder",
+                "role_weights": {"coder": 4.0},
+                "predecessor": {"weight": 1.0, "weight_explicit": false, "is_coder": false},
+                "same_process": true,
+            }),
+        )
+        .unwrap();
+        let zero_out = resolve.call1((zero_req,)).unwrap();
+        assert_eq!(
+            py_to_json_value(&zero_out).unwrap(),
+            json!({
+                "weight": 0.0,
+                "explicit": true,
+                "source": "panel",
+                "queue_weight_role": "coder",
+                "starts_role": true,
+                "claim_action": "reuse",
+                "weight_changed": true,
+                "weight_increased": false,
+            })
+        );
+
+        let bad_req = json_value_to_py(
+            py,
+            &json!({
+                "role_weights": {"coder": 0.0},
+            }),
+        )
+        .unwrap();
+        let err = resolve.call1((bad_req,)).unwrap_err();
+        assert!(err.is_instance_of::<PyValueError>(py));
+
+        let bad_role = json_value_to_py(
+            py,
+            &json!({
+                "turn_role": "unknown_role",
+            }),
+        )
+        .unwrap();
+        let err = resolve.call1((bad_role,)).unwrap_err();
+        assert!(err.is_instance_of::<PyValueError>(py));
+    });
+}

@@ -31,6 +31,7 @@ const RESERVED_IDS: &[&str] = &[
     "wait",
     "epic_launch_mode",
     "capacity",
+    "weight",
 ];
 
 /// YAML 1.1 bool/null words, banned as decision and choice-key spellings.

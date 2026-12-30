@@ -20,12 +20,19 @@ mod capacity_math;
 mod claims;
 mod holds;
 mod records;
+mod role_weight;
 mod snapshot;
 #[cfg(test)]
 mod tests;
 mod waiters;
 mod wire;
 
+pub use role_weight::{
+    resolve_turn_queue_weight, QueueRoleWeightsWire, QueueWeightRoleWire,
+    TurnClaimActionWire, TurnQueueWeightError, TurnQueueWeightPredecessorWire,
+    TurnQueueWeightRequestWire, TurnQueueWeightResolutionWire,
+    TurnQueueWeightSourceWire,
+};
 pub use snapshot::runner_capacity_snapshot;
 pub use wire::{
     runner_capacity_policy_schema_version, RunnerCapacityAccountingWire,
