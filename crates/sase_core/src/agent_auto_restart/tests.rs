@@ -770,6 +770,10 @@ fn readopt_witness_rule_is_the_same_for_every_tier() {
     let errors = [
         ("tier1_torn_python", HANDOFF_ERROR),
         (
+            "tier4_real_bug",
+            "f() got an unexpected keyword argument 'allow_core'",
+        ),
+        (
             "tier2_rust_binding",
             "RuntimeError: sase_core_rs does not expose binding 'x'",
         ),
@@ -808,8 +812,13 @@ fn readopt_witness_rule_is_the_same_for_every_tier() {
                     probe,
                     ..Default::default()
                 };
-                let verdict =
-                    classify_agent_failure(None, &context, &witnesses);
+                let verdict = classify_agent_failure(
+                    (tier == "tier4_real_bug")
+                        .then(|| argument_failure(error))
+                        .as_ref(),
+                    &context,
+                    &witnesses,
+                );
                 let expected = match (w1 || w2, name) {
                     (false, _) => (MODE_DECLINE, "no_update_witness"),
                     (true, "missing") => (MODE_DEFER, "probe_pending"),
@@ -896,4 +905,100 @@ fn quoted_source_lines_still_veto_an_ordinary_restart() {
     let verdict = classify_agent_failure(None, &context, &strong_witnesses());
     assert_eq!(verdict.mode, MODE_DECLINE);
     assert_eq!(verdict.reason, "killed_or_stopped");
+}
+
+fn argument_failure(message: &str) -> super::AgentFailureFactsWire {
+    super::AgentFailureFactsWire {
+        schema_version: 1,
+        exception_chain: vec![super::AgentFailureChainLinkWire {
+            r#type: "TypeError".to_string(),
+            module: "builtins".to_string(),
+            message: message.to_string(),
+            ..Default::default()
+        }],
+        last_frame_file: Some(
+            "/opt/sase/src/sase/memory/selector_notes.py".to_string(),
+        ),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn argument_errors_can_only_readopt() {
+    for message in [
+        "validate_memory_read_path() got an unexpected keyword argument 'allow_core'",
+        "f() missing 1 required keyword-only argument: 'key'",
+        "Cls.f() missing 3 required positional arguments: 'x', 'y', and 'z'",
+        "f() takes 1 positional argument but 2 were given",
+        "f() takes from 2 to 3 positional arguments but 1 was given",
+    ] {
+        let mut context = handoff_context();
+        context.error_text = format!("GateError: plan decisions failed to resolve: {message}");
+        context.traceback_text = format!("TypeError: {message}");
+        let facts = argument_failure(message);
+        let classify = |ctx: &AutoRestartContextWire| classify_agent_failure(Some(&facts), ctx, &strong_witnesses());
+        assert_eq!(classify(&context).mode, MODE_READOPT, "{message}");
+        context.has_pending_question = true;
+        assert_eq!(classify(&context).reason, "tier4_real_bug");
+        context.has_pending_question = false;
+        context.has_readoptable_handoff = false;
+        assert_eq!(classify(&context).reason, "tier4_real_bug");
+        context.has_pending_handoff = false;
+        for phase in ["preparing", "provider_done"] {
+            context.lifecycle_phase = Some(phase.to_string());
+            assert_eq!(classify(&context).reason, "tier4_real_bug");
+        }
+    }
+}
+
+#[test]
+fn argument_origin_and_provider_veto() {
+    let message = "f() got an unexpected keyword argument 'provider_response'";
+    let mut context = handoff_context();
+    context.error_text = format!("GateError: {message}");
+    context.traceback_text = format!("TypeError: {message}");
+    let mut facts = argument_failure(message);
+    let classify = |facts: &super::AgentFailureFactsWire,
+                    ctx: &AutoRestartContextWire| {
+        classify_agent_failure(Some(facts), ctx, &strong_witnesses())
+    };
+    assert_eq!(classify(&facts, &context).mode, MODE_READOPT);
+    for veto in [
+        "provider failure",
+        "429",
+        "timeout",
+        "killed",
+        "unknown directive",
+        "publish failed",
+    ] {
+        context.error_text = format!("{veto}: {message}");
+        assert_eq!(classify(&facts, &context).mode, MODE_DECLINE);
+    }
+    context.error_text = format!("TypeError: {message}");
+    facts.frames.push(super::AgentFailureFrameWire {
+        file: "/opt/sase/outer.py".into(),
+        ..Default::default()
+    });
+    for file in [
+        None,
+        Some("/opt/sase-other/f.py"),
+        Some("/opt/sase/../other.py"),
+    ] {
+        facts.last_frame_file = file.map(str::to_string);
+        assert_eq!(classify(&facts, &context).reason, "provider_error");
+    }
+    facts = argument_failure(message);
+    facts
+        .exception_chain
+        .push(super::AgentFailureChainLinkWire::default());
+    assert_eq!(classify(&facts, &context).mode, MODE_DECLINE);
+    facts = argument_failure(message);
+    facts.exception_chain[0].module = "other".into();
+    assert_eq!(classify(&facts, &context).mode, MODE_DECLINE);
+    let facts = argument_failure(&format!("quoted: {message}"));
+    assert_eq!(classify(&facts, &context).mode, MODE_DECLINE);
+    assert_eq!(
+        classify_agent_failure(None, &context, &strong_witnesses()).mode,
+        MODE_DECLINE
+    );
 }

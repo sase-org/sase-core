@@ -11,9 +11,10 @@
 //! under one witness rule for every tier: (W1 or W2) and W4.
 
 use super::catalog::{
-    candidate_files, combined_text, looks_like_import_or_attribute_error,
-    match_family, never_restart_reason, origin_is_workspace_only, FamilyMatch,
-    TIER_DATA_FORMAT, TIER_REAL_BUG, TIER_RUST_BINDING, TIER_TORN_PYTHON,
+    can_readopt, candidate_files, combined_text,
+    looks_like_import_or_attribute_error, match_family, never_restart_reason,
+    origin_is_workspace_only, FamilyMatch, ARGUMENT_ERROR, TIER_DATA_FORMAT,
+    TIER_REAL_BUG, TIER_RUST_BINDING, TIER_TORN_PYTHON,
 };
 use super::episode::derive_auto_restart_episode;
 use super::wire::{
@@ -114,7 +115,21 @@ pub fn classify_agent_failure(
         }
     };
 
-    // Tier 4 is annotate-only: never restart.
+    let phase_class = classify_phase(facts, context);
+    // Even an exact argument error can only retry the saved effect. Never
+    // let it reach the pre-provider relaunch path.
+    if can_readopt(context)
+        && (matched.tier != TIER_REAL_BUG || matched.family == ARGUMENT_ERROR)
+    {
+        return classify_readopt(
+            &matched,
+            phase_class,
+            witnesses,
+            witnesses_fired,
+            episode_id,
+        );
+    }
+    // Otherwise Tier 4 is annotate-only.
     if matched.tier == TIER_REAL_BUG {
         return decline(
             matched.tier,
@@ -130,7 +145,6 @@ pub fn classify_agent_failure(
         );
     }
 
-    let phase_class = classify_phase(facts, context);
     match phase_class.as_str() {
         PHASE_POST_PROVIDER => {
             return RecoveryVerdictWire {
@@ -149,19 +163,6 @@ pub fn classify_agent_failure(
                 witnesses_fired,
                 episode_id,
             };
-        }
-        PHASE_PLAN_HANDOFF
-            if context.has_pending_handoff
-                && context.has_readoptable_handoff
-                && !context.has_pending_question =>
-        {
-            return classify_readopt(
-                &matched,
-                phase_class,
-                witnesses,
-                witnesses_fired,
-                episode_id,
-            );
         }
         PHASE_PLAN_HANDOFF => {
             return RecoveryVerdictWire {

@@ -8,6 +8,10 @@
 //! installs) still counts as managed. Only files under the workspace
 //! that resolve under no managed root count as workspace origin.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use super::wire::{AgentFailureFactsWire, AutoRestartContextWire};
 
 /// Catalog tiers.
@@ -71,6 +75,65 @@ fn exception_message_text(context: &AutoRestartContextWire) -> String {
 
 fn has_any(haystack: &str, markers: &[&str]) -> bool {
     markers.iter().any(|marker| haystack.contains(marker))
+}
+
+pub(super) const ARGUMENT_ERROR: &str = "call_argument_type_error";
+
+// CPython's argument binder, not arbitrary text mentioning a TypeError.
+// The named groups delimit the only places "provider" can be an argument.
+static ARGUMENT_MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^[\w.<>]+\(\) (?:",
+        r"got an unexpected keyword argument (?P<keyword>'\w+')",
+        r"|missing [0-9]+ required (?:positional|keyword-only) arguments?: ",
+        r"(?P<names>'\w+'(?:(?:, |,? and )'\w+')*)",
+        r"|takes (?:from [0-9]+ to )?[0-9]+ positional arguments? but [0-9]+ (?:was|were) given)$"
+    )).expect("argument error pattern")
+});
+
+fn argument_message<'a>(
+    facts: Option<&'a AgentFailureFactsWire>,
+    context: &AutoRestartContextWire,
+) -> Option<regex::Captures<'a>> {
+    let facts = facts?;
+    let root = facts.exception_chain.last()?;
+    if root.r#type != "TypeError" || root.module != "builtins" {
+        return None;
+    }
+    let file = normalize_path(facts.last_frame_file.as_deref()?);
+    if file.split('/').any(|part| part == "..")
+        || !is_under_managed_root(&file, context)
+    {
+        return None;
+    }
+    ARGUMENT_MESSAGE.captures(&root.message)
+}
+
+pub(super) fn can_readopt(context: &AutoRestartContextWire) -> bool {
+    context.has_pending_handoff
+        && context.has_readoptable_handoff
+        && !context.has_pending_question
+}
+
+fn mask_argument_provider(
+    text: String,
+    captures: regex::Captures<'_>,
+) -> String {
+    let Some(names) =
+        captures.name("keyword").or_else(|| captures.name("names"))
+    else {
+        return text;
+    };
+    let original = captures[0].to_ascii_lowercase();
+    let mut masked = original.clone();
+    masked.replace_range(
+        names.range(),
+        &names
+            .as_str()
+            .to_ascii_lowercase()
+            .replace("provider", "________"),
+    );
+    text.replace(&original, &masked)
 }
 
 /// Markers that always mean "never restart", checked before any family.
@@ -187,11 +250,12 @@ pub fn never_restart_reason(
     } else {
         combined_text(context)
     };
-    if facts.map(|f| f.skew_suspect).unwrap_or(false) {
-        // Structured facts still defer to the marker lists for the
-        // never-restart classes; a skew-suspect ImportError from a
-        // provider wrapper is still a provider error.
-    }
+    let haystack = match argument_message(facts, context) {
+        Some(captures) if can_readopt(context) => {
+            mask_argument_provider(haystack, captures)
+        }
+        _ => haystack,
+    };
     if has_any(&haystack, PROVIDER_MARKERS)
         && !has_any(
             &haystack,
@@ -436,6 +500,15 @@ fn match_structured_facts(
     context: &AutoRestartContextWire,
 ) -> Option<FamilyMatch> {
     let facts = facts?;
+    if let Some(message) = argument_message(Some(facts), context) {
+        return Some(FamilyMatch {
+            tier: TIER_REAL_BUG,
+            family: ARGUMENT_ERROR,
+            signature: format!("TypeError: {}", &message[0]),
+            origin_module: None,
+            missing_symbol: None,
+        });
+    }
     let files = candidate_files(Some(facts), context);
     for link in &facts.exception_chain {
         let message = link.message.to_ascii_lowercase();
