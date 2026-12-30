@@ -1,17 +1,25 @@
-//! Batched blob reads over one `git cat-file --batch` session.
+//! Batched blob reads over bounded `git cat-file` batches.
 //!
 //! OIDs come from the index, so callers never move file bodies across
 //! the core boundary twice. [`BlobCache`] is an optional LRU keyed by
 //! OID: content-addressed present entries are never stale, so only
 //! hits are stored and misses are always re-queried.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::runner::looks_like_full_sha;
+use super::runner::{looks_like_full_sha, run_git_unchecked_with_stdin};
 use super::wire::FileHistoryError;
+
+/// Most blobs one `cat-file --batch` call reads. The runner buffers a
+/// call's whole output before it is split into blobs, so this bounds how
+/// much of a long history is ever held twice.
+const MAX_BATCH_OIDS: usize = 500;
+
+/// Upper bound for one `<oid> <type> <size>` line plus the newline that
+/// follows a body.
+const BATCH_LINE_BYTES: u64 = 128;
 
 /// Default entries retained by [`BlobCache::new`].
 pub const DEFAULT_BLOB_CACHE_CAPACITY: usize = 128;
@@ -19,10 +27,11 @@ pub const DEFAULT_BLOB_CACHE_CAPACITY: usize = 128;
 /// Budgets for one batched blob read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobReadBudget {
-    /// Whole-session timeout in milliseconds.
+    /// Timeout in milliseconds for the whole read, however many git
+    /// calls it takes.
     pub timeout_ms: u64,
-    /// Blobs declaring more bytes are consumed, discarded, and
-    /// reported as unavailable.
+    /// Blobs declaring more bytes are never requested and are reported
+    /// as unavailable.
     pub max_blob_bytes: u64,
 }
 
@@ -36,93 +45,141 @@ impl Default for BlobReadBudget {
 }
 
 /// Read blobs for *oids* in order, returning `Some(bytes)` for present
-/// blobs and `None` for missing, oversize, or malformed OID tokens.
-/// Malformed tokens never reach git, so framing stays aligned.
+/// blobs and `None` for missing, oversize, non-blob, or malformed OID
+/// tokens. Malformed tokens never reach git, so framing stays aligned.
+///
+/// Sizes are probed first, so oversize bodies are never buffered and each
+/// read knows how much output to expect. A timeout or cut-off output is an
+/// error, never a short list.
 pub fn read_blobs(
     repo: &Path,
     oids: &[String],
     budget: &BlobReadBudget,
 ) -> Result<Vec<Option<Vec<u8>>>, FileHistoryError> {
-    let wanted: Vec<Option<String>> = oids
+    let mut out = vec![None; oids.len()];
+    let wanted: Vec<(usize, String)> = oids
         .iter()
-        .map(|oid| {
-            if looks_like_full_sha(oid) {
-                Some(oid.to_ascii_lowercase())
-            } else {
-                None
-            }
-        })
+        .enumerate()
+        .filter(|(_, oid)| looks_like_full_sha(oid))
+        .map(|(index, oid)| (index, oid.to_ascii_lowercase()))
         .collect();
-    if wanted.iter().all(Option::is_none) {
-        return Ok(vec![None; oids.len()]);
+    if wanted.is_empty() {
+        return Ok(out);
     }
-    let mut child = Command::new("git")
-        .arg("--no-optional-locks")
-        .arg("-C")
-        .arg(repo)
-        .arg("cat-file")
-        .arg("--batch")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| {
-            FileHistoryError::GitFailed(format!("spawn cat-file: {error}"))
-        })?;
     let deadline =
         Instant::now() + Duration::from_millis(budget.timeout_ms.max(1));
-    if let Some(mut stdin) = child.stdin.take() {
-        for oid in wanted.iter().flatten() {
-            if Instant::now() >= deadline || writeln!(stdin, "{oid}").is_err() {
-                break;
-            }
+    let mut readable = Vec::with_capacity(wanted.len());
+    for ((index, oid), size) in wanted
+        .iter()
+        .zip(probe_blob_sizes(repo, &wanted, deadline)?)
+    {
+        if let Some(size) = size.filter(|size| *size <= budget.max_blob_bytes) {
+            readable.push((*index, oid.as_str(), size));
         }
     }
-    let stdout = child.stdout.take().ok_or_else(|| {
-        FileHistoryError::GitFailed("cat-file stdout missing".to_string())
-    })?;
-    let mut reader = BufReader::new(stdout);
-    let mut out = Vec::with_capacity(oids.len());
-    for oid in &wanted {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(FileHistoryError::GitFailed(
-                "cat-file --batch timed out".to_string(),
-            ));
+    for chunk in readable.chunks(MAX_BATCH_OIDS) {
+        let max_bytes = chunk.iter().fold(0u64, |total, (_, _, size)| {
+            total.saturating_add(size.saturating_add(BATCH_LINE_BYTES))
+        });
+        let stdout = run_cat_file(
+            repo,
+            "--batch",
+            chunk.iter().map(|(_, oid, _)| *oid),
+            deadline,
+            max_bytes,
+        )?;
+        let mut reader = stdout.as_slice();
+        for (index, oid, size) in chunk {
+            out[*index] = read_one(&mut reader, oid, *size)?;
         }
-        let Some(expected) = oid else {
-            out.push(None);
-            continue;
-        };
-        out.push(read_one(&mut reader, expected, budget)?);
-    }
-    let status = child.wait().map_err(|error| {
-        FileHistoryError::GitFailed(format!("wait cat-file: {error}"))
-    })?;
-    if !status.success() {
-        return Err(FileHistoryError::GitFailed(format!(
-            "cat-file --batch exited with {}",
-            status
-                .code()
-                .map_or("signal".to_string(), |code| code.to_string()),
-        )));
     }
     Ok(out)
 }
 
-fn read_one<R: Read>(
-    reader: &mut BufReader<R>,
+/// Size of each wanted blob, or `None` when the object is missing or is
+/// not a blob.
+fn probe_blob_sizes(
+    repo: &Path,
+    wanted: &[(usize, String)],
+    deadline: Instant,
+) -> Result<Vec<Option<u64>>, FileHistoryError> {
+    let stdout = run_cat_file(
+        repo,
+        "--batch-check",
+        wanted.iter().map(|(_, oid)| oid.as_str()),
+        deadline,
+        BATCH_LINE_BYTES.saturating_mul(wanted.len() as u64),
+    )?;
+    let mut reader = stdout.as_slice();
+    wanted
+        .iter()
+        .map(|(_, oid)| {
+            let Some((kind, size)) = read_header(&mut reader, oid)? else {
+                return Ok(None);
+            };
+            Ok((kind == "blob").then_some(size))
+        })
+        .collect()
+}
+
+/// Run one `cat-file` batch over *oids* with whatever time is left before
+/// *deadline*, rejecting any incomplete output.
+fn run_cat_file<'a>(
+    repo: &Path,
+    mode: &str,
+    oids: impl Iterator<Item = &'a str>,
+    deadline: Instant,
+    max_bytes: u64,
+) -> Result<Vec<u8>, FileHistoryError> {
+    let timed_out =
+        || FileHistoryError::GitFailed(format!("cat-file {mode} timed out"));
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(timed_out());
+    }
+    let mut stdin = Vec::new();
+    for oid in oids {
+        stdin.extend_from_slice(oid.as_bytes());
+        stdin.push(b'\n');
+    }
+    let result = run_git_unchecked_with_stdin(
+        repo,
+        &["cat-file", mode],
+        &stdin,
+        remaining,
+        max_bytes,
+    )?;
+    if result.truncated {
+        return Err(if result.code.is_none() {
+            timed_out()
+        } else {
+            FileHistoryError::GitFailed(format!(
+                "cat-file {mode} printed more than expected"
+            ))
+        });
+    }
+    if result.code != Some(0) {
+        return Err(FileHistoryError::GitFailed(format!(
+            "cat-file {mode} exited with {}",
+            result
+                .code
+                .map_or("signal".to_string(), |code| code.to_string()),
+        )));
+    }
+    Ok(result.stdout)
+}
+
+/// Read one `<oid> <type> <size>` line as `(type, size)`, or `None` for
+/// `<oid> missing`.
+fn read_header(
+    reader: &mut &[u8],
     expected: &str,
-    budget: &BlobReadBudget,
-) -> Result<Option<Vec<u8>>, FileHistoryError> {
+) -> Result<Option<(String, u64)>, FileHistoryError> {
     let mut line = String::new();
     reader.read_line(&mut line).map_err(|error| {
         FileHistoryError::GitFailed(format!("read batch line: {error}"))
     })?;
-    let line = line.trim_end_matches(['\r', '\n']).to_string();
+    let line = line.trim_end_matches(['\r', '\n']);
     if line == format!("{expected} missing") {
         return Ok(None);
     }
@@ -132,66 +189,42 @@ fn read_one<R: Read>(
             "unexpected batch header: {line}"
         )));
     }
-    if parts[1] != "blob" {
-        discard_blob(reader, parts[2])?;
-        return Ok(None);
-    }
-    let size: u64 = parts[2].parse().map_err(|_| {
+    let size = parts[2].parse().map_err(|_| {
         FileHistoryError::GitFailed(format!("bad batch size: {}", parts[2]))
     })?;
-    if size > budget.max_blob_bytes {
-        discard_exact(reader, size)?;
-        expect_newline(reader)?;
+    Ok(Some((parts[1].to_string(), size)))
+}
+
+/// Read one blob whose probe reported *size* bytes. `None` means the
+/// object went missing after the probe.
+fn read_one(
+    reader: &mut &[u8],
+    expected: &str,
+    size: u64,
+) -> Result<Option<Vec<u8>>, FileHistoryError> {
+    let Some((kind, actual)) = read_header(reader, expected)? else {
         return Ok(None);
+    };
+    if kind != "blob" || actual != size {
+        return Err(FileHistoryError::GitFailed(format!(
+            "batch object changed: {expected} {kind} {actual}"
+        )));
     }
     let count = usize::try_from(size).map_err(|_| {
         FileHistoryError::GitFailed("blob size overflow".to_string())
     })?;
-    let mut buf = vec![0u8; count];
-    reader.read_exact(&mut buf).map_err(|_| {
-        FileHistoryError::GitFailed("short batch body".to_string())
-    })?;
-    expect_newline(reader)?;
-    Ok(Some(buf))
-}
-
-fn discard_blob<R: Read>(
-    reader: &mut BufReader<R>,
-    size_text: &str,
-) -> Result<(), FileHistoryError> {
-    let size: u64 = size_text.parse().unwrap_or(0);
-    discard_exact(reader, size)?;
-    expect_newline(reader)
-}
-
-fn discard_exact<R: Read>(
-    reader: &mut BufReader<R>,
-    mut size: u64,
-) -> Result<(), FileHistoryError> {
-    let mut chunk = [0u8; 8192];
-    while size > 0 {
-        let want = (size.min(chunk.len() as u64)) as usize;
-        reader.read_exact(&mut chunk[..want]).map_err(|_| {
-            FileHistoryError::GitFailed("short batch body".to_string())
-        })?;
-        size -= want as u64;
-    }
-    Ok(())
-}
-
-fn expect_newline<R: Read>(
-    reader: &mut BufReader<R>,
-) -> Result<(), FileHistoryError> {
-    let mut byte = [0u8; 1];
-    reader.read_exact(&mut byte).map_err(|_| {
-        FileHistoryError::GitFailed("short batch body".to_string())
-    })?;
-    if byte[0] != b'\n' {
+    let short_body =
+        |_| FileHistoryError::GitFailed("short batch body".to_string());
+    let mut body = vec![0u8; count];
+    reader.read_exact(&mut body).map_err(short_body)?;
+    let mut newline = [0u8; 1];
+    reader.read_exact(&mut newline).map_err(short_body)?;
+    if newline[0] != b'\n' {
         return Err(FileHistoryError::GitFailed(
             "bad batch framing".to_string(),
         ));
     }
-    Ok(())
+    Ok(Some(body))
 }
 
 /// Optional LRU blob cache keyed by OID. Only present blobs are

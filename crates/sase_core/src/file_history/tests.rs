@@ -10,6 +10,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use super::blobs::{read_blobs, BlobCache, BlobReadBudget};
 use super::index::{
@@ -17,6 +18,7 @@ use super::index::{
     sync_index,
 };
 use super::status::path_status;
+use super::test_support::{add_unreadable_object, within};
 use super::wire::{
     FileChangeKindWire, FileHistoryBudgetWire, FileHistoryError,
     FileHistoryIndexWire, FileHistorySyncStatus, PathStateWire,
@@ -544,6 +546,76 @@ fn blob_batch_reads_contents_caches_hits_and_missing() {
         .unwrap();
     assert_eq!(second, first.into_iter().chain([None]).collect::<Vec<_>>());
     assert!(!cache.contains(&zero));
+}
+
+#[test]
+fn blob_batch_larger_than_the_pipe_buffer_returns_every_result_in_order() {
+    let fixture = init_repo();
+    let small = "s".repeat(200);
+    let large = "l".repeat(5_000);
+    write_file(&fixture.repo, "notes/small.md", &small);
+    write_file(&fixture.repo, "notes/large.md", &large);
+    commit_all(&fixture.repo, "create");
+    let cycle = [
+        rev_blob(&fixture.repo, "HEAD", "notes/small.md"),
+        "0".repeat(40),
+        rev_blob(&fixture.repo, "HEAD", "notes/small.md").to_uppercase(),
+        "not-an-oid".to_string(),
+        rev_blob(&fixture.repo, "HEAD", "notes/large.md"),
+        rev_blob(&fixture.repo, "HEAD", "notes"),
+    ];
+    // Far past a 64 KiB pipe both ways: about 200 KB in and 480 KB out.
+    let rounds = 1_000;
+    let oids: Vec<String> = cycle
+        .iter()
+        .cycle()
+        .take(cycle.len() * rounds)
+        .cloned()
+        .collect();
+
+    let repo = fixture.repo.clone();
+    let blobs = within(Duration::from_secs(60), move || {
+        let budget = BlobReadBudget {
+            timeout_ms: 50_000,
+            max_blob_bytes: 1_000,
+        };
+        read_blobs(&repo, &oids, &budget)
+    })
+    .unwrap();
+
+    let small = Some(small.into_bytes());
+    let expected = [small.clone(), None, small, None, None, None];
+    assert_eq!(blobs.len(), expected.len() * rounds);
+    for round in blobs.chunks(expected.len()) {
+        assert_eq!(round, expected);
+    }
+}
+
+#[test]
+fn blob_batch_fails_near_its_deadline_when_git_never_finishes() {
+    let fixture = init_repo();
+    write_file(&fixture.repo, "a.md", "readable\n");
+    commit_all(&fixture.repo, "create");
+    let readable = rev_blob(&fixture.repo, "HEAD", "a.md");
+    let stuck = add_unreadable_object(&fixture.repo);
+
+    let repo = fixture.repo.clone();
+    let (result, elapsed) = within(Duration::from_secs(30), move || {
+        let budget = BlobReadBudget {
+            timeout_ms: 400,
+            ..BlobReadBudget::default()
+        };
+        let started = Instant::now();
+        (
+            read_blobs(&repo, &[readable, stuck], &budget),
+            started.elapsed(),
+        )
+    });
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("timed out"), "{error}");
+    assert!(elapsed >= Duration::from_millis(400), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
 }
 
 #[test]

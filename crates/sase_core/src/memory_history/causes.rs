@@ -11,9 +11,7 @@
 //! git diff-tree --stdin --root -r --name-only -z
 //! ```
 //!
-//! through a bounded runner with the same flags the
-//! [`crate::file_history`] runner pins (`--no-optional-locks`, no
-//! fetch). A path matches `config_paths` by equality. A path matches
+//! through the bounded [`crate::file_history`] runner. A path matches `config_paths` by equality. A path matches
 //! a renderer prefix when it equals the prefix or starts with the
 //! prefix plus `/` (a trailing `/` on the prefix is ignored). A
 //! `RegenOnly` instruction version with no memory source but a config
@@ -23,20 +21,19 @@
 //! sources: classification already excludes them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::subjects::memory_history_pathspecs;
 use super::wire::{
     MemoryHistoryClassWire, MemoryHistoryError, MemoryHistoryScopeWire,
     MemoryHistorySubjectKindWire, MemoryHistorySubjectWire,
 };
+use crate::file_history::run_git_unchecked_with_stdin;
 
 /// Whole-session timeout for the batched diff-tree.
 const DIFF_TREE_TIMEOUT: Duration = Duration::from_millis(30_000);
-/// Stdout byte cap for the batched diff-tree.
+/// Stdout byte cap for the batched diff-tree. Going over it is an error.
 const DIFF_TREE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Refine instruction causes in place. Memory sources stay as
@@ -54,7 +51,12 @@ pub fn attribute_instruction_causes(
     if commits.is_empty() {
         return Ok(());
     }
-    let changed = batched_diff_tree(repo, &commits)?;
+    let changed = batched_diff_tree(
+        repo,
+        &commits,
+        DIFF_TREE_TIMEOUT,
+        DIFF_TREE_MAX_BYTES,
+    )?;
     for subject in subjects.iter_mut() {
         if subject.kind != MemoryHistorySubjectKindWire::Instructions {
             continue;
@@ -138,62 +140,44 @@ fn match_renderer_paths(
 /// `git diff-tree --stdin --root -r --name-only -z` session. Commits
 /// absent from the output map to no entry; callers treat that as an
 /// empty path list.
-fn batched_diff_tree(
+///
+/// Output cut off by *timeout* or *max_bytes* is an error. The commits it
+/// dropped would otherwise look like they changed nothing, and that wrong
+/// `regen_only` cause would be saved in the snapshot cache.
+pub(super) fn batched_diff_tree(
     repo: &Path,
     commits: &[String],
+    timeout: Duration,
+    max_bytes: u64,
 ) -> Result<BTreeMap<String, Vec<String>>, MemoryHistoryError> {
-    let mut child = Command::new("git")
-        .arg("-c")
-        .arg("core.quotepath=off")
-        .arg("-c")
-        .arg("diff.renames=true")
-        .arg("--no-optional-locks")
-        .arg("-C")
-        .arg(repo)
-        .arg("diff-tree")
-        .arg("--stdin")
-        .arg("--root")
-        .arg("-r")
-        .arg("--name-only")
-        .arg("-z")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| {
-            MemoryHistoryError::GitFailed(format!("spawn diff-tree: {error}"))
-        })?;
-    let deadline = Instant::now() + DIFF_TREE_TIMEOUT;
-    if let Some(mut stdin) = child.stdin.take() {
-        for commit in commits {
-            if Instant::now() >= deadline
-                || writeln!(stdin, "{commit}").is_err()
-            {
-                break;
-            }
-        }
+    let mut stdin = Vec::new();
+    for commit in commits {
+        stdin.extend_from_slice(commit.as_bytes());
+        stdin.push(b'\n');
     }
-    let output = child.wait_with_output().map_err(|error| {
-        MemoryHistoryError::GitFailed(format!("wait diff-tree: {error}"))
-    })?;
-    if output.status.code() != Some(0) {
+    let result = run_git_unchecked_with_stdin(
+        repo,
+        &["diff-tree", "--stdin", "--root", "-r", "--name-only", "-z"],
+        &stdin,
+        timeout,
+        max_bytes,
+    )?;
+    if result.truncated {
+        return Err(MemoryHistoryError::GitFailed(if result.code.is_none() {
+            "diff-tree timed out".to_string()
+        } else {
+            format!("diff-tree printed more than {max_bytes} bytes")
+        }));
+    }
+    if result.code != Some(0) {
         return Err(MemoryHistoryError::GitFailed(format!(
             "diff-tree exited with {}",
-            output
-                .status
-                .code()
+            result
+                .code
                 .map_or("signal".to_string(), |code| code.to_string()),
         )));
     }
-    let mut stdout = output.stdout;
-    stdout.truncate(
-        usize::try_from(DIFF_TREE_MAX_BYTES)
-            .unwrap_or(usize::MAX)
-            .min(stdout.len()),
-    );
-    Ok(parse_diff_tree_nul(&stdout, commits))
+    Ok(parse_diff_tree_nul(&result.stdout, commits))
 }
 
 /// Split NUL-separated diff-tree output into paths per commit. Each

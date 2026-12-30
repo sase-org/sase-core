@@ -5,7 +5,9 @@
 //! config or renderer path co-changed, and fills the cause lists from
 //! one batched diff-tree.
 
-use super::super::causes::attribute_instruction_causes;
+use std::time::{Duration, Instant};
+
+use super::super::causes::{attribute_instruction_causes, batched_diff_tree};
 use super::super::classify::classify_subjects;
 use super::super::subjects::{derive_subjects, memory_history_pathspecs};
 use super::super::wire::{
@@ -13,6 +15,7 @@ use super::super::wire::{
     MemoryHistoryVersionWire,
 };
 use super::corpus::{build_project_corpus, Corpus, PROJECT_SCOPE_KEY};
+use crate::file_history::test_support::{add_unreadable_object, within};
 use crate::file_history::{build_index, FileHistoryBudgetWire};
 
 fn attributed(corpus: &Corpus) -> Vec<MemoryHistorySubjectWire> {
@@ -26,6 +29,18 @@ fn attributed(corpus: &Corpus) -> Vec<MemoryHistorySubjectWire> {
     attribute_instruction_causes(&corpus.repo, &mut subjects, &corpus.scope)
         .unwrap();
     subjects
+}
+
+fn corpus_commits(corpus: &Corpus) -> Vec<String> {
+    let log = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&corpus.repo)
+        .args(["log", "--format=%H", "--no-merges"])
+        .output()
+        .unwrap();
+    assert!(log.status.success());
+    let text = String::from_utf8(log.stdout).unwrap();
+    text.lines().map(str::to_string).collect()
 }
 
 fn subject<'a>(
@@ -137,4 +152,66 @@ fn non_instruction_versions_keep_an_empty_cause() {
     let lint = subject(&subjects, &lint_id());
     let version = at_commit(lint, &corpus.commits["co_render"]);
     assert_eq!(version.cause, MemoryHistoryCauseWire::default());
+}
+
+const OUTPUT_CAP: u64 = 16 * 1024 * 1024;
+
+fn repeat(items: &[String], rounds: usize) -> Vec<String> {
+    let total = items.len() * rounds;
+    items.iter().cycle().take(total).cloned().collect()
+}
+
+#[test]
+fn diff_tree_batch_larger_than_the_pipe_buffer_returns_every_result() {
+    let corpus = build_project_corpus();
+    let commits = corpus_commits(&corpus);
+    // Far past a 64 KiB pipe both ways: at least 160 KB in and out.
+    let rounds = 4_000_usize.div_ceil(commits.len());
+    let requested = repeat(&commits, rounds);
+
+    let repo = corpus.repo.clone();
+    let (single, repeated) = within(Duration::from_secs(60), move || {
+        let limit = Duration::from_secs(25);
+        (
+            batched_diff_tree(&repo, &commits, limit, OUTPUT_CAP).unwrap(),
+            batched_diff_tree(&repo, &requested, limit, OUTPUT_CAP).unwrap(),
+        )
+    });
+
+    assert!(single.values().any(|paths| !paths.is_empty()));
+    assert_eq!(repeated.len(), single.len());
+    for (commit, paths) in &single {
+        assert_eq!(repeated[commit], repeat(paths, rounds), "{commit}");
+    }
+}
+
+#[test]
+fn diff_tree_fails_near_its_deadline_when_git_never_finishes() {
+    let corpus = build_project_corpus();
+    let mut commits = corpus_commits(&corpus);
+    commits.push(add_unreadable_object(&corpus.repo));
+
+    let repo = corpus.repo.clone();
+    let (result, elapsed) = within(Duration::from_secs(30), move || {
+        let started = Instant::now();
+        let limit = Duration::from_millis(400);
+        let result = batched_diff_tree(&repo, &commits, limit, OUTPUT_CAP);
+        (result, started.elapsed())
+    });
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("timed out"), "{error}");
+    assert!(elapsed >= Duration::from_millis(400), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
+}
+
+#[test]
+fn diff_tree_output_over_the_cap_is_an_error() {
+    let corpus = build_project_corpus();
+    let commits = corpus_commits(&corpus);
+    let limit = Duration::from_secs(25);
+    let error = batched_diff_tree(&corpus.repo, &commits, limit, 64)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("more than 64 bytes"), "{error}");
 }
