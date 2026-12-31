@@ -97,7 +97,8 @@ pub const READ_MODEL_SCHEMA_VERSION: u32 = 4;
 /// (see `reduce_event_streams`, the single validation point the rebuild
 /// reduces through). A mismatch drops the file and rebuilds.
 /// Version 5 leaves standing tasks and runs in place on +1.
-pub const READ_MODEL_REDUCER_VERSION: u32 = 5;
+/// Version 6 adds `contributions`.
+pub const READ_MODEL_REDUCER_VERSION: u32 = 6;
 
 /// Cap on differing IDs reported by `--verify-cache`.
 const VERIFY_DIFF_ID_LIMIT: usize = 50;

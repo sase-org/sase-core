@@ -105,6 +105,7 @@ mod changes_tests {
                 "bead_close",
                 "bead_recover_failed_closes",
                 "bead_record_return",
+                "bead_record_contribution",
                 "bead_remove",
                 "bead_remove_many",
                 "bead_set_link_projections",

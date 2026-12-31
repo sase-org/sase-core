@@ -410,8 +410,9 @@ fn versions_are_current() {
     // index-only ID minting. Reducer 3 adds the bead return record; reducer
     // 4 adds `works_on`, which a row cached by an older core lacks.
     // Schema 4 indexes works_on. Reducer 5 keeps +1 evidence without triage.
+    // Reducer 6 adds contributions.
     assert_eq!(READ_MODEL_SCHEMA_VERSION, 4);
-    assert_eq!(READ_MODEL_REDUCER_VERSION, 5);
+    assert_eq!(READ_MODEL_REDUCER_VERSION, 6);
 }
 
 #[test]

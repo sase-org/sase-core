@@ -14,6 +14,7 @@ use crate::artifact_link::{
     ARTIFACT_LINK_ROW_SCHEMA_VERSION,
 };
 
+use super::super::contribution::upsert_contribution;
 use super::super::wire::{
     parse_legacy_note_blob, parse_task_plus_one_observed_since,
     rekey_legacy_note_ids, validate_unique_external_refs, BeadCloseRecordWire,
@@ -644,6 +645,11 @@ pub(in crate::bead) fn apply_event(
             return_record.keep_answer_from(issue.return_record.as_ref());
             issue.return_record = Some(return_record);
             issue.updated_at = event.timestamp.clone();
+        }
+        // `updated_at` stays: a follower ending is not a change to the bead.
+        BeadEventPayloadWire::ContributionRecorded { contribution } => {
+            let issue = existing_issue_mut(issues, &event.issue_id)?;
+            upsert_contribution(&mut issue.contributions, contribution.clone());
         }
     }
     Ok(())

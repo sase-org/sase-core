@@ -6,6 +6,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
+use super::contribution::{validate_contributions, BeadContributionWire};
 use super::works_on::BeadWorksOnWire;
 use crate::artifact_ref::normalize_artifact_ref_list;
 
@@ -301,20 +302,28 @@ impl BeadReturnWire {
 /// whitespace, each at most 200 characters. The shape check stays
 /// deliberately permissive so future ref kinds keep loading.
 pub fn validate_bead_return_ref(value: &str) -> Result<(), BeadError> {
+    validate_evidence_ref("bead return evidence", value)
+}
+
+/// Check one evidence ref's shape. `owner` names the record in errors.
+pub(crate) fn validate_evidence_ref(
+    owner: &str,
+    value: &str,
+) -> Result<(), BeadError> {
     if value.is_empty() || value.trim() != value {
         return Err(BeadError::validation(format!(
-            "bead return evidence ref must not be empty or padded with whitespace: {value:?}"
+            "{owner} ref must not be empty or padded with whitespace: {value:?}"
         )));
     }
     if value.chars().any(char::is_whitespace) {
         return Err(BeadError::validation(format!(
-            "bead return evidence ref must not contain whitespace: {value:?}"
+            "{owner} ref must not contain whitespace: {value:?}"
         )));
     }
     let len = value.chars().count();
     if len > BEAD_RETURN_EVIDENCE_REF_MAX_CHARS {
         return Err(BeadError::validation(format!(
-            "bead return evidence ref must be at most {BEAD_RETURN_EVIDENCE_REF_MAX_CHARS} characters: got {len}"
+            "{owner} ref must be at most {BEAD_RETURN_EVIDENCE_REF_MAX_CHARS} characters: got {len}"
         )));
     }
     Ok(())
@@ -1354,6 +1363,10 @@ pub struct IssueWire {
         skip_serializing_if = "Option::is_none"
     )]
     pub return_record: Option<BeadReturnWire>,
+    /// What each follower did, one record per agent. Unlike the return, it
+    /// can still change after the bead closes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributions: Vec<BeadContributionWire>,
     /// Close-policy stamp: true when the bead's task type required evidence
     /// at create. Immutable after create; every close path enforces it.
     #[serde(default = "false_value", skip_serializing_if = "is_false")]
@@ -1492,6 +1505,8 @@ struct IssueWireRaw {
     pub creation_reason: String,
     #[serde(rename = "return", default)]
     pub return_record: Option<BeadReturnWire>,
+    #[serde(default)]
+    pub contributions: Vec<BeadContributionWire>,
     #[serde(default = "false_value")]
     pub close_requires_return: bool,
     #[serde(default = "false_value")]
@@ -1557,6 +1572,7 @@ impl<'de> Deserialize<'de> for IssueWire {
             external_ref: raw.external_ref,
             creation_reason: raw.creation_reason,
             return_record: raw.return_record,
+            contributions: raw.contributions,
             close_requires_return: raw.close_requires_return,
             close_requires_answer: raw.close_requires_answer,
             close_on_delegated_child: raw.close_on_delegated_child,
@@ -1734,6 +1750,7 @@ impl IssueWire {
         if let Some(return_record) = &self.return_record {
             return_record.validate()?;
         }
+        validate_contributions(&self.contributions)?;
         validate_model_value(&self.model)?;
         Ok(())
     }
@@ -1822,6 +1839,7 @@ mod tests {
             external_ref: String::new(),
             creation_reason: String::new(),
             return_record: None,
+            contributions: Vec::new(),
             close_requires_return: false,
             close_requires_answer: false,
             close_on_delegated_child: false,

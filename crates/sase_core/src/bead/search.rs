@@ -22,6 +22,7 @@ pub const BEAD_SEARCH_FIELD_NAMES: &[&str] = &[
     "links",
     "plus_one_evidence",
     "close_history",
+    "contributions",
     "owner",
     "assignee",
     "model",
@@ -363,6 +364,23 @@ fn searchable_fields(issue: &IssueWire) -> Vec<SearchField<'_>> {
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
+        field(
+            "contributions",
+            issue
+                .contributions
+                .iter()
+                .flat_map(|contribution| {
+                    [
+                        Some(contribution.agent.as_str()),
+                        contribution.summary.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .chain(contribution.refs.iter().map(String::as_str))
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
         field("owner", issue.owner.as_str()),
         field("assignee", issue.assignee.as_str()),
         field("model", issue.model.as_str()),
@@ -514,6 +532,20 @@ mod tests {
                     }];
                 }),
                 "2026-01-01T00:00:00Z",
+            ),
+            (
+                "contributions",
+                phase_issue_with(|issue| {
+                    issue.contributions =
+                        vec![serde_json::from_value(serde_json::json!({
+                            "agent": "demo.cdx",
+                            "outcome": "done",
+                            "summary": "Order by creation date",
+                            "refs": ["research:202612/demo/needle__cdx.md"],
+                        }))
+                        .unwrap()];
+                }),
+                "needle__cdx",
             ),
             (
                 "close_history",
@@ -1228,6 +1260,7 @@ mod tests {
             external_ref: String::new(),
             creation_reason: String::new(),
             return_record: None,
+            contributions: Vec::new(),
             close_requires_return: false,
             close_requires_answer: false,
             close_on_delegated_child: false,

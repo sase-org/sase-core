@@ -13,6 +13,7 @@ pub mod change_ledger;
 pub mod changes;
 pub mod cli;
 pub mod config;
+pub mod contribution;
 pub mod epic_rearm;
 pub mod epic_symbols;
 pub mod events;
@@ -71,6 +72,11 @@ pub use config::{
     default_config, load_config, load_config_from_str, save_config,
     BeadConfigWire,
 };
+pub use contribution::{
+    BeadContributionOutcomeWire, BeadContributionWire,
+    BEAD_CONTRIBUTION_MAX_REFS, BEAD_CONTRIBUTION_SUMMARY_MAX_CHARS,
+    BEAD_CONTRIBUTION_WIRE_SCHEMA_VERSION,
+};
 pub use epic_symbols::{
     assess_epic_symbol_freshness, parse_epic_symbol_entries,
     EpicSymbolFreshnessAssessmentWire, EpicSymbolFreshnessKindWire,
@@ -109,18 +115,19 @@ pub use mutation::{
     close_issues_with_note_and_provenance, closed_bead_launch_note,
     create_issue, edit_issue_note, export_jsonl, init_store,
     mark_ready_to_work, open_issue, open_issue_with_actor,
-    preclaim_epic_work_plan, record_bead_return, recover_failed_closes,
-    release_agent_claim, remove_bead_link, remove_bead_references,
-    remove_dependencies, remove_issue, remove_issue_note, remove_issues,
-    set_bead_link_projection, set_bead_link_projections, snooze_task,
-    sync_is_clean, unmark_ready_to_work, update_issue, update_issues,
-    with_mutation_origin, BeadCreateRequestWire,
-    BeadFailedCloseRecoveryEntryWire, BeadFailedCloseRecoveryRequestWire,
-    BeadFailedCloseRecoveryResultWire, BeadLaunchClaimContextWire,
-    BeadLinkProjectionMissingHolderWire, BeadLinkProjectionMissingKindWire,
-    BeadLinkProjectionOutcomeWire, BeadLinkProjectionRequestWire,
-    BeadLinkProjectionStatusWire, BeadMutationOutcomeWire,
-    BeadPreclaimAssignmentWire, BeadPreclaimRollbackWire,
+    preclaim_epic_work_plan, record_bead_contribution, record_bead_return,
+    recover_failed_closes, release_agent_claim, remove_bead_link,
+    remove_bead_references, remove_dependencies, remove_issue,
+    remove_issue_note, remove_issues, set_bead_link_projection,
+    set_bead_link_projections, snooze_task, sync_is_clean,
+    unmark_ready_to_work, update_issue, update_issues, with_mutation_origin,
+    BeadCreateRequestWire, BeadFailedCloseRecoveryEntryWire,
+    BeadFailedCloseRecoveryRequestWire, BeadFailedCloseRecoveryResultWire,
+    BeadLaunchClaimContextWire, BeadLinkProjectionMissingHolderWire,
+    BeadLinkProjectionMissingKindWire, BeadLinkProjectionOutcomeWire,
+    BeadLinkProjectionRequestWire, BeadLinkProjectionStatusWire,
+    BeadMutationOutcomeWire, BeadPreclaimAssignmentWire,
+    BeadPreclaimRollbackWire, BeadRecordContributionRequestWire,
     BeadRecordReturnRequestWire, BeadUpdateFieldsWire,
     BEAD_CREATE_WIRE_SCHEMA_VERSION, CLOSED_BEAD_LAUNCH_NOTE_PREFIX,
 };

@@ -42,6 +42,7 @@ pub(super) fn issue_with_refs(refs: Vec<String>) -> IssueWire {
         external_ref: String::new(),
         creation_reason: String::new(),
         return_record: None,
+        contributions: Vec::new(),
         close_requires_return: false,
         close_requires_answer: false,
         close_on_delegated_child: false,

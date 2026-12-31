@@ -173,7 +173,9 @@ fn classify(
         | BeadEventOperationWire::TaskSnoozed
         | BeadEventOperationWire::TaskSnoozeCanceled
         | BeadEventOperationWire::TaskSnoozeWoken
-        | BeadEventOperationWire::ReturnRecorded => return None,
+        | BeadEventOperationWire::ReturnRecorded
+        // A follower's own record of its run, also when a person saves it.
+        | BeadEventOperationWire::ContributionRecorded => return None,
     };
     Some((kind, Vec::new()))
 }

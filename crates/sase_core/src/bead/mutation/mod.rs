@@ -4,6 +4,7 @@ mod claims;
 mod close_gate;
 mod close_remove;
 mod completion_recovery;
+mod contribution;
 mod create;
 mod dependencies;
 mod links;
@@ -37,6 +38,7 @@ pub use completion_recovery::{
     recover_failed_closes, BeadFailedCloseRecoveryEntryWire,
     BeadFailedCloseRecoveryRequestWire, BeadFailedCloseRecoveryResultWire,
 };
+pub use contribution::record_bead_contribution;
 pub use create::{create_issue, init_store};
 pub use dependencies::{
     add_bead_references, add_dependency, remove_bead_references,
@@ -53,8 +55,8 @@ pub use mutation_wire::{
     BeadLinkProjectionOutcomeWire, BeadLinkProjectionRequestWire,
     BeadLinkProjectionStatusWire, BeadMutationOutcomeWire,
     BeadPreclaimAssignmentWire, BeadPreclaimRollbackWire,
-    BeadRecordReturnRequestWire, BeadUpdateFieldsWire,
-    BEAD_CREATE_WIRE_SCHEMA_VERSION,
+    BeadRecordContributionRequestWire, BeadRecordReturnRequestWire,
+    BeadUpdateFieldsWire, BEAD_CREATE_WIRE_SCHEMA_VERSION,
 };
 pub use notes_update::{
     append_issue_note, edit_issue_note, remove_issue_note, update_issue,

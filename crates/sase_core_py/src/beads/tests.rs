@@ -102,7 +102,7 @@ fn bead_touch_index_bindings_round_trip_the_complete_snapshot() {
         ] {
             assert!(module.getattr(name).is_ok(), "{name}");
         }
-        assert_eq!(py_bead_touch_index_wire_schema_version(), 4);
+        assert_eq!(py_bead_touch_index_wire_schema_version(), 5);
 
         let dir = tempdir().unwrap();
         let beads_dir = dir.path().join("beads");
@@ -168,7 +168,7 @@ fn bead_touch_index_bindings_round_trip_the_complete_snapshot() {
         let miss = py_to_json_value(miss.bind(py)).unwrap();
         assert_eq!(
             miss,
-            json!({"schema_version": 4, "generation": "", "touches": []})
+            json!({"schema_version": 5, "generation": "", "touches": []})
         );
 
         let refresh =
@@ -178,7 +178,7 @@ fn bead_touch_index_bindings_round_trip_the_complete_snapshot() {
         assert_eq!(
             refresh,
             json!({
-                "schema_version": 4,
+                "schema_version": 5,
                 "generation": generation,
                 "full_rebuild": true,
                 "wrote": true,
@@ -195,7 +195,7 @@ fn bead_touch_index_bindings_round_trip_the_complete_snapshot() {
         assert_eq!(
             query,
             json!({
-                "schema_version": 4,
+                "schema_version": 5,
                 "generation": generation,
                 "touches": [
                     {
@@ -257,9 +257,9 @@ fn bead_touch_index_bindings_round_trip_the_complete_snapshot() {
         assert_eq!(
             fresh,
             json!({
-                "schema_version": 4,
+                "schema_version": 5,
                 "state": "fresh",
-                "index_schema_version": 4,
+                "index_schema_version": 5,
                 "generation": generation,
                 "indexed_streams": 1,
                 "current_streams": 1,
@@ -291,7 +291,7 @@ fn bead_touch_member_bindings_return_only_claimed_rows() {
         fs::write(
             &index_path,
             json!({
-                "schema_version": 4,
+                "schema_version": 5,
                 "generation": "gen-9",
                 "streams": {"s-1": [1, 100]},
                 "touches": [
@@ -338,7 +338,7 @@ fn bead_touch_member_bindings_return_only_claimed_rows() {
         let request = request_obj.bind(py).downcast::<PyDict>().unwrap();
         let out = py_bead_touch_member_query(py, index_str, request).unwrap();
         let out = py_to_json_value(out.bind(py)).unwrap();
-        assert_eq!(out["schema_version"], json!(4));
+        assert_eq!(out["schema_version"], json!(5));
         assert_eq!(out["generation"], json!("gen-9"));
         assert_eq!(out["source"]["missing"], json!(false));
         assert_eq!(out["rows"].as_array().unwrap().len(), 1);
@@ -356,7 +356,7 @@ fn bead_touch_member_bindings_return_only_claimed_rows() {
         fs::write(
             &index_path,
             json!({
-                "schema_version": 4,
+                "schema_version": 5,
                 "generation": "gen-9",
                 "streams": {},
                 "touches": [
@@ -2680,6 +2680,58 @@ fn bead_record_return_binding_round_trips_and_validates() {
         )
         .unwrap_err();
         assert!(error.to_string().contains("exactly one of evidence"));
+    });
+}
+
+#[test]
+fn bead_record_contribution_binding_round_trips_and_validates() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempfile::tempdir().unwrap();
+    core_bead_init_store(temp.path(), "beads", "sase", "owner").unwrap();
+    let beads_dir = temp.path().join("beads");
+    let plan = core_bead_create_issue(
+        &beads_dir,
+        BeadCreateRequestWire {
+            title: "Plan".to_string(),
+            issue_type: IssueTypeWire::Plan,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .issue
+    .unwrap();
+
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let record = |request: JsonValue| {
+            let request = json_value_to_py(py, &request).unwrap();
+            module
+                .getattr("bead_record_contribution")
+                .unwrap()
+                .call1((beads_dir.to_str().unwrap(), &plan.id, request))
+                .map(|recorded| py_to_json_value(&recorded).unwrap())
+        };
+
+        // Only the agent and the outcome are required.
+        let recorded =
+            record(json!({"agent": "demo.cdx", "outcome": "stopped"})).unwrap();
+        assert_eq!(recorded["changed"], json!(true));
+        assert_eq!(
+            recorded["issue"]["contributions"],
+            json!([{
+                "schema_version": 1,
+                "agent": "demo.cdx",
+                "outcome": "stopped",
+                "tries": 1,
+            }])
+        );
+
+        let error = record(json!({"agent": "demo.cdx", "outcome": "partial"}))
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("not a valid BeadRecordContributionRequestWire dict"));
     });
 }
 

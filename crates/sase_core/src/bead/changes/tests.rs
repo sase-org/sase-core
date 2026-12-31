@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use super::unread::unread_changes_from_streams;
 use super::*;
 use crate::artifact_link::{ArtifactLinkOriginWire, BeadLinkDirectionWire};
+use crate::bead::contribution::BeadContributionOutcomeWire;
 use crate::bead::events::{
     merge_bead_event_streams, BeadEventOriginWire, BeadEventStreamWire,
 };
@@ -408,6 +409,7 @@ fn bookkeeping_never_notifies_even_from_a_person() {
                 ..Default::default()
             },
         )?;
+        record_bead_contribution(dir, id, contribution(OTHER, now.clone()))?;
         mark_ready_to_work(dir, &epic, now.clone())?;
         unmark_ready_to_work(dir, &epic, now.clone())?;
         Ok(())
@@ -427,6 +429,45 @@ fn bookkeeping_never_notifies_even_from_a_person() {
     // A note after a snooze is still a note.
     note(&store, Some(Human), OWNER, "One more thing.", 10);
     assert_eq!(kinds(&store), [NoteAdded]);
+}
+
+fn contribution(
+    agent: &str,
+    now: Option<String>,
+) -> BeadRecordContributionRequestWire {
+    BeadRecordContributionRequestWire {
+        agent: agent.to_string(),
+        outcome: BeadContributionOutcomeWire::Done,
+        summary: Some("Order by creation date".to_string()),
+        model: None,
+        started_at: None,
+        finished_at: None,
+        tries: 1,
+        refs: Vec::new(),
+        more_refs: 0,
+        unread: Vec::new(),
+        recorded_by: None,
+        now,
+    }
+}
+
+#[test]
+fn a_contribution_is_never_a_change_whoever_saves_it() {
+    for origin in [None, Some(Human), Some(Bridge), Some(Agent), Some(Host)] {
+        let store = store(OTHER);
+        with_mutation_origin(origin, || {
+            record_bead_contribution(
+                &store.dir,
+                &store.id,
+                BeadRecordContributionRequestWire {
+                    recorded_by: Some(OWNER.to_string()),
+                    ..contribution(OTHER, at(1))
+                },
+            )
+        })
+        .unwrap();
+        assert_eq!(unread(&store), [], "{origin:?}");
+    }
 }
 
 #[test]

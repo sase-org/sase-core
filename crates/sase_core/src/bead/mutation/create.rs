@@ -218,6 +218,7 @@ pub(super) fn run_create(
         external_ref: request.external_ref.clone(),
         creation_reason: creation_reason.clone(),
         return_record: None,
+        contributions: Vec::new(),
         // Without a return there is nothing to base the named bead's close on.
         close_requires_return: request.close_requires_return.unwrap_or(false)
             || request.works_on.is_some(),

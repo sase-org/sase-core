@@ -104,7 +104,7 @@ pub(super) fn stage_return(
     return_record.keep_answer_from(issue.return_record.as_ref());
     return_record.validate()?;
     for evidence in &return_record.evidence {
-        validate_new_return_evidence_kind(evidence)?;
+        validate_new_evidence_kind("bead return evidence", evidence)?;
     }
     issue.return_record = Some(return_record.clone());
     issue.updated_at = recorded_at.clone();
@@ -125,10 +125,11 @@ pub(super) fn stage_return(
     Ok(true)
 }
 
-/// Validate one evidence ref on a **new** return record.
+/// Validate one evidence ref on a **new** record. `owner` names the record in
+/// errors.
 ///
-/// Old events keep loading through the permissive [`BeadReturnWire`] bounds
-/// (length and whitespace only), so this kind check runs only on the
+/// Old events keep loading through the permissive wire bounds (length and
+/// whitespace only), so this kind check runs only on the
 /// record path. It accepts exactly the parent design's kinds, verified
 /// locally with no fetching:
 /// - a bare commit SHA (`7..=40` lowercase hex, via the core `stitch:` SHA
@@ -136,21 +137,24 @@ pub(super) fn stage_return(
 /// - a SASE reference (including provider document kinds) via
 ///   `parse_artifact_ref_canonical`,
 /// - an `https://` URL with a non-empty host.
-fn validate_new_return_evidence_kind(value: &str) -> Result<(), BeadError> {
+pub(super) fn validate_new_evidence_kind(
+    owner: &str,
+    value: &str,
+) -> Result<(), BeadError> {
     if let Some(rest) = value.strip_prefix("https://") {
         let host_end =
             rest.find(['/', '?', '#'].as_slice()).unwrap_or(rest.len());
         let host = &rest[..host_end];
         if host.is_empty() {
             return Err(BeadError::validation(format!(
-                "bead return evidence URL must have a host: {value:?}"
+                "{owner} URL must have a host: {value:?}"
             )));
         }
         return Ok(());
     }
     if value.contains("://") {
         return Err(BeadError::validation(format!(
-            "bead return evidence URL must use https:// with a host, not another scheme: {value:?}"
+            "{owner} URL must use https:// with a host, not another scheme: {value:?}"
         )));
     }
     // Bare SHAs carry no kind separator. Reuse the core SHA syntax by
@@ -166,7 +170,7 @@ fn validate_new_return_evidence_kind(value: &str) -> Result<(), BeadError> {
             parse_artifact_ref_canonical(&format!("stitch:{value}")).map_err(
                 |_| {
                     BeadError::validation(format!(
-                        "bead return evidence ref must be a commit SHA (7-40 lowercase hex), a SASE reference, or an https:// URL with a host: {value:?}"
+                        "{owner} ref must be a commit SHA (7-40 lowercase hex), a SASE reference, or an https:// URL with a host: {value:?}"
                     ))
                 },
             )?;
@@ -175,7 +179,7 @@ fn validate_new_return_evidence_kind(value: &str) -> Result<(), BeadError> {
     }
     parse_artifact_ref_canonical(value).map_err(|_| {
         BeadError::validation(format!(
-            "bead return evidence ref must be a commit SHA (7-40 lowercase hex), a SASE reference, or an https:// URL with a host: {value:?}"
+            "{owner} ref must be a commit SHA (7-40 lowercase hex), a SASE reference, or an https:// URL with a host: {value:?}"
         ))
     })?;
     Ok(())

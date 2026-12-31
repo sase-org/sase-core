@@ -4,6 +4,7 @@ mod claims;
 mod claims_deps;
 mod close;
 mod completion_recovery;
+mod contribution;
 mod create;
 mod delegation_remove;
 mod dependencies;

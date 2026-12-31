@@ -52,7 +52,11 @@ use super::wire::{BeadError, BeadResolutionWire, IssueTypeWire, StatusWire};
 ///
 /// Bumping it makes every existing index a cache miss: the next refresh
 /// rebuilds from the streams and the query returns nothing until then.
-pub const BEAD_TOUCH_INDEX_WIRE_SCHEMA_VERSION: u32 = 4;
+///
+/// A new operation needs a bump too. An older core skips the events it does
+/// not know but records the stream as indexed, so without one their touches
+/// would stay missing after the upgrade. Version 5 adds `contributed`.
+pub const BEAD_TOUCH_INDEX_WIRE_SCHEMA_VERSION: u32 = 5;
 
 /// Bound on the creation reason stored in a [`BeadTouchWire`], in Unicode
 /// scalar values (`char`s). The indexed row carries only this prefix (with
@@ -272,6 +276,7 @@ pub fn verb_for_operation(
         | BeadEventOperationWire::ReferenceRemoved => Some("ref"),
         BeadEventOperationWire::IssueRemoved => Some("removed"),
         BeadEventOperationWire::ReturnRecorded => Some("returned"),
+        BeadEventOperationWire::ContributionRecorded => Some("contributed"),
         BeadEventOperationWire::EpicWorkPreclaimed => None,
     }
 }
@@ -387,7 +392,7 @@ pub fn reduce_stream_touches(
         let Some(verb) = verb_for_operation(event.operation) else {
             continue;
         };
-        let Some(actor) = agent_actor(&event.actor) else {
+        let Some(actor) = agent_actor(event.credited_actor()) else {
             continue;
         };
         accs.entry((event.issue_id.clone(), actor.to_string()))
@@ -984,6 +989,8 @@ struct ParsedEvent {
     /// Trimmed `creation_reason` from an `issue_created` payload, `None`
     /// when the operation is anything else or the reason is blank.
     creation_reason: Option<String>,
+    /// The follower a `contribution_recorded` event is about.
+    contributor: Option<String>,
 }
 
 /// Close facts carried by an `issue_closed` event's payload.
@@ -1020,6 +1027,14 @@ enum NoteDetail {
 }
 
 impl ParsedEvent {
+    /// Who did the work this event records.
+    ///
+    /// A contribution belongs to its follower: when that agent died, the
+    /// bead's owner saves it and is the envelope actor.
+    fn credited_actor(&self) -> &str {
+        self.contributor.as_deref().unwrap_or(&self.actor)
+    }
+
     /// Parse one stream line, or `None` for anything that is not a usable
     /// event: blank or non-JSON text, a missing field, an operation this
     /// build does not know, or a payload whose `kind` disagrees with it.
@@ -1063,8 +1078,20 @@ impl ParsedEvent {
             note_detail,
             close_detail,
             creation_reason: creation_reason_of(operation, payload),
+            contributor: contributor_of(operation, payload),
         })
     }
+}
+
+fn contributor_of(
+    operation: BeadEventOperationWire,
+    payload: &Value,
+) -> Option<String> {
+    if operation != BeadEventOperationWire::ContributionRecorded {
+        return None;
+    }
+    let agent = payload.get("contribution")?.get("agent")?.as_str()?;
+    Some(agent.trim().to_string())
 }
 
 /// Extract the structured note payload, if the operation carries one.
@@ -1219,7 +1246,8 @@ fn meta_update(
         | BeadEventOperationWire::ReadyMarked
         | BeadEventOperationWire::ReadyUnmarked
         | BeadEventOperationWire::TaskPlusOneRecorded
-        | BeadEventOperationWire::ReturnRecorded => MetaUpdate::default(),
+        | BeadEventOperationWire::ReturnRecorded
+        | BeadEventOperationWire::ContributionRecorded => MetaUpdate::default(),
     }
 }
 
@@ -1636,11 +1664,65 @@ mod tests {
             (Op::ReferenceAdded, Some("ref")),
             (Op::ReferenceRemoved, Some("ref")),
             (Op::IssueRemoved, Some("removed")),
+            (Op::ReturnRecorded, Some("returned")),
+            (Op::ContributionRecorded, Some("contributed")),
             (Op::EpicWorkPreclaimed, None),
         ];
         for (operation, verb) in table {
             assert_eq!(verb_for_operation(operation), verb, "{operation:?}");
         }
+    }
+
+    fn contributed(
+        actor: &str,
+        contributor: &str,
+        issue_id: &str,
+        timestamp: &str,
+    ) -> String {
+        event(
+            actor,
+            "contribution_recorded",
+            issue_id,
+            timestamp,
+            json!({"contribution": {"agent": contributor, "outcome": "done"}}),
+        )
+    }
+
+    #[test]
+    fn a_contribution_credits_the_follower_not_whoever_saved_it() {
+        let touches = reduce_stream_touches(
+            "b-1",
+            &lines(&[
+                created(OWNER, "b-1", "Bead", "task", "2026-01-01T00:00:00Z"),
+                bare(OWNER, "issue_closed", "b-1", "2026-01-01T00:01:00Z"),
+                contributed(AGENT_B, AGENT_A, "b-1", "2026-01-01T00:02:00Z"),
+            ]),
+        );
+        assert_eq!(touches.len(), 1);
+        assert_eq!(touches[0].actor, AGENT_A);
+        assert_eq!(touches[0].verbs, verbs(&[("contributed", 1)]));
+        assert_eq!(touches[0].status, "closed");
+    }
+
+    #[test]
+    fn an_index_from_before_contributions_is_rebuilt() {
+        let store = Store::new();
+        store.write_stream(
+            "b-1",
+            &[
+                created(OWNER, "b-1", "Bead", "task", "2026-01-01T00:00:00Z"),
+                contributed(AGENT_A, AGENT_A, "b-1", "2026-01-01T00:02:00Z"),
+            ],
+        );
+        store.refresh();
+        // What an older core leaves: the event skipped, the stream signed.
+        let mut index = store.read_index();
+        index.schema_version = 4;
+        index.touches.clear();
+        store.write_index(&index);
+
+        assert!(store.refresh().full_rebuild);
+        assert_eq!(store.query(None).touches[0].actor, AGENT_A);
     }
 
     #[test]

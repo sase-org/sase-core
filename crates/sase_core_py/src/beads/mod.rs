@@ -14,7 +14,10 @@ use crate::json_bridge::{
 use pyo3::wrap_pyfunction;
 
 use sase_core::bead::events::BeadEventOriginWire;
-use sase_core::bead::mutation::with_mutation_origin;
+use sase_core::bead::mutation::{
+    record_bead_contribution, with_mutation_origin,
+    BeadRecordContributionRequestWire,
+};
 
 use sase_core::bead::epic_symbols::{
     assess_epic_symbol_freshness as core_assess_epic_symbol_freshness,
@@ -1312,6 +1315,30 @@ fn py_bead_record_return<'py>(
     })
 }
 
+/// Save what one follower of a bead did, also after the bead closed.
+#[pyfunction]
+#[pyo3(name = "bead_record_contribution")]
+#[pyo3(signature = (beads_dir, issue_id, request, origin=None))]
+fn py_bead_record_contribution<'py>(
+    py: Python<'py>,
+    beads_dir: &str,
+    issue_id: &str,
+    request: &Bound<'py, PyDict>,
+    origin: Option<&str>,
+) -> PyResult<PyObject> {
+    let request = py_to_json_value(request.as_any())?;
+    let request: BeadRecordContributionRequestWire =
+        serde_json::from_value(request).map_err(|error| {
+            PyValueError::new_err(format!(
+                "request is not a valid BeadRecordContributionRequestWire dict: {error}"
+            ))
+        })?;
+    let beads_dir = PathBuf::from(beads_dir);
+    bead_mutation_to_py(py, origin, || {
+        record_bead_contribution(&beads_dir, issue_id, request)
+    })
+}
+
 fn parse_bead_resolution(value: &str) -> PyResult<BeadResolutionWire> {
     match value {
         "done" => Ok(BeadResolutionWire::Done),
@@ -1896,6 +1923,7 @@ pub(crate) fn register_beads(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_bead_open, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_close, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_record_return, m)?)?;
+    m.add_function(wrap_pyfunction!(py_bead_record_contribution, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_recover_failed_closes, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_merge_event_streams, m)?)?;
     m.add_function(wrap_pyfunction!(

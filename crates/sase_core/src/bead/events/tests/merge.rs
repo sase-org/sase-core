@@ -76,6 +76,88 @@ fn three_way_merge_preserves_independent_plus_ones_and_deduplicates_reporter() {
     );
 }
 
+fn contribution_event(
+    event_id: &str,
+    agent: &str,
+    summary: &str,
+    timestamp: &str,
+) -> BeadEventRecordWire {
+    BeadEventRecordWire {
+        schema_version: BEAD_EVENT_SCHEMA_VERSION,
+        event_id: event_id.to_string(),
+        timestamp: timestamp.to_string(),
+        actor: agent.to_string(),
+        origin: None,
+        operation: BeadEventOperationWire::ContributionRecorded,
+        issue_id: "sase-task".to_string(),
+        payload: serde_json::from_value(serde_json::json!({
+            "kind": "contribution_recorded",
+            "contribution": {
+                "agent": agent, "outcome": "done", "summary": summary,
+            },
+        }))
+        .unwrap(),
+    }
+}
+
+#[test]
+fn contributions_from_two_machines_are_all_kept_and_the_latest_wins() {
+    let created = PendingEvent::created(&task_issue())
+        .into_record("sase-task", 1)
+        .unwrap();
+    let base = BeadEventStreamWire {
+        stream_id: "sase-task".to_string(),
+        root_issue_id: "sase-task".to_string(),
+        events: vec![created],
+    };
+    let mut ours = base.clone();
+    ours.events.push(contribution_event(
+        "ours-a",
+        "agent-a",
+        "first",
+        "2026-01-02T00:00:00Z",
+    ));
+    ours.events.push(contribution_event(
+        "ours-shared",
+        "agent-shared",
+        "newer",
+        "2026-01-02T00:05:00Z",
+    ));
+    let mut theirs = base.clone();
+    theirs.events.push(contribution_event(
+        "theirs-shared",
+        "agent-shared",
+        "older",
+        "2026-01-02T00:01:00Z",
+    ));
+    theirs.events.push(contribution_event(
+        "theirs-b",
+        "agent-b",
+        "second",
+        "2026-01-02T00:02:00Z",
+    ));
+
+    // Whichever machine merges, both reach the same bead.
+    for (left, right) in [(&ours, &theirs), (&theirs, &ours)] {
+        let merged = merge_bead_event_streams(&base, left, right).unwrap();
+        let issues = reduce_event_streams(&[merged]).unwrap();
+        let rows = issues[0]
+            .contributions
+            .iter()
+            .map(|row| (row.agent.as_str(), row.summary.as_deref().unwrap()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                ("agent-a", "first"),
+                ("agent-shared", "newer"),
+                ("agent-b", "second"),
+            ]
+        );
+        assert_eq!(issues[0].updated_at, task_issue().updated_at);
+    }
+}
+
 /// Build one side of a concurrent mint: same id, different bead.
 fn colliding_stream(
     issue_id: &str,

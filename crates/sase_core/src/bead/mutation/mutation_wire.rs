@@ -141,6 +141,36 @@ pub struct BeadRecordReturnRequestWire {
     pub now: Option<String>,
 }
 
+/// Request to save what one follower of a bead did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeadRecordContributionRequestWire {
+    pub agent: String,
+    pub outcome: crate::bead::contribution::BeadContributionOutcomeWire,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default = "crate::bead::contribution::default_contribution_tries")]
+    pub tries: u64,
+    /// Every ref, best first. Those past the limit are counted, not stored.
+    #[serde(default)]
+    pub refs: Vec<String>,
+    /// Refs the caller already left out, added to the ones cut here.
+    #[serde(default)]
+    pub more_refs: u64,
+    #[serde(default)]
+    pub unread: Vec<String>,
+    /// Who saves it. `None` means the agent itself.
+    #[serde(default)]
+    pub recorded_by: Option<String>,
+    #[serde(default)]
+    pub now: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BeadUpdateFieldsWire {
     #[serde(default)]

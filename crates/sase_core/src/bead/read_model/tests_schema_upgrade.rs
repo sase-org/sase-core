@@ -21,7 +21,7 @@ use super::tests_version::{
     assert_cache_matches_replay, committed_meta, seed_event_store, set_meta,
     test_store_path,
 };
-use crate::bead::mutation::append_issue_note;
+use crate::bead::mutation::{append_issue_note, record_bead_contribution};
 
 /// The version 3 tables exactly as released: `issues` has no `works_on`.
 /// Frozen on purpose; do not update it with the live schema.
@@ -371,6 +371,43 @@ fn newer_schema_or_reducer_version_is_left_untouched() {
         let status = read_model_status_at(&beads_dir, &cache_path);
         assert!(status.reason.contains("is newer than"), "{}", status.reason);
     }
+}
+
+#[test]
+fn a_cache_from_before_contributions_gains_them_on_the_next_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let (beads_dir, cache_path) = test_store_path(&temp);
+    seed_event_store(&beads_dir);
+    record_bead_contribution(
+        &beads_dir,
+        "beads-1.1",
+        serde_json::from_value(serde_json::json!({
+            "agent": "demo.cdx", "outcome": "done",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    rebuild_read_model_at(&beads_dir, &cache_path).unwrap();
+    // Reducer 5 rows are otherwise fresh, so only the version tells.
+    rusqlite::Connection::open(&cache_path)
+        .unwrap()
+        .execute(
+            "UPDATE issues SET row = json_remove(row, '$.contributions')",
+            [],
+        )
+        .unwrap();
+    set_meta(&cache_path, "reducer_version", "5");
+
+    let snapshot = cached_store_snapshot_at(&beads_dir, &cache_path)
+        .unwrap()
+        .expect("the first read must rebuild, not fall back to replay");
+    let phase = snapshot
+        .issues
+        .iter()
+        .find(|issue| issue.id == "beads-1.1")
+        .unwrap();
+    assert_eq!(phase.contributions[0].agent, "demo.cdx");
+    assert_upgraded_and_served(&beads_dir, &cache_path);
 }
 
 #[test]
