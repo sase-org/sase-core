@@ -50,6 +50,6 @@ pub use wire::{
     BeadChangeLedgerPruneWire, BeadChangeSignalEventWire,
     BeadChangeSignalOutcomeWire, BeadChangeSignalWire,
     BeadSessionRecordOutcomeWire, BeadSessionRecordUpdateWire,
-    BeadSessionRecordWire, CHANGE_LEDGER_RETENTION_DAYS,
+    BeadSessionRecordWire, BeadSessionRoleWire, CHANGE_LEDGER_RETENTION_DAYS,
     CHANGE_LEDGER_WIRE_SCHEMA_VERSION, CHANGE_SIGNAL_EVENT_LIMIT,
 };

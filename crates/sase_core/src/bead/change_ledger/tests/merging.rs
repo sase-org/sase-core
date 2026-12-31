@@ -85,6 +85,35 @@ fn session_updates_settle_on_one_record_in_any_order() {
 }
 
 #[test]
+fn ownership_survives_late_follower_updates_and_ordinary_reads() {
+    use BeadSessionRoleWire::{Follower, Owner};
+
+    let follow = BeadSessionRecordUpdateWire {
+        role: Some(Follower),
+        baseline_event_ids: Some(ids(&["e1"])),
+        ..update(1)
+    };
+    let read = BeadSessionRecordUpdateWire {
+        read_event_ids: ids(&["e2"]),
+        ..update(2)
+    };
+    let take_over = BeadSessionRecordUpdateWire {
+        role: Some(Owner),
+        ..update(3)
+    };
+
+    for order in permutations(&[follow.clone(), read.clone()]) {
+        assert_eq!(apply(&order).role, Some(Follower));
+    }
+    for order in permutations(&[follow, read, take_over]) {
+        let record = apply(&order);
+        assert_eq!(record.role, Some(Owner));
+        assert_eq!(record.baseline.unwrap().at, at(1));
+        assert_eq!(record.read["e2"], at(2));
+    }
+}
+
+#[test]
 fn a_read_before_the_seed_leaves_the_record_without_a_starting_point() {
     let read = BeadSessionRecordUpdateWire {
         read_event_ids: ids(&["e1"]),

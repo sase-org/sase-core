@@ -251,6 +251,14 @@ assert record["cutoff"]["event_ids"] == ["e4"]
 assert record == core.bead_change_session_read(root, session, bead)
 assert core.bead_change_session_list(root, bead) == [record]
 assert update(clear_cutoff=True)["record"]["cutoff"] is None
+assert "role" not in record
+
+helper = {"session_id": "helper", "bead_id": bead, "at": AT}
+core.bead_change_session_update(root, dict(helper, role="follower", baseline_event_ids=[]))
+core.bead_change_session_update(root, dict(helper, read_event_ids=["e2"]))
+assert core.bead_change_session_read(root, "helper", bead)["role"] == "follower"
+core.bead_change_session_update(root, dict(helper, role="owner"))
+assert core.bead_change_session_list(root, bead)[0]["role"] == "owner"
 
 assert core.bead_change_ledger_tracked_beads(root) == [bead]
 assert core.bead_change_ledger_paths(root, session, bead) == {
@@ -267,6 +275,7 @@ assert core.bead_change_ledger_prune(root) == {
 
 for call in (
     lambda: update(seen_event_ids=["e1"]),
+    lambda: update(role="observer"),
     lambda: core.bead_change_signal_publish(root, bead, [{"event_id": "e1"}]),
     lambda: core.bead_change_signal_read(root, "../escape"),
 ):

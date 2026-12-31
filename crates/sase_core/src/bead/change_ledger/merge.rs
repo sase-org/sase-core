@@ -37,6 +37,7 @@ pub(super) fn empty_record(
         schema_version: CHANGE_LEDGER_WIRE_SCHEMA_VERSION,
         session_id: session_id.to_string(),
         bead_id: bead_id.to_string(),
+        role: None,
         baseline: None,
         shown: BTreeMap::new(),
         read: BTreeMap::new(),
@@ -94,6 +95,7 @@ pub(super) fn merge_record(
     }
     let at = normalized_time(&update.at)?;
     let mut merged = record.clone();
+    merged.role = record.role.max(update.role);
     if let Some(ids) = &update.baseline_event_ids {
         let seed = event_set(&at, ids)?;
         merged.baseline = Some(match merged.baseline.take() {
