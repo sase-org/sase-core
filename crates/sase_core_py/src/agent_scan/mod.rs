@@ -473,6 +473,31 @@ fn py_prune_hidden_terminal_agent_artifact_index_rows<'py>(
     json_value_to_py(py, &value)
 }
 
+/// Read dismissal state, publish a guarded full projection, or apply
+/// confirmed cleanup/wipe changes. The generation check includes backfill
+/// and projection metadata in the same transaction.
+#[pyfunction]
+#[pyo3(name = "update_agent_artifact_index_dismissals")]
+fn py_update_agent_artifact_index_dismissals<'py>(
+    py: Python<'py>,
+    index_path: &str,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let request =
+        serde_json::from_value(py_to_json_value(request)?).map_err(|e| {
+            PyValueError::new_err(format!("invalid dismissal request: {e}"))
+        })?;
+    let index = PathBuf::from(index_path);
+    let result = py
+        .allow_threads(|| {
+            sase_core::agent_scan::update_agent_artifact_index_dismissals(
+                &index, request,
+            )
+        })
+        .map_err(PyRuntimeError::new_err)?;
+    serialize_to_py(py, &result)
+}
+
 /// Back-fill dismissed identities for visible dead members of dismissed
 /// agent sessions.
 fn reconcile_agent_artifact_index_dismissed_agent_session_members_impl<'py>(
@@ -1534,6 +1559,10 @@ pub(crate) fn register_agent_scan(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(
         py_reconcile_agent_artifact_index_dismissed_agent_session_members,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        py_update_agent_artifact_index_dismissals,
         m
     )?)?;
     m.add_function(wrap_pyfunction!(py_read_agent_artifact_index_meta, m)?)?;

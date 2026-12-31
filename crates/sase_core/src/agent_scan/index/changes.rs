@@ -199,6 +199,12 @@ pub(super) fn reset_agent_artifact_index_cursor(
             |row| row.get(0),
         )
         .map_err(|error| error.to_string())?;
+    // Rebuilding the artifact tree can change the entire session graph.
+    // Rotate the dismissal guard and require fresh proof of its backfill.
+    conn.execute(
+        "DELETE FROM meta WHERE key IN ('dismissal_generation', 'dismissal_baseline', 'dismissed_projection')",
+        [],
+    ).map_err(|error| error.to_string())?;
     conn.execute("DELETE FROM agent_artifact_changes", [])
         .map_err(|error| error.to_string())?;
     conn.execute("UPDATE agent_artifacts SET change_seq = NULL", [])

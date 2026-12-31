@@ -1,4 +1,4 @@
-use super::changes::{next_change_seq, record_dismissal_change};
+use super::dismissal_projection::invalidate_dismissal_baseline;
 use super::index_wire::{
     AgentArtifactIndexUpdateWire, AGENT_ARTIFACT_INDEX_SCHEMA_VERSION,
 };
@@ -48,7 +48,7 @@ pub fn replace_agent_artifact_index_dismissed_agents_with_force(
     dismissed: &[AgentCleanupIdentityWire],
     force: bool,
 ) -> Result<AgentArtifactIndexUpdateWire, String> {
-    let mut sql_statements = 0u64;
+    let mut sql_statements = 1u64; // load the current set
     let conn = open_index(index_path)?;
     let desired: BTreeSet<AgentCleanupIdentityWire> =
         dismissed.iter().cloned().collect();
@@ -57,27 +57,12 @@ pub fn replace_agent_artifact_index_dismissed_agents_with_force(
     let current = load_dismissed_identity_set(&tx)?;
     let changed = current != desired;
 
-    let (rows_indexed, rows_deleted) = if force {
-        let deleted = tx
-            .execute("DELETE FROM dismissed_agents", [])
-            .map_err(|e| e.to_string())? as u64;
-        sql_statements += 1;
-        sql_statements += insert_dismissed_identities(&tx, desired.iter())?;
-        (desired.len() as u64, deleted)
-    } else {
-        sql_statements += 1;
-        let removed: Vec<_> = current.difference(&desired).cloned().collect();
-        let added: Vec<_> = desired.difference(&current).cloned().collect();
-        sql_statements += delete_dismissed_identities(&tx, &removed)?;
-        sql_statements += insert_dismissed_identities(&tx, added.iter())?;
-        (desired.len() as u64, removed.len() as u64)
-    };
+    let (rows_deleted, statements) =
+        write_dismissed_difference(&tx, &current, &desired, force)?;
+    sql_statements += statements;
 
-    if changed {
-        let seq = next_change_seq(&tx)?;
-        record_dismissal_change(&tx, seq)?;
-    }
-
+    // A standalone replacement carries no proof of bundle coverage.
+    invalidate_dismissal_baseline(&tx, changed)?;
     tx.commit().map_err(|e| e.to_string())?;
     sql_statements += 1;
     record_index_sql_statements(sql_statements);
@@ -85,14 +70,35 @@ pub fn replace_agent_artifact_index_dismissed_agents_with_force(
     Ok(AgentArtifactIndexUpdateWire {
         schema_version: AGENT_ARTIFACT_INDEX_SCHEMA_VERSION,
         index_path: index_path.to_string_lossy().into_owned(),
-        projects_root: String::new(),
-        rows_indexed,
+        rows_indexed: desired.len() as u64,
         rows_deleted,
-        rows_skipped: 0,
-        hidden_terminal_rows_retained: 0,
-        hidden_terminal_rows_pruned: 0,
         ..AgentArtifactIndexUpdateWire::default()
     })
+}
+
+/// Both sets must cover the same scope. Only a full sync can force a rewrite.
+pub(super) fn write_dismissed_difference(
+    tx: &Connection,
+    current: &BTreeSet<AgentCleanupIdentityWire>,
+    desired: &BTreeSet<AgentCleanupIdentityWire>,
+    force: bool,
+) -> Result<(u64, u64), String> {
+    let mut sql_statements = 0;
+    let deleted = if force {
+        let deleted = tx
+            .execute("DELETE FROM dismissed_agents", [])
+            .map_err(|e| e.to_string())? as u64;
+        sql_statements += 1;
+        sql_statements += insert_dismissed_identities(tx, desired)?;
+        deleted
+    } else {
+        let removed: Vec<_> = current.difference(desired).cloned().collect();
+        sql_statements += delete_dismissed_identities(tx, &removed)?;
+        sql_statements +=
+            insert_dismissed_identities(tx, desired.difference(current))?;
+        removed.len() as u64
+    };
+    Ok((deleted, sql_statements))
 }
 
 /// Counts from reconciling visible members of already-dismissed agent sessions.
@@ -121,12 +127,40 @@ pub fn reconcile_agent_artifact_index_dismissed_agent_session_members(
     dry_run: bool,
 ) -> Result<AgentArtifactIndexDismissalReconcileWire, String> {
     let conn = open_index(index_path)?;
-    let mut sql_statements = 0u64;
+    // Never publish a backfill computed before a concurrent wipe.
+    let tx = if dry_run {
+        None
+    } else {
+        Some(begin_index_write(&conn)?)
+    };
     let dismissed =
         DismissedIndex::from_identities(load_dismissed_identity_set(&conn)?);
-    sql_statements += 1;
-    let snapshot = select_dismissal_reconcile_snapshot(&conn)?;
-    sql_statements += 1;
+    let snapshot = select_dismissal_reconcile_snapshot(&conn, false)?;
+    let (report, additions) =
+        reconcile_snapshot(index_path, dry_run, snapshot, &dismissed);
+    let mut sql_statements = 2;
+    if let Some(tx) = tx {
+        if !additions.is_empty() {
+            sql_statements +=
+                insert_dismissed_identities(&tx, additions.keys())?;
+            invalidate_dismissal_baseline(&tx, true)?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        sql_statements += 2;
+    }
+    record_index_sql_statements(sql_statements);
+    Ok(report)
+}
+
+/// Map each derived identity to one direct dismissal that justified it.
+pub(super) type Backfills = BTreeMap<AgentCleanupIdentityWire, String>;
+
+pub(super) fn reconcile_snapshot(
+    index_path: &Path,
+    dry_run: bool,
+    snapshot: DismissalReconcileSnapshot,
+    dismissed: &DismissedIndex,
+) -> (AgentArtifactIndexDismissalReconcileWire, Backfills) {
     let mut report = AgentArtifactIndexDismissalReconcileWire {
         schema_version: AGENT_ARTIFACT_INDEX_SCHEMA_VERSION,
         index_path: index_path.to_string_lossy().into_owned(),
@@ -134,7 +168,7 @@ pub fn reconcile_agent_artifact_index_dismissed_agent_session_members(
         candidate_rows: snapshot.candidates.len() as u64,
         ..AgentArtifactIndexDismissalReconcileWire::default()
     };
-    let mut additions = BTreeSet::new();
+    let mut additions = Backfills::new();
 
     for candidate in snapshot.candidates {
         let agent_session_key = (
@@ -152,7 +186,7 @@ pub fn reconcile_agent_artifact_index_dismissed_agent_session_members(
             continue;
         }
         let summary = RecordSummary::from_record(&record);
-        if record_is_dismissed_in_memory(&record, &summary, &dismissed) {
+        if record_is_dismissed_in_memory(&record, &summary, dismissed) {
             report.rows_already_dismissed += 1;
             continue;
         }
@@ -163,30 +197,17 @@ pub fn reconcile_agent_artifact_index_dismissed_agent_session_members(
             report.rows_skipped_no_dismissed_root += 1;
             continue;
         };
-        if !agent_session_root_dismissed_from_snapshot(
-            &lineage_candidate,
-            rows,
-            &dismissed,
-        ) {
+        let Some(source) =
+            dismissal_source_from_snapshot(&lineage_candidate, rows, dismissed)
+        else {
             report.rows_skipped_no_dismissed_root += 1;
             continue;
-        }
-        additions.insert(dismissed_identity_for_record(&record, &summary));
+        };
+        additions
+            .insert(dismissed_identity_for_record(&record, &summary), source);
     }
-
     report.rows_backfilled = additions.len() as u64;
-    if dry_run || additions.is_empty() {
-        record_index_sql_statements(sql_statements);
-        return Ok(report);
-    }
-
-    let tx = begin_index_write(&conn)?;
-    sql_statements += 1;
-    sql_statements += insert_dismissed_identities(&tx, additions.iter())?;
-    tx.commit().map_err(|e| e.to_string())?;
-    sql_statements += 1;
-    record_index_sql_statements(sql_statements);
-    Ok(report)
+    (report, additions)
 }
 
 #[cfg(test)]
@@ -378,7 +399,23 @@ pub(super) fn delete_dismissed_identities(
 
 pub(super) fn select_dismissal_reconcile_snapshot(
     conn: &Connection,
+    scoped: bool,
 ) -> Result<DismissalReconcileSnapshot, String> {
+    // Drive each scoped read from the small set of suffixes. A project
+    // may have tens of thousands of unrelated sessions in one workflow.
+    let (candidate_source, lineage_source) = if scoped {
+        ("dismissal_scope CROSS JOIN agent_artifacts ON timestamp = suffix",
+         "dismissal_scope CROSS JOIN agent_artifacts a ON a.timestamp = suffix")
+    } else {
+        (
+            "agent_artifacts",
+            "agent_artifacts a WHERE EXISTS (
+            SELECT 1 FROM candidates c
+            WHERE c.project_name = a.project_name
+              AND c.workflow_dir_name = a.workflow_dir_name
+        )",
+        )
+    };
     let sql = format!(
         r#"
         WITH candidates AS (
@@ -400,7 +437,7 @@ pub(super) fn select_dismissal_reconcile_snapshot(
                 has_waiting_marker,
                 has_workflow_state,
                 workflow_status
-            FROM agent_artifacts
+            FROM {candidate_source}
             WHERE hidden = 0
               AND (
                   parent_timestamp IS NOT NULL
@@ -450,12 +487,7 @@ pub(super) fn select_dismissal_reconcile_snapshot(
             a.has_waiting_marker,
             a.has_workflow_state,
             a.workflow_status
-        FROM agent_artifacts a
-        WHERE EXISTS (
-            SELECT 1 FROM candidates c
-            WHERE c.project_name = a.project_name
-              AND c.workflow_dir_name = a.workflow_dir_name
-        )
+        FROM {lineage_source}
         ORDER BY is_candidate DESC, project_name ASC,
                  workflow_dir_name ASC, timestamp ASC
         "#
@@ -575,20 +607,6 @@ pub(super) fn lineage_row_is_dismissed(
     )
 }
 
-pub(super) fn dismissed_parent_suffix_from_index(
-    seed: &IndexedLineageRow,
-    dismissed: &DismissedIndex,
-) -> bool {
-    [
-        seed.parent_timestamp.as_deref(),
-        seed.retry_of_timestamp.as_deref(),
-        seed.retry_chain_root_timestamp.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|candidate| dismissed.suffix_exists(candidate))
-}
-
 pub(super) fn snapshot_select_lineage_rows(
     rows: &[DismissalLineageRow],
     timestamps: &BTreeSet<String>,
@@ -651,24 +669,30 @@ pub(super) fn agent_session_root_row_from_snapshot<'a>(
         })
 }
 
-pub(super) fn agent_session_root_dismissed_from_snapshot(
+fn dismissal_source_from_snapshot(
     candidate: &AgentSessionDismissalLineageCandidateWire,
     rows: &[DismissalLineageRow],
     dismissed: &DismissedIndex,
-) -> bool {
-    let Some(seed) = rows
+) -> Option<String> {
+    let seed = rows
         .iter()
-        .find(|row| row.lineage.timestamp == candidate.timestamp)
-    else {
-        return false;
-    };
-    if dismissed_parent_suffix_from_index(&seed.lineage, dismissed) {
-        return true;
+        .find(|row| row.lineage.timestamp == candidate.timestamp)?;
+    for suffix in [
+        seed.lineage.parent_timestamp.as_deref(),
+        seed.lineage.retry_of_timestamp.as_deref(),
+        seed.lineage.retry_chain_root_timestamp.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if dismissed.suffix_exists(suffix) {
+            return Some(suffix.to_owned());
+        }
     }
     if candidate.seed_definitively_dead
         && dismissed.suffix_exists(&seed.lineage.timestamp)
     {
-        return true;
+        return Some(seed.lineage.timestamp.clone());
     }
     let mut timestamps: BTreeSet<String> = BTreeSet::new();
     insert_lineage_timestamp(&mut timestamps, &seed.lineage.timestamp);
@@ -698,21 +722,17 @@ pub(super) fn agent_session_root_dismissed_from_snapshot(
     {
         root
     } else {
-        let Some(root) = agent_session_root_row_from_snapshot(
+        agent_session_root_row_from_snapshot(
             rows,
             seed.lineage.agent_session.as_deref(),
-        ) else {
-            return false;
-        };
-        root.lineage.clone()
+        )?
+        .lineage
+        .clone()
     };
-    let Some(root_row) = rows
+    let root_row = rows
         .iter()
-        .find(|row| row.lineage.artifact_dir == root.artifact_dir)
-    else {
-        return false;
-    };
-    lineage_row_is_dismissed(root_row, dismissed)
+        .find(|row| row.lineage.artifact_dir == root.artifact_dir)?;
+    lineage_row_is_dismissed(root_row, dismissed).then_some(root.timestamp)
 }
 
 pub(super) fn record_is_dismissed(

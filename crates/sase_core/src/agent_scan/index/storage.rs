@@ -150,6 +150,29 @@ pub(super) fn open_index_with_busy_timeout(
             ON agent_artifacts(project_name, workflow_dir_name, retried_as_timestamp);
         CREATE INDEX IF NOT EXISTS idx_agent_artifacts_retry_chain_root_timestamp
             ON agent_artifacts(project_name, workflow_dir_name, retry_chain_root_timestamp);
+        -- A cleanup knows suffixes, not the project/workflow of every
+        -- surviving reference. The composite lineage indexes need both.
+        CREATE INDEX IF NOT EXISTS idx_agent_artifacts_timestamp
+            ON agent_artifacts(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_agent_artifacts_parent_suffix
+            ON agent_artifacts(parent_timestamp) WHERE parent_timestamp IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_agent_artifacts_retry_of_suffix
+            ON agent_artifacts(retry_of_timestamp) WHERE retry_of_timestamp IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_agent_artifacts_retried_as_suffix
+            ON agent_artifacts(retried_as_timestamp) WHERE retried_as_timestamp IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_agent_artifacts_retry_root_suffix
+            ON agent_artifacts(retry_chain_root_timestamp) WHERE retry_chain_root_timestamp IS NOT NULL;
+        -- Only identities absent from the direct JSON + bundle input.
+        -- Retain the reason even if the artifact or its root disappears.
+        CREATE TABLE IF NOT EXISTS dismissed_agent_backfills (
+            raw_suffix TEXT NOT NULL,
+            agent_type TEXT NOT NULL,
+            cl_name TEXT NOT NULL,
+            source_suffix TEXT NOT NULL,
+            PRIMARY KEY (raw_suffix, agent_type, cl_name)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_dismissed_backfills_source
+            ON dismissed_agent_backfills(source_suffix);
         CREATE TABLE IF NOT EXISTS dismissed_agents (
             agent_type TEXT NOT NULL,
             cl_name TEXT NOT NULL,

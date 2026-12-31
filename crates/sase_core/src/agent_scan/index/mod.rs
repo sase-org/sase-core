@@ -11,6 +11,8 @@ mod candidates;
 mod changes;
 mod checkpoint;
 mod dismissal;
+mod dismissal_projection;
+mod dismissal_scope;
 mod group_selection;
 mod index_wire;
 mod lineage;
@@ -48,6 +50,12 @@ pub use dismissal::{
     replace_agent_artifact_index_dismissed_agents,
     replace_agent_artifact_index_dismissed_agents_with_force,
     AgentArtifactIndexDismissalReconcileWire,
+};
+
+pub use dismissal_projection::{
+    update_agent_artifact_index_dismissals,
+    AgentArtifactIndexDismissalRequestWire,
+    AgentArtifactIndexDismissalResultWire,
 };
 
 pub use index_wire::{

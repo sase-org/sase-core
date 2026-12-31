@@ -2040,3 +2040,49 @@ fn full_reusable_binding_keeps_independent_payloads_detached() {
         );
     });
 }
+
+#[test]
+fn dismissal_projection_binding_round_trips_sync_update_and_conflict() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let tmp = tempfile::tempdir().unwrap();
+        let index = tmp.path().join("index.sqlite");
+        let module = PyModule::new_bound(py, "dismissals").unwrap();
+        register_agent_scan(&module).unwrap();
+        let binding = module
+            .getattr("update_agent_artifact_index_dismissals")
+            .unwrap();
+        let call = |request: serde_json::Value| {
+            let arg = json_value_to_py(py, &request).unwrap();
+            binding
+                .call1((index.to_str().unwrap(), arg))
+                .map(|v| py_to_json_value(&v).unwrap())
+        };
+        let state = call(json!({"operation":"state"})).unwrap();
+        assert_eq!(state["baseline_ready"], false);
+        let sync = json!({
+            "operation": "sync", "expected_generation": state["generation"],
+            "identities": [], "complete": true, "projection": "source-proof"
+        });
+        let baseline = call(sync.clone()).unwrap();
+        assert_eq!(baseline["projection"], "source-proof");
+        assert_eq!(baseline["baseline_ready"], true);
+        assert_eq!(baseline["reconcile"]["rows_backfilled"], 0);
+        let id =
+            json!({"agent_type":"run", "cl_name":"one", "raw_suffix":null});
+        let update =
+            call(json!({"operation":"update", "added":[id, id]})).unwrap();
+        assert_eq!(update["changed"], true);
+        assert_ne!(baseline["generation"], update["generation"]);
+        assert!(update["projection"].is_null());
+        let conflict = call(sync).unwrap();
+        assert_eq!(conflict["conflict"], true);
+        assert_eq!(conflict["generation"], update["generation"]);
+        let removed =
+            call(json!({"operation":"update", "removed":[id]})).unwrap();
+        assert_eq!(removed["changed"], true);
+        assert!(call(json!({"operation":"sync", "identities":[]}))
+            .unwrap_err()
+            .is_instance_of::<PyValueError>(py));
+    });
+}

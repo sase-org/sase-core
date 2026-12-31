@@ -3,6 +3,7 @@ mod agent_session_filter;
 mod change_cursor;
 mod checkpoint;
 mod clan_context;
+mod dismissal_projection;
 mod group_selection;
 mod history;
 mod launch_bead;
