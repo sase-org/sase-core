@@ -27,6 +27,7 @@ mod agent_hijack;
 mod agent_holds;
 mod agent_identity;
 mod agent_launch;
+mod agent_name_sources;
 mod agent_run_state;
 mod agent_scan;
 mod agent_tab;
@@ -96,6 +97,7 @@ fn sase_core_rs(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     release_steward::register_release_steward(m)?;
     command_line::register_command_line(m)?;
     agent_identity::register_agent_identity(m)?;
+    agent_name_sources::register_agent_name_sources(m)?;
     vcs::register_vcs(m)?;
     config::register_config(m)?;
     editor_completion::register_editor_completion(m)?;
