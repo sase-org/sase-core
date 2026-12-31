@@ -4942,7 +4942,7 @@ mod tests {
         );
         write_json(
             &invalid.join("agent_meta.json"),
-            json!({"name": "invalid", "queue_capacity_multiplier": 1.125}),
+            json!({"name": "invalid", "queue_capacity_multiplier": 1.0001}),
         );
 
         let snapshot = scan_agent_artifacts(

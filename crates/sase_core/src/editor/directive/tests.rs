@@ -135,7 +135,7 @@ fn contract_covers_the_audited_directive_matrix() {
             .iter()
             .map(|value| value.value.as_str())
             .collect::<Vec<_>>(),
-        ["1", "100", "1.5x"]
+        ["1", "100", "1.5x", "3/4"]
     );
     assert_eq!(
         on_queue
@@ -758,7 +758,7 @@ fn queue_name_completion_documents_capacity_budget() {
     assert_eq!(
         on_queue.documentation.as_deref(),
         Some(
-            "Set this launch's capacity budget, <M>x multiplier of this machine's max_running_agents budget, priority, and capacity weight"
+            "Set this launch's capacity budget (units, <M>x multiplier, or fraction such as 3/4 of max_running_agents), priority, and capacity weight"
         )
     );
 }
@@ -1262,10 +1262,11 @@ fn clause_candidates_cover_roles_conflicts_and_self_references() {
             "weight=",
             "1",
             "100",
-            "1.5x"
+            "1.5x",
+            "3/4"
         ]
     );
-    assert_eq!(queue_insertions("%q:"), ["1", "100", "1.5x"]);
+    assert_eq!(queue_insertions("%q:"), ["1", "100", "1.5x", "3/4"]);
     assert_eq!(
         queue_insertions("%q(5, "),
         ["p=", "priority=", "w=", "weight="]
@@ -1276,11 +1277,11 @@ fn clause_candidates_cover_roles_conflicts_and_self_references() {
     );
     assert_eq!(
         queue_insertions("%q(p=20, "),
-        ["capacity=", "w=", "weight=", "1", "100", "1.5x"]
+        ["capacity=", "w=", "weight=", "1", "100", "1.5x", "3/4"]
     );
     assert_eq!(
         queue_insertions("%q(w=0.25, "),
-        ["capacity=", "p=", "priority=", "1", "100", "1.5x"]
+        ["capacity=", "p=", "priority=", "1", "100", "1.5x", "3/4"]
     );
     assert_eq!(queue_insertions("%q(weight="), ["0", "0.25", "1.0", "2.0"]);
     assert!(queue_insertions("%q(")

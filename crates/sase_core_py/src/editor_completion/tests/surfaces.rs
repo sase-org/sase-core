@@ -512,7 +512,7 @@ fn directive_contract_and_completion_bindings_return_plain_json_shapes() {
             .iter()
             .map(|value| value["value"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(suggestions, ["1", "100", "1.5x"]);
+        assert_eq!(suggestions, ["1", "100", "1.5x", "3/4"]);
         assert!(!suggestions.contains(&"0"));
         let capacity_kw = on_queue["keywords"]
             .as_array()

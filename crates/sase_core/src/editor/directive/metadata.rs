@@ -139,6 +139,10 @@ const WAIT_CAPACITY_BUDGET_SUGGESTIONS: &[DirectiveSuggestedValue] = &[
         documentation:
             "1.5× this machine's effective max_running_agents budget",
     },
+    DirectiveSuggestedValue {
+        value: "3/4",
+        documentation: "Three quarters of this machine's effective max_running_agents budget",
+    },
 ];
 
 const WAIT_PRIORITY_SUGGESTIONS: &[DirectiveSuggestedValue] = &[
@@ -411,8 +415,8 @@ pub(super) const QUEUE_DIRECTIVE_ON: DirectiveMetadata = DirectiveMetadata {
     name: "queue",
     alias: Some("q"),
     description:
-        "Set this launch's capacity budget, <M>x multiplier of this machine's max_running_agents budget, priority, and capacity weight",
-    argument_hint: ":N or <M>x or (N, <M>x, capacity=, priority=, p=, weight=, w=)",
+        "Set this launch's capacity budget (units, <M>x multiplier, or fraction such as 3/4 of max_running_agents), priority, and capacity weight",
+    argument_hint: ":N or <M>x or A/B (3/4) or (N, <M>x, A/B, capacity=, priority=, p=, weight=, w=)",
     takes_argument: true,
     allows_multiple: true,
     syntax_forms: COLON_PAREN,
@@ -426,7 +430,7 @@ const QUEUE_BUDGET_KEYWORDS: &[DirectiveKeywordSpec] = &[
     DirectiveKeywordSpec {
         name: "capacity",
         description:
-            "This launch's capacity budget, replacing max_running_agents, or <M>x multiplier of this machine's max_running_agents budget",
+            "Capacity in units, or a share of this machine's effective max_running_agents as a <M>x multiplier or fraction such as 3/4",
         value_role: DirectiveValueRole::PositiveInt,
         repeatable: false,
         conflicts_with: &[],

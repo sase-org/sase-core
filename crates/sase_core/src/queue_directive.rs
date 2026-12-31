@@ -178,7 +178,7 @@ pub fn normalize_persisted_queue_capacity(
 /// Normalize persisted capacity forms for admission and continuation
 /// reauthoring. An integer wins over a multiplier when both are present so an
 /// older integer-only writer cannot accidentally change an existing budget.
-/// An authored integer or `<M>x` budget below `effective_weight` is lifted to
+/// An authored integer or scaled budget below `effective_weight` is lifted to
 /// `effective_weight` so a heavy agent with a small budget (such as `%q:1`)
 /// waits for occupied load to drain rather than deadlocking forever.
 pub fn normalize_persisted_queue_capacity_with_multiplier(
@@ -342,7 +342,7 @@ pub struct QueueFieldsWire {
     pub weight: Option<f64>,
 }
 
-/// One authored capacity form: an integer budget or a `<M>x` multiplier.
+/// One authored capacity form: an integer budget or a multiplier.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct QueueCapacityValueWire {
@@ -355,7 +355,72 @@ pub struct QueueCapacityValueWire {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QueueCapacityKind {
     Absolute(u32),
-    MultiplierHundredths(u32),
+    Multiplier(CapacityRatio),
+}
+
+const MAX_FRACTION_PART: u32 = 1000;
+
+/// Denominator 100 for exact hundredths, otherwise a reduced fraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CapacityRatio {
+    numerator: u32,
+    denominator: u32,
+}
+
+impl CapacityRatio {
+    fn hundredths(numerator: u32) -> Self {
+        Self {
+            numerator,
+            denominator: 100,
+        }
+    }
+
+    fn from_fraction(numerator: u32, denominator: u32) -> Self {
+        // Both parts are bounded by MAX_FRACTION_PART.
+        if (numerator * 100).is_multiple_of(denominator) {
+            return Self::hundredths(numerator * 100 / denominator);
+        }
+        let (mut a, mut b) = (numerator, denominator);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        Self {
+            numerator: numerator / a,
+            denominator: denominator / a,
+        }
+    }
+
+    fn as_multiplier(self) -> f64 {
+        f64::from(self.numerator) / f64::from(self.denominator)
+    }
+
+    fn from_multiplier(value: f64) -> Option<Self> {
+        if let Some(hundredths) = queue_capacity_multiplier_hundredths(value) {
+            return Some(Self::hundredths(hundredths));
+        }
+        if !value.is_finite()
+            || value <= 0.0
+            || value > f64::from(MAX_FRACTION_PART)
+        {
+            return None;
+        }
+        // JSON may move a value a few ulps. Distinct bounded fractions
+        // differ by at least 1/1000². The first match is already reduced.
+        for denominator in 1..=MAX_FRACTION_PART {
+            let scaled = value * f64::from(denominator);
+            let numerator = scaled.round();
+            if numerator > f64::from(MAX_FRACTION_PART) {
+                break;
+            }
+            if numerator >= 1.0 && (scaled - numerator).abs() <= 1e-9 {
+                return Some(Self {
+                    numerator: numerator as u32,
+                    denominator,
+                });
+            }
+        }
+        None
+    }
 }
 
 /// Actionable queue parse failure with the source span of the occurrence.
@@ -485,7 +550,7 @@ pub fn parse_queue_capacity_with_flags(
     parse_capacity_absolute(raw, None)
 }
 
-/// Validate an integer capacity or `<M>x` multiplier through the same
+/// Validate an integer capacity, multiplier or fraction through the same
 /// contract as `%queue(capacity=...)`.
 pub fn parse_queue_capacity_value(
     raw: &str,
@@ -500,20 +565,25 @@ pub fn parse_queue_capacity_value_with_flags(
     Ok(capacity_kind_to_wire(parse_capacity(raw, None)?))
 }
 
-/// Return whether `value` is a finite multiplier greater than zero, with at
-/// most two decimal places under a small rounding tolerance, and hundredths
-/// that fit in `u32`.
+/// A persisted multiplier must represent hundredths or a bounded fraction.
 pub fn queue_capacity_multiplier_is_valid(value: f64) -> bool {
-    queue_capacity_multiplier_hundredths(value).is_some()
+    CapacityRatio::from_multiplier(value).is_some()
 }
 
-/// Canonical `<M>x` spelling with trailing zeros trimmed (`1.5x`, `2x`).
+/// Prefer the shortest exact hundredths spelling, otherwise a reduced fraction.
 pub fn format_queue_capacity_multiplier(value: f64) -> Option<String> {
-    queue_capacity_multiplier_hundredths(value)
-        .map(format_multiplier_hundredths)
+    let CapacityRatio {
+        numerator,
+        denominator,
+    } = CapacityRatio::from_multiplier(value)?;
+    Some(if denominator == 100 {
+        format_multiplier_hundredths(numerator)
+    } else {
+        format!("{numerator}/{denominator}")
+    })
 }
 
-/// Round `hundredths × effective_limit / 100` to two decimal places.
+/// Scale the live limit and round once to hundredths of a capacity unit.
 pub fn resolve_queue_capacity_multiplier(
     multiplier: f64,
     effective_limit: f64,
@@ -521,12 +591,30 @@ pub fn resolve_queue_capacity_multiplier(
     if !effective_limit.is_finite() || effective_limit < 0.0 {
         return None;
     }
-    let hundredths = queue_capacity_multiplier_hundredths(multiplier)?;
-    let product = f64::from(hundredths) * effective_limit / 100.0;
-    if !product.is_finite() {
-        return None;
+    let CapacityRatio {
+        numerator,
+        denominator,
+    } = CapacityRatio::from_multiplier(multiplier)?;
+    if effective_limit == 0.0 {
+        return Some(0.0);
     }
-    Some((product * 100.0).round() / 100.0)
+    let hundredths = if denominator != 100
+        && effective_limit.fract() == 0.0
+        && effective_limit < u64::MAX as f64
+    {
+        // Do not divide before scaling: 41/800 of 20 is exactly 102.5
+        // hundredths, but 1.025 * 100 falls just below the tie in f64.
+        let scaled = u128::from(numerator) * effective_limit as u128 * 100;
+        let divisor = u128::from(denominator);
+        ((scaled + divisor / 2) / divisor) as f64
+    } else {
+        let product =
+            f64::from(numerator) * effective_limit / f64::from(denominator);
+        (product * 100.0).round()
+    };
+    hundredths
+        .is_finite()
+        .then_some(hundredths.max(1.0) / 100.0)
 }
 
 /// Legacy diagnostic message from the temporary migration window.
@@ -740,9 +828,30 @@ fn parse_capacity(
     raw: &str,
     span: Option<[usize; 2]>,
 ) -> Result<QueueCapacityKind, QueueParseErrorWire> {
+    if let Some((left, right)) = raw.split_once('/') {
+        let part = |digits: &str| {
+            parse_non_negative_decimal(digits)
+                .ok()?
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=MAX_FRACTION_PART).contains(n))
+        };
+        if let (Some(n), Some(d)) = (part(left), part(right)) {
+            return Ok(QueueCapacityKind::Multiplier(
+                CapacityRatio::from_fraction(n, d),
+            ));
+        }
+        let hint = if raw.ends_with(['x', 'X']) {
+            "A fraction already scales the limit. Drop the x, as in 3/4."
+        } else {
+            "Use two whole numbers from 1 to 1000 with no spaces, as in 3/4."
+        };
+        return Err(queue_error("invalid-queue-capacity-fraction", hint, span));
+    }
     if raw.ends_with('x') {
         return parse_capacity_multiplier(raw, span)
-            .map(QueueCapacityKind::MultiplierHundredths);
+            .map(CapacityRatio::hundredths)
+            .map(QueueCapacityKind::Multiplier);
     }
     if raw.ends_with('X') {
         return Err(invalid_capacity_multiplier_error(span));
@@ -781,7 +890,7 @@ fn parse_capacity_multiplier(
         Ok(hundredths) => Ok(hundredths),
         Err(MultiplierParseError::TooManyDecimals) => Err(queue_error(
             "invalid-queue-capacity-multiplier",
-            "%queue(capacity=...) multiplier <M>x allows at most two decimal places.",
+            "Use at most two decimal places for <M>x or a fraction such as 5/8.",
             span,
         )),
         Err(MultiplierParseError::Zero) => Err(queue_error(
@@ -900,27 +1009,15 @@ fn format_multiplier_hundredths(hundredths: u32) -> String {
     }
 }
 
-fn hundredths_to_multiplier(hundredths: u32) -> f64 {
-    f64::from(hundredths) / 100.0
-}
-
 fn queue_fields_has_capacity(fields: &QueueFieldsWire) -> bool {
     fields.queue_capacity.is_some()
         || fields.queue_capacity_multiplier.is_some()
 }
 
 fn apply_capacity_kind(fields: &mut QueueFieldsWire, kind: QueueCapacityKind) {
-    match kind {
-        QueueCapacityKind::Absolute(capacity) => {
-            fields.queue_capacity = Some(capacity);
-            fields.queue_capacity_multiplier = None;
-        }
-        QueueCapacityKind::MultiplierHundredths(hundredths) => {
-            fields.queue_capacity = None;
-            fields.queue_capacity_multiplier =
-                Some(hundredths_to_multiplier(hundredths));
-        }
-    }
+    let value = capacity_kind_to_wire(kind);
+    fields.queue_capacity = value.queue_capacity;
+    fields.queue_capacity_multiplier = value.queue_capacity_multiplier;
 }
 
 fn capacity_kind_to_fields(kind: QueueCapacityKind) -> QueueFieldsWire {
@@ -935,14 +1032,10 @@ fn capacity_kind_to_wire(kind: QueueCapacityKind) -> QueueCapacityValueWire {
             queue_capacity: Some(capacity),
             queue_capacity_multiplier: None,
         },
-        QueueCapacityKind::MultiplierHundredths(hundredths) => {
-            QueueCapacityValueWire {
-                queue_capacity: None,
-                queue_capacity_multiplier: Some(hundredths_to_multiplier(
-                    hundredths,
-                )),
-            }
-        }
+        QueueCapacityKind::Multiplier(ratio) => QueueCapacityValueWire {
+            queue_capacity: None,
+            queue_capacity_multiplier: Some(ratio.as_multiplier()),
+        },
     }
 }
 
@@ -1020,11 +1113,8 @@ fn integer_error(
         _ => "invalid-queue-capacity",
     };
     let message = match (field, kind) {
-        ("capacity", InvalidInt::Empty) => {
-            "%queue(capacity=...) requires a non-negative integer or a multiplier of the form <M>x.".to_string()
-        }
-        ("capacity", InvalidInt::Invalid) => {
-            "%queue(capacity=...) requires a non-negative decimal integer or a multiplier of the form <M>x (at most two decimal places); negative, fractional, signed-plus, boolean, and nonnumeric values are rejected.".to_string()
+        ("capacity", _) => {
+            "Use capacity units (20), a multiplier <M>x (0.6x), or a fraction of the limit (3/4).".to_string()
         }
         (_, InvalidInt::Empty) => format!(
             "%queue({field}=...) requires a non-negative integer."
@@ -1712,6 +1802,15 @@ mod tests {
     fn accepts_capacity_multiplier_spellings_in_both_flag_states() {
         for flags in [Vec::new(), capacity_budget_flags()] {
             for (source, args, expected, formatted) in [
+                ("%q:3/4", vec![positional("3/4")], 0.75, "0.75x"),
+                ("%q(3/4)", vec![positional("3/4")], 0.75, "0.75x"),
+                (
+                    "%q(capacity=1/3)",
+                    vec![named("capacity", "1/3")],
+                    1.0 / 3.0,
+                    "1/3",
+                ),
+                ("%q:32/32", vec![positional("32/32")], 1.0, "1x"),
                 ("%q:1x", vec![positional("1x")], 1.0, "1x"),
                 ("%q:2x", vec![positional("2x")], 2.0, "2x"),
                 ("%q:0.5x", vec![positional("0.5x")], 0.5, "0.5x"),
@@ -1747,6 +1846,133 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fraction_capacity_is_a_single_multiplier() {
+        let fraction = collect_ok(&[occ("%q:3/4", vec![positional("3/4")])]);
+        let decimal = collect_ok(&[occ("%q:0.75x", vec![positional("0.75x")])]);
+        assert_eq!(fraction, decimal);
+        assert_eq!(
+            format_queue_directive(&fraction),
+            format_queue_directive(&decimal)
+        );
+        let weighted = collect_ok(&[occ(
+            "%q(20/32, w=2)",
+            vec![positional("20/32"), named("w", "2")],
+        )]);
+        assert_eq!(weighted.queue_capacity_multiplier, Some(0.625));
+        assert_eq!(
+            format_queue_directive(&weighted).as_deref(),
+            Some("%queue(capacity=5/8, weight=2)")
+        );
+        let errors = collect_err(&[occ(
+            "%q(3/4, capacity=3)",
+            vec![positional("3/4"), named("capacity", "3")],
+        )]);
+        assert_eq!(errors[0].code, "duplicate-queue-field");
+    }
+
+    #[test]
+    fn fractions_survive_json_and_float_drift() {
+        for n in [1, 2, 3, 5, 17, 41, 100, 313, 997, 999, 1000] {
+            for d in 1..=1000 {
+                let raw = format!("{n}/{d}");
+                let parsed = parse_queue_capacity_value(&raw).unwrap();
+                let value = parsed.queue_capacity_multiplier.unwrap();
+                let text = format_queue_capacity_multiplier(value).unwrap();
+                assert_eq!(
+                    parse_queue_capacity_value(&text).unwrap(),
+                    parsed,
+                    "{raw}"
+                );
+                let json = serde_json::to_string(&parsed).unwrap();
+                let stored: QueueCapacityValueWire =
+                    serde_json::from_str(&json).unwrap();
+                let recovered = stored.queue_capacity_multiplier.unwrap();
+                let expected = ((n * 20 * 100 + d / 2) / d) as f64 / 100.0;
+                for v in [
+                    recovered,
+                    value.next_down().next_down(),
+                    value.next_up().next_up(),
+                ] {
+                    assert_eq!(
+                        format_queue_capacity_multiplier(v).as_ref(),
+                        Some(&text),
+                        "{raw}"
+                    );
+                    assert_eq!(
+                        resolve_queue_capacity_multiplier(v, 20.0),
+                        Some(expected),
+                        "{raw}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fraction_budgets_round_after_applying_the_live_limit() {
+        for (raw, units) in [
+            ("3/4", [24.0, 15.0, 3.0]),
+            ("20/32", [20.0, 12.5, 2.5]),
+            ("1/3", [10.67, 6.67, 1.33]),
+            ("41/800", [1.64, 1.03, 0.21]),
+            ("1/1000", [0.03, 0.02, 0.01]),
+        ] {
+            let value = parse_queue_capacity_value(raw)
+                .unwrap()
+                .queue_capacity_multiplier
+                .unwrap();
+            for (limit, expected) in [32.0, 20.0, 4.0].into_iter().zip(units) {
+                assert_eq!(
+                    resolve_queue_capacity_multiplier(value, limit),
+                    Some(expected),
+                    "{raw}"
+                );
+            }
+        }
+        assert_eq!(resolve_queue_capacity_multiplier(0.625, 0.0), Some(0.0));
+        assert_eq!(resolve_queue_capacity_multiplier(0.625, -1.0), None);
+        assert_eq!(resolve_queue_capacity_multiplier(0.625, f64::NAN), None);
+        assert_eq!(resolve_queue_capacity_multiplier(0.625, 2.5), Some(1.56));
+        let lifted = normalize_persisted_queue_capacity_with_multiplier(
+            None,
+            false,
+            Some(0.625),
+            3.0,
+            4.0,
+            true,
+        );
+        assert_eq!(lifted.admission_limit, 3.0);
+        assert_eq!(lifted.reauthor_multiplier, Some(0.625));
+    }
+
+    #[test]
+    fn capacity_errors_suggest_valid_spellings() {
+        for raw in [
+            "0/4", "3/0", "3/", "/4", "1.5/2", "3 / 4", "1/1001", "1001/1",
+            "1/2/3", "+3/4", "١/4",
+        ] {
+            let error = parse_queue_capacity_value(raw).unwrap_err();
+            assert_eq!(error.code, "invalid-queue-capacity-fraction", "{raw}");
+            assert!(error.message.contains("1 to 1000 with no spaces"));
+            assert!(error.message.contains("3/4"));
+        }
+        for raw in ["many", "1.5", "-1"] {
+            let error = parse_queue_capacity_value(raw).unwrap_err();
+            assert_eq!(error.code, "invalid-queue-capacity");
+            for example in ["20", "0.6x", "3/4"] {
+                assert!(error.message.contains(example));
+            }
+        }
+        let suffix = parse_queue_capacity_value("3/4x").unwrap_err();
+        assert_eq!(suffix.code, "invalid-queue-capacity-fraction");
+        assert!(suffix.message.contains("Drop the x"));
+        assert!(parse_queue_capacity_value("0.625x")
+            .unwrap_err()
+            .message
+            .contains("5/8"));
     }
 
     #[test]
@@ -1851,7 +2077,7 @@ mod tests {
         assert!(queue_capacity_multiplier_is_valid(1.25));
         assert!(!queue_capacity_multiplier_is_valid(0.0));
         assert!(!queue_capacity_multiplier_is_valid(-1.0));
-        assert!(!queue_capacity_multiplier_is_valid(1.125));
+        assert!(!queue_capacity_multiplier_is_valid(1.0001));
         assert!(!queue_capacity_multiplier_is_valid(f64::NAN));
         assert!(!queue_capacity_multiplier_is_valid(f64::INFINITY));
         assert_eq!(
@@ -1873,7 +2099,7 @@ mod tests {
         assert_eq!(resolve_queue_capacity_multiplier(1.5, 5.0), Some(7.5));
         assert_eq!(resolve_queue_capacity_multiplier(0.5, 5.0), Some(2.5));
         assert_eq!(resolve_queue_capacity_multiplier(1.15, 3.0), Some(3.45));
-        assert_eq!(resolve_queue_capacity_multiplier(1.125, 5.0), None);
+        assert_eq!(resolve_queue_capacity_multiplier(1.0001, 5.0), None);
         assert_eq!(
             parse_queue_capacity_value("1.5x").unwrap(),
             QueueCapacityValueWire {
@@ -1942,7 +2168,7 @@ mod tests {
             queue_capacity_multiplier_from_map(data.as_object().unwrap()),
             Some(0.5)
         );
-        let invalid = serde_json::json!({"queue_capacity_multiplier": 1.125});
+        let invalid = serde_json::json!({"queue_capacity_multiplier": 1.0001});
         assert_eq!(
             queue_capacity_multiplier_from_map(invalid.as_object().unwrap()),
             None
