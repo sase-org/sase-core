@@ -60,6 +60,14 @@ pub fn api_v1_contract_snapshot() -> Value {
                 "errors": ["ApiErrorWire"]
             },
             {
+                "method": "GET",
+                "path": "/api/v1/capacity/days",
+                "auth": true,
+                "alternate_auth": "exactly one Tailscale-User-Login header equal to a --capacity-login value, only on a loopback listener and never with Tailscale-Funnel-Request; such reads are not audited",
+                "success": "MachineCapacityDaysResponseWire",
+                "errors": ["ApiErrorWire"]
+            },
+            {
                 "method": "POST",
                 "path": "/api/v1/session/pair/finish",
                 "auth": false,
@@ -415,6 +423,22 @@ pub fn api_v1_contract_snapshot() -> Value {
             "MachineCapacityWarningWire": {
                 "code": "string",
                 "message": "string"
+            },
+            "MachineCapacityDaysResponseWire": {
+                "schema_version": "u32; schema of the published capacity days file",
+                "age_seconds": "f64; seconds since SASE computed the days, by the gateway's own clock",
+                "timezone": "string; zone whose local midnights bound each day",
+                "days": "MachineCapacityDayWire[]; oldest first, without days that have nothing measured"
+            },
+            "MachineCapacityDayWire": {
+                "day": "string; YYYY-MM-DD",
+                "finished": "bool; false while the day can still change",
+                "day_seconds": "number; length of the local day",
+                "measured_seconds": "number",
+                "used_unit_seconds": "number",
+                "limit_unit_seconds": "number",
+                "queued": "u64; runs started that day that had waited for room",
+                "queue_wait_seconds": "number; total wait of those runs"
             },
             "PushGatewayStatusWire": {
                 "provider": "disabled|test|fcm",

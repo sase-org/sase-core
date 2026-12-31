@@ -33,6 +33,7 @@ pub fn app_with_state(state: GatewayState) -> Router {
         .nest("/api/fleet/v1", fleet_v1_routes())
         .route("/api/v1/health", get(health))
         .route("/api/v1/capacity", get(machine_capacity))
+        .route("/api/v1/capacity/days", get(machine_capacity_days))
         .route("/api/v1/session/pair/finish", post(pair_finish))
         .route("/api/v1/session", get(session))
         .route(

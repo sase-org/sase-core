@@ -118,6 +118,30 @@ pub struct MachineCapacityResponseWire {
     pub warnings: Vec<MachineCapacityWarningWire>,
 }
 
+/// One local day of a machine's capacity totals, as SASE recorded them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineCapacityDayWire {
+    pub day: String,
+    pub finished: bool,
+    pub day_seconds: Number,
+    pub measured_seconds: Number,
+    pub used_unit_seconds: Number,
+    pub limit_unit_seconds: Number,
+    pub queued: u64,
+    pub queue_wait_seconds: Number,
+}
+
+/// One machine's recorded days, as its SASE scheduler last published them.
+///
+/// A day with nothing measured has no entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineCapacityDaysResponseWire {
+    pub schema_version: u32,
+    pub age_seconds: f64,
+    pub timezone: String,
+    pub days: Vec<MachineCapacityDayWire>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushGatewayStatusWire {
     pub provider: String,

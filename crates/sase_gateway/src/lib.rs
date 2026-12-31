@@ -22,8 +22,10 @@ pub mod sudo_runner;
 pub mod wire;
 
 pub use capacity::{
-    read_machine_capacity, MachineCapacityError, MACHINE_CAPACITY_FILE,
-    MACHINE_CAPACITY_MAX_BYTES, MACHINE_CAPACITY_SCHEMA_VERSION,
+    read_machine_capacity, read_machine_capacity_days, MachineCapacityError,
+    MACHINE_CAPACITY_DAYS_FILE, MACHINE_CAPACITY_DAYS_SCHEMA_VERSION,
+    MACHINE_CAPACITY_FILE, MACHINE_CAPACITY_MAX_BYTES,
+    MACHINE_CAPACITY_SCHEMA_VERSION,
 };
 pub use cli::run_gateway_cli;
 pub use contract::{
@@ -124,6 +126,7 @@ pub use wire::{
     FleetSnapshotFreshnessWire, FleetSummaryResponseWire,
     FleetTokenRotateRequestWire, FleetTokenRotateResponseWire, GatewayBindWire,
     GatewayBuildWire, HealthPairingWire, HealthResponseWire,
+    MachineCapacityDayWire, MachineCapacityDaysResponseWire,
     MachineCapacityResponseWire, MachineCapacityWarningWire,
     MobileAgentActionAffordancesWire, MobileAgentDisplayLabelsWire,
     MobileAgentForkRequestWire, MobileAgentForkResultWire,

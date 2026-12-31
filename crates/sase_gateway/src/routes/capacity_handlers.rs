@@ -2,11 +2,13 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
 
-use crate::capacity::read_machine_capacity;
+use crate::capacity::{read_machine_capacity, read_machine_capacity_days};
 
 use crate::fleet_auth::current_unix_time;
 
-use crate::wire::MachineCapacityResponseWire;
+use crate::wire::{
+    MachineCapacityDaysResponseWire, MachineCapacityResponseWire,
+};
 
 use super::errors::*;
 
@@ -15,6 +17,7 @@ use super::state::*;
 use super::support::*;
 
 const CAPACITY_ENDPOINT: &str = "/api/v1/capacity";
+const CAPACITY_DAYS_ENDPOINT: &str = "/api/v1/capacity/days";
 const TAILSCALE_USER_LOGIN_HEADER: &str = "tailscale-user-login";
 const TAILSCALE_FUNNEL_REQUEST_HEADER: &str = "tailscale-funnel-request";
 
@@ -37,11 +40,28 @@ pub(crate) async fn machine_capacity(
         })
 }
 
+pub(crate) async fn machine_capacity_days(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+) -> Result<Json<MachineCapacityDaysResponseWire>, ApiError> {
+    // Audited and read as `machine_capacity` is.
+    if !capacity_login_allowed(&state, &headers) {
+        authenticate(&state, &headers, CAPACITY_DAYS_ENDPOINT).await?;
+    }
+    read_machine_capacity_days(&state.sase_home, current_unix_time())
+        .map(Json)
+        .map_err(|error| {
+            tracing::debug!(%error, "machine capacity days are unavailable");
+            ApiError::capacity_unavailable()
+        })
+}
+
 /// Whether Tailscale Serve vouches for an allowed login on this request.
 ///
 /// Serve replaces any `Tailscale-User-Login` the caller sent, so the header is
 /// trustworthy only when nothing but this machine can reach the listener. The
-/// login opens this one read-only route; every other route needs a token.
+/// login opens the two read-only capacity routes; every other route needs a
+/// token.
 fn capacity_login_allowed(state: &GatewayState, headers: &HeaderMap) -> bool {
     if !state.bind.is_loopback
         || headers.contains_key(TAILSCALE_FUNNEL_REQUEST_HEADER)
