@@ -188,6 +188,9 @@ fn merge_layers_for_general_view(
     }
     // The retired `routine_job_contract` switch is gone: general views
     // always use the public routine/job projection.
+    if let Some(root) = internal.as_object_mut() {
+        super::merge::apply_role_precedence(root, layers);
+    }
     let view = public_project_root(&internal);
     GeneralMergedConfig {
         view: canonicalize_value(&view),

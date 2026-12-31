@@ -46,6 +46,10 @@ pub fn build_inventory(
         .map(|layer| layer.name.clone())
         .collect();
 
+    let sources_in_order: Vec<_> =
+        request.layers.iter().zip(&merged.layers).collect();
+    let mut role_sources = sources_in_order.clone();
+    role_sources.sort_by_key(|(layer, _)| super::merge::role_priority(layer));
     let mut fields = Vec::with_capacity(model.fields.len());
     for field in &model.fields {
         let segments: Vec<&str> = field.path.split('.').collect();
@@ -60,7 +64,12 @@ pub fn build_inventory(
             internal_key_path.iter().map(String::as_str).collect();
 
         let mut contributions = Vec::new();
-        for (layer, normalized) in request.layers.iter().zip(&merged.layers) {
+        let sources_for_field = if internal_segments.first() == Some(&"roles") {
+            &role_sources
+        } else {
+            &sources_in_order
+        };
+        for (layer, normalized) in sources_for_field {
             if let Some(raw) =
                 get_at_path(&normalized.value, &internal_segments)
             {
@@ -162,6 +171,9 @@ fn merge_layers_for_general_view(
 
     // The retired `routine_job_contract` switch is gone: the inventory
     // view always uses the public routine/job projection.
+    if let Some(root) = internal.as_object_mut() {
+        super::merge::apply_role_precedence(root, layers);
+    }
     let view = public_project_root(&internal);
 
     GeneralMergedConfig {

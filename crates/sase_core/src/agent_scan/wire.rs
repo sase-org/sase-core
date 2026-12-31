@@ -1250,6 +1250,8 @@ pub struct WaitingMarkerWire {
     pub queue_capacity: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_capacity_multiplier: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_capacity_from_role: bool,
     #[serde(default)]
     pub wait_priority: Option<i64>,
     #[serde(default)]

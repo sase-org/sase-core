@@ -70,7 +70,47 @@ pub fn merge_layers(layers: &[ConfigLayerInputWire]) -> Value {
             result = deep_merge_objects(&result, obj, strategy);
         }
     }
+    apply_role_precedence(&mut result, layers);
     canonicalize_value(&Value::Object(result))
+}
+
+/// Only roles put local settings below the user's base and machine overlays.
+/// The ordinary layer order still decides between layers of the same priority.
+pub(super) fn role_priority(layer: &ConfigLayerInputWire) -> u8 {
+    match layer.kind.as_str() {
+        "user" | "overlay" => 2,
+        "local" => 1,
+        _ => 0,
+    }
+}
+
+pub(super) fn apply_role_precedence(
+    result: &mut Map<String, Value>,
+    layers: &[ConfigLayerInputWire],
+) {
+    if !layers.iter().any(|layer| {
+        layer.kind == "local" && layer.value.get("roles").is_some()
+    }) {
+        return;
+    }
+    let mut ordered: Vec<_> = layers
+        .iter()
+        .filter(|layer| layer.value.get("roles").is_some())
+        .collect();
+    ordered.sort_by_key(|layer| role_priority(layer));
+    let mut merged = Map::new();
+    for layer in ordered {
+        let roles = Map::from_iter([(
+            "roles".to_string(),
+            layer.value["roles"].clone(),
+        )]);
+        merged = deep_merge_objects(
+            &merged,
+            &roles,
+            ListStrategy::from_token(&layer.list_strategy),
+        );
+    }
+    result.extend(merged);
 }
 
 /// Restore the generic config backend's historical lexical object ordering.
@@ -149,4 +189,27 @@ pub fn unset_at_path(obj: &mut Map<String, Value>, path: &[String]) -> bool {
         }
     }
     cur.remove(last).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn user_and_overlay_win_only_for_roles() {
+        let layers = [
+            ("builtin", json!({"roles":{"default":{"weight":1},"worker":{"weight":2}}})),
+            ("user", json!({"roles":{"worker":{"capacity":"0.75x","description":"user"}}, "timezone":"UTC"})),
+            ("overlay", json!({"roles":{"worker":{"description":null}}})),
+            ("local", json!({"roles":{"worker":{"capacity":5,"weight":4,"description":"local"}}, "timezone":"Europe/London"})),
+        ].map(|(kind, value)| serde_json::from_value(json!({"name":kind,"kind":kind,"value":value})).unwrap());
+        assert_eq!(
+            merge_layers(&layers),
+            json!({
+                "timezone":"Europe/London",
+                "roles":{"default":{"weight":1},"worker":{"capacity":"0.75x","weight":4,"description":null}}
+            })
+        );
+    }
 }

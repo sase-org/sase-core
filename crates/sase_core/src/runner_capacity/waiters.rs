@@ -165,7 +165,11 @@ fn waiter_admission_limit(
         ));
     }
     (
-        normalized.admission_limit,
+        if record.queue_capacity_from_role {
+            normalized.admission_limit.min(request.effective_limit)
+        } else {
+            normalized.admission_limit
+        },
         normalized.legacy_zero && normalized.admission_limit == 0.0,
     )
 }

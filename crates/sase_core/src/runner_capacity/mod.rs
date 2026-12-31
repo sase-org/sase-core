@@ -28,8 +28,8 @@ mod waiters;
 mod wire;
 
 pub use role_weight::{
-    resolve_turn_queue_weight, QueueRoleWeightsWire, QueueWeightRoleWire,
-    TurnClaimActionWire, TurnQueueWeightError, TurnQueueWeightPredecessorWire,
+    resolve_turn_queue_weight, AgentRoleWire, TurnClaimActionWire,
+    TurnQueueWeightError, TurnQueueWeightPredecessorWire,
     TurnQueueWeightRequestWire, TurnQueueWeightResolutionWire,
     TurnQueueWeightSourceWire,
 };

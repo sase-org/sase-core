@@ -42,6 +42,7 @@ pub(super) fn rec(name: &str) -> RunnerCapacityRecordWire {
         queue_capacity: None,
         queue_capacity_explicit: false,
         queue_capacity_multiplier: None,
+        queue_capacity_from_role: false,
         wait_runners: None,
         wait_runners_explicit: false,
         wait_priority: None,

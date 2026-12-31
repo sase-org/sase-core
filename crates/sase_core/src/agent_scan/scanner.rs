@@ -3016,6 +3016,10 @@ fn waiting_marker_from_object(data: &Map<String, Value>) -> WaitingMarkerWire {
         wait_until: coerce_str(data.get("wait_until")),
         queue_capacity,
         queue_capacity_multiplier,
+        queue_capacity_from_role: data
+            .get("queue_capacity_from_role")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
         wait_priority: coerce_int(data.get("wait_priority")),
         queue_weight,
         queue_weight_explicit: coerce_bool_truthy(
@@ -3271,6 +3275,7 @@ mod tests {
             "slot_requested_at": waiting.and_then(|waiting| waiting.slot_requested_at.as_ref()),
             "queue_capacity": queue_capacity,
             "queue_capacity_explicit": queue_capacity_explicit,
+            "queue_capacity_from_role": waiting.is_some_and(|w| w.queue_capacity_from_role),
             "queue_capacity_multiplier": waiting
                 .and_then(|waiting| waiting.queue_capacity_multiplier)
                 .or_else(|| meta.and_then(|meta| meta.queue_capacity_multiplier)),

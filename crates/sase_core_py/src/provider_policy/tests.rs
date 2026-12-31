@@ -2011,9 +2011,9 @@ fn resolve_turn_queue_weight_binding_round_trips() {
         let role_req = json_value_to_py(
             py,
             &json!({
-                "turn_role": "coder",
-                "role_weights": {"coder": 4.0, "epic_phase": 4.0, "epic_land": 4.0},
-                "predecessor": {"weight": 1.0, "weight_explicit": false, "is_coder": false},
+                "turn_role": "worker",
+                "roles": {"worker": {"weight": 4.0,"capacity_multiplier": 0.75}},
+                "predecessor": {"weight": 1.0, "weight_explicit": false, "agent_role": "planner"},
                 "same_process": false,
             }),
         )
@@ -2025,7 +2025,8 @@ fn resolve_turn_queue_weight_binding_round_trips() {
                 "weight": 4.0,
                 "explicit": true,
                 "source": "role",
-                "queue_weight_role": "coder",
+                "agent_role": "worker",
+                "capacity_multiplier": 0.75,
                 "starts_role": true,
                 "claim_action": "acquire",
                 "weight_changed": true,
@@ -2037,9 +2038,9 @@ fn resolve_turn_queue_weight_binding_round_trips() {
             py,
             &json!({
                 "panel_weight": 0.0,
-                "turn_role": "coder",
-                "role_weights": {"coder": 4.0},
-                "predecessor": {"weight": 1.0, "weight_explicit": false, "is_coder": false},
+                "turn_role": "worker",
+                "roles": {"worker": {"weight": 4.0}},
+                "predecessor": {"weight": 1.0, "weight_explicit": false, "agent_role": "planner"},
                 "same_process": true,
             }),
         )
@@ -2051,7 +2052,7 @@ fn resolve_turn_queue_weight_binding_round_trips() {
                 "weight": 0.0,
                 "explicit": true,
                 "source": "panel",
-                "queue_weight_role": "coder",
+                "agent_role": "worker",
                 "starts_role": true,
                 "claim_action": "reuse",
                 "weight_changed": true,
@@ -2062,20 +2063,32 @@ fn resolve_turn_queue_weight_binding_round_trips() {
         let bad_req = json_value_to_py(
             py,
             &json!({
-                "role_weights": {"coder": 0.0},
+                "roles": {"worker": {"weight": 0.0}},
             }),
         )
         .unwrap();
         let err = resolve.call1((bad_req,)).unwrap_err();
         assert!(err.is_instance_of::<PyValueError>(py));
 
-        let bad_role = json_value_to_py(
+        let custom = json_value_to_py(
             py,
             &json!({
-                "turn_role": "unknown_role",
+                "turn_role": "review_2",
+                "roles": {
+                    "review_2": {"description": "Review", "capacity": 7},
+                    "default": {"weight": 2.0},
+                },
             }),
         )
         .unwrap();
+        let custom_out = resolve.call1((custom,)).unwrap();
+        let resolved = py_to_json_value(&custom_out).unwrap();
+        assert_eq!(resolved["agent_role"], "review_2");
+        assert_eq!(resolved["description"], "Review");
+        assert_eq!(resolved["capacity"], 7);
+        assert_eq!(resolved["weight"], 2.0);
+
+        let bad_role = json_value_to_py(py, &json!({"turn_role": 7})).unwrap();
         let err = resolve.call1((bad_role,)).unwrap_err();
         assert!(err.is_instance_of::<PyValueError>(py));
     });

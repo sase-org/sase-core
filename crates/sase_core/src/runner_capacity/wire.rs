@@ -95,6 +95,9 @@ pub struct RunnerCapacityRecordWire {
     pub queue_capacity_explicit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_capacity_multiplier: Option<f64>,
+    /// Role defaults are always bounded by the machine, even after lifting to weight.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_capacity_from_role: bool,
     #[serde(default, skip_serializing)]
     pub(super) wait_runners: Option<i64>,
     #[serde(default, skip_serializing)]
