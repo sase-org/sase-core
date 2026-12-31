@@ -1337,7 +1337,9 @@ mod tests {
             JinjaScopeKind::Prompt,
         ))
         .unwrap();
-        assert!(names(&completion.items).contains(&"chats"));
+        for member in ["chats", "artifacts", "results"] {
+            assert!(names(&completion.items).contains(&member), "{member}");
+        }
         let text = "{{ loop. }}";
         let completion = jinja_completion(&request(
             text,

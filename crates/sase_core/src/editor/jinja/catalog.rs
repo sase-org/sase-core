@@ -84,6 +84,14 @@ fn variables() -> Vec<JinjaCatalogVariableWire> {
                     "Metadata dictionaries for non-chat artifacts \
                      produced by waited agents; no file contents.",
                 ),
+                member(
+                    "results",
+                    "list[dict]",
+                    "One entry per agent this run depends on, in launch \
+                     order: `name`, `model`, `outcome`, `reply_path`, \
+                     `artifacts`, `commits`, `diffs`, `plan_file`, and \
+                     `vars`.",
+                ),
             ],
             ..variable(
                 "wait",
@@ -94,7 +102,8 @@ fn variables() -> Vec<JinjaCatalogVariableWire> {
                  executable prompt. `wait.chats` lists chat-transcript \
                  paths for agents named in `%wait:<name>` directives; \
                  `wait.artifacts` lazily lists non-chat artifact \
-                 metadata dictionaries.\n\nExample: \
+                 metadata dictionaries; `wait.results` lazily lists one \
+                 entry per agent this run depends on.\n\nExample: \
                  `{{ wait.chats }}`",
                 JinjaAvailabilityRule::Run,
             )
