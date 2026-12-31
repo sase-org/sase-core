@@ -595,3 +595,46 @@ async fn repeated_leading_override_shows_diagnostic_and_disables_catalogs() {
         "multiple_leading_overrides"
     ));
 }
+
+#[tokio::test]
+async fn a_block_may_start_several_agents() {
+    let directory = tempfile::tempdir().unwrap();
+    let (service, _) = server_with_projects(&directory);
+    let server = service.inner();
+    let uri: Uri = "sase-block://capture?project=alpha&bob_block=1"
+        .parse()
+        .unwrap();
+    for (text, expected) in [
+        (
+            "%id:fix %{%m:opus | %m:sonnet} Fix it.\n---\n%wait\nPick one.",
+            None,
+        ),
+        ("%m:opus Fix it.\n---\n%m:sonnet Check it.", None),
+        ("%{one | two", Some("unclosed_alternation")),
+        ("%clan:team Fix it.", Some("user_identity_directive")),
+        (
+            "Fix it.\n---\n+beta Check it.",
+            Some("misplaced_project_override"),
+        ),
+    ] {
+        let document = server.open_document(
+            &uri,
+            "markdown".to_string(),
+            text.to_string(),
+        );
+        let diagnostics = server
+            .diagnostics_for_uri_context(
+                &uri,
+                text.to_string(),
+                &document.context,
+            )
+            .await;
+        match expected {
+            None => assert!(diagnostics.is_empty(), "{text}: {diagnostics:?}"),
+            Some(code) => assert!(
+                diagnostics_contain_code(&diagnostics, code),
+                "{text}: {diagnostics:?}"
+            ),
+        }
+    }
+}

@@ -15,7 +15,7 @@ use crate::server::jinja::jinja_scope_for_document_context;
 use sase_core::editor::jinja::{jinja_hover, JinjaAssistRequestWire};
 use sase_core::editor::plan_argument_list_continuation_edit;
 use sase_core::editor::sase_block::{
-    analyze_sase_block, SaseBlockCatalogsWire,
+    analyze_sase_block_with_options, SaseBlockCatalogsWire,
 };
 use std::path::PathBuf;
 
@@ -195,7 +195,7 @@ impl MacroLspServer {
         let vcs_catalog =
             load_vcs_project_catalog(config.vcs_project_catalog.as_deref());
         let mut diagnostics = if sase_block {
-            analyze_sase_block(
+            analyze_sase_block_with_options(
                 document.text(),
                 &SaseBlockCatalogsWire {
                     project_targets: vcs_catalog.project_tags.clone(),
@@ -203,6 +203,8 @@ impl MacroLspServer {
                     // Completion metadata carries no macro bodies.
                     macro_bodies: Default::default(),
                 },
+                // Bob launches a block that starts several agents.
+                true,
             )
             .diagnostics
         } else {

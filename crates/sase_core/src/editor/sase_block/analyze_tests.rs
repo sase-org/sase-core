@@ -339,6 +339,19 @@ fn unresolved_disabled_misplaced_and_ambiguous_overrides() {
 }
 
 #[test]
+fn only_the_first_step_can_name_the_project_of_a_swarm() {
+    let later = analyze_swarm("Fix it.\n---\n+dev Check it.");
+    assert!(!later.project_refs[0].leading);
+    assert!(has_code(&later, "misplaced_project_override"));
+
+    for text in ["+dev Fix it.\n---\n%wait\nCheck it.", "---\n+dev Fix it."] {
+        let first = analyze_swarm(text);
+        assert!(first.project_refs[0].leading, "{text}");
+        assert!(!has_code(&first, "misplaced_project_override"), "{text}");
+    }
+}
+
+#[test]
 fn bare_swarm_omits_prompt_and_is_dispatch() {
     let analysis = analyze("#research_swarm");
     assert_eq!(analysis.macros.len(), 1);

@@ -785,25 +785,32 @@ fn workspace_target_end(text: &str, start: usize) -> usize {
         .unwrap_or(text.len())
 }
 
+/// Mark the project refs that open the block. A ref that opens a later step
+/// is misplaced: it would otherwise move every step to its project.
 fn mark_leading_refs(
     text: &str,
     segments: &[Utf8Span],
     refs: &mut [SaseBlockProjectRefWire],
 ) {
-    for (segment_start, segment_end) in segments {
-        let mut previous_end = None;
-        for project in refs.iter_mut().filter(|project| {
-            project.start >= *segment_start && project.start < *segment_end
-        }) {
-            let follows = previous_end.is_some_and(|end: usize| {
-                text.get(end..project.start)
-                    .is_some_and(|gap| gap.trim().is_empty())
-            });
-            let at_start = text
-                .get(*segment_start..project.start)
-                .is_some_and(|prefix| prefix.trim().is_empty());
-            project.leading = at_start || follows;
-            previous_end = project.leading.then_some(project.end);
+    let (first_start, first_end) = segments
+        .iter()
+        .copied()
+        .find(|(start, end)| !text[*start..*end].trim().is_empty())
+        .unwrap_or_default();
+    let mut previous_end = first_start;
+    let mut opens = true;
+    for project in refs {
+        if project.start < first_start || project.start >= first_end {
+            project.leading = false;
+            continue;
+        }
+        opens = opens
+            && text
+                .get(previous_end..project.start)
+                .is_some_and(|gap| gap.trim().is_empty());
+        if opens {
+            project.leading = true;
+            previous_end = project.end;
         }
     }
 }
