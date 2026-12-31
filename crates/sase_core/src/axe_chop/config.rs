@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use crate::config::ConfigDiagnosticWire;
+use crate::queue_directive::parse_queue_capacity_value;
 
 use super::wire::{
     AxeConfigValidationRequestWire, ChopEngineError, ChopForEachConfigWire,
@@ -360,7 +361,7 @@ fn validate_lumberjacks(
             );
         }
         if let Some(wait_runners) = config.get("wait_runners") {
-            validate_nonnegative_integer(
+            validate_wait_runners(
                 request,
                 wait_runners,
                 &child_path(&lumberjack_path, "wait_runners"),
@@ -1325,6 +1326,31 @@ fn validate_nonnegative_integer(
             "negative_integer",
             path,
             "value must be a non-negative integer",
+        ));
+    }
+}
+
+/// Accept a budget in units, or a share of the live machine limit.
+///
+/// The share uses the `%queue(capacity=...)` grammar because the value is
+/// emitted as that directive. A quoted whole number is rejected so units have
+/// one spelling.
+fn validate_wait_runners(
+    request: &AxeConfigValidationRequestWire,
+    value: &Value,
+    path: &str,
+    diagnostics: &mut Vec<ConfigDiagnosticWire>,
+) {
+    let is_share = |raw: &str| {
+        parse_queue_capacity_value(raw)
+            .is_ok_and(|parsed| parsed.queue_capacity_multiplier.is_some())
+    };
+    if value.as_u64().is_none() && !value.as_str().is_some_and(is_share) {
+        diagnostics.push(diagnostic(
+            request,
+            "invalid_wait_runners",
+            path,
+            "value must be a whole number of units (20), a multiplier (0.5x), or a fraction (1/2)",
         ));
     }
 }

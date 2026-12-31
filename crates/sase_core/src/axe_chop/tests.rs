@@ -1465,13 +1465,17 @@ fn strict_axe_validation_accepts_missing_descriptions_by_default() {
 }
 
 #[test]
-fn strict_axe_validation_accepts_nonnegative_or_missing_wait_runners() {
+fn strict_axe_validation_accepts_unit_share_or_missing_wait_runners() {
     let request: AxeConfigValidationRequestWire =
         serde_json::from_value(json!({
             "schema_version": 1,
             "config": {"axe": {"lumberjacks": {
                 "exclusive": {"wait_runners": 0},
                 "background": {"wait_runners": 3},
+                "multiplier": {"wait_runners": "0.5x"},
+                "bare_decimal": {"wait_runners": ".5x"},
+                "fraction": {"wait_runners": "1/2"},
+                "unreduced_fraction": {"wait_runners": "20/32"},
                 "default": {}
             }}}
         }))
@@ -1482,12 +1486,22 @@ fn strict_axe_validation_accepts_nonnegative_or_missing_wait_runners() {
 
 #[test]
 fn strict_axe_validation_rejects_invalid_wait_runners() {
-    for value in [json!(-1), json!("1"), json!(1.5)] {
+    for value in [
+        json!(-1),
+        json!(1.5),
+        json!("1"),
+        json!("0x"),
+        json!("0.625x"),
+        json!("0/4"),
+        json!("3/4x"),
+        json!("many"),
+        json!(true),
+    ] {
         let request: AxeConfigValidationRequestWire =
             serde_json::from_value(json!({
                 "schema_version": 1,
                 "config": {"axe": {"lumberjacks": {"checks": {
-                    "wait_runners": value
+                    "wait_runners": &value
                 }}}},
                 "provenance": {
                     "axe.lumberjacks.checks.wait_runners": "overlay:test.yml"
@@ -1496,11 +1510,11 @@ fn strict_axe_validation_rejects_invalid_wait_runners() {
             .unwrap();
 
         let diagnostics = validate_axe_config(&request).unwrap();
-        assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0].code, "negative_integer");
+        assert_eq!(diagnostics.len(), 1, "{value}");
+        assert_eq!(diagnostics[0].code, "invalid_wait_runners");
         assert_eq!(
             diagnostics[0].message,
-            "value must be a non-negative integer"
+            "value must be a whole number of units (20), a multiplier (0.5x), or a fraction (1/2)"
         );
         assert_eq!(
             diagnostics[0].path.as_deref(),
