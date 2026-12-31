@@ -4,19 +4,59 @@
 //! `%model` directive, or calls a macro whose body does. An input that merely
 //! *accepts* a model name (a reviewer, say) proves nothing.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::editor::exclusion::jinja_tag_ranges;
 
-use super::analyze::{is_directive_like_typed_token, is_static_if_directive};
+use super::analyze::{restriction, BlockRestriction};
 use super::scan::scan_sase_block;
 use super::wire::{SaseBlockDirectiveWire, SaseBlockScanWire};
 
 const MODEL_DIRECTIVE: &str = "model";
 const JINJA_STATEMENT: &str = "{%";
 
-/// How one called macro affects the workers it launches.
+/// Static counts, before templates, guards and actual variant expansion.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct BlockShape {
+    pub step_count: usize,
+    pub fork_count: usize,
+}
+
+impl BlockShape {
+    pub fn from_scan(text: &str, scan: &SaseBlockScanWire) -> Self {
+        Self {
+            step_count: scan
+                .segments
+                .iter()
+                .filter(|segment| {
+                    !text[segment.start..segment.end].trim().is_empty()
+                })
+                .count(),
+            fork_count: scan
+                .alternations
+                .iter()
+                .filter(|record| {
+                    record.depth == 0 && !record.separators.is_empty()
+                })
+                .count(),
+        }
+    }
+
+    pub fn include_call(&mut self, body: Self) {
+        // A call shares its first nonblank step with its caller.
+        self.step_count = self
+            .step_count
+            .saturating_add(body.step_count.saturating_sub(1));
+        self.fork_count = self.fork_count.saturating_add(body.fork_count);
+    }
+
+    pub fn is_swarm(self) -> bool {
+        self.step_count > 1 || self.fork_count > 0
+    }
+}
+
+/// How one called macro affects the workers it launches.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct MacroModelFacts {
     /// Some body on the call path holds a model directive.
     pub sets_model: bool,
@@ -27,30 +67,20 @@ pub(super) struct MacroModelFacts {
     pub certain_setters: usize,
     /// A later segment of the expansion is certain to receive two models.
     pub member_conflict: bool,
-    /// The body, or a body it calls, expands to more than one step or fans out.
-    pub multi_step: bool,
-    /// The body, or a body it calls, carries an unsupported `%if` directive
-    /// (such as a `%if::` script guard).
-    pub has_script_if: bool,
-    /// The body, or a body it calls, carries a `%proc` directive.
-    pub has_proc: bool,
+    pub shape: BlockShape,
+    pub restrictions: BTreeSet<BlockRestriction>,
 }
 
 /// One macro body, reduced to what decides its model and shape facts.
 struct BodyScan {
     segments: Vec<BodySegment>,
-    /// The body may emit fewer directives than its source shows.
-    conditional: bool,
-    /// The body directly has more than one non-blank step or top-level fan-out.
-    multi_step: bool,
-    /// The body directly carries a non-static `%if` directive.
-    has_script_if: bool,
-    /// The body directly carries a `%proc` directive.
-    has_proc: bool,
+    shape: BlockShape,
+    restrictions: BTreeSet<BlockRestriction>,
 }
 
 #[derive(Default)]
 struct BodySegment {
+    conditional: bool,
     model_directives: usize,
     calls: Vec<String>,
 }
@@ -58,13 +88,18 @@ struct BodySegment {
 /// Lazily scans macro bodies and answers model questions about calls.
 pub(super) struct MacroModelIndex<'a> {
     bodies: &'a BTreeMap<String, String>,
+    allow_swarms: bool,
     scans: HashMap<&'a str, BodyScan>,
 }
 
 impl<'a> MacroModelIndex<'a> {
-    pub fn new(bodies: &'a BTreeMap<String, String>) -> Self {
+    pub fn new(
+        bodies: &'a BTreeMap<String, String>,
+        allow_swarms: bool,
+    ) -> Self {
         Self {
             bodies,
+            allow_swarms,
             scans: HashMap::new(),
         }
     }
@@ -86,7 +121,7 @@ impl<'a> MacroModelIndex<'a> {
             if self.scans.contains_key(current) {
                 continue;
             }
-            let scan = scan_body(&self.bodies[current]);
+            let scan = scan_body(&self.bodies[current], self.allow_swarms);
             for call in scan.segments.iter().flat_map(|seg| &seg.calls) {
                 if let Some((called, _)) = self.bodies.get_key_value(call) {
                     pending.push(called.as_str());
@@ -105,7 +140,13 @@ pub(super) fn is_model_directive(directive: &SaseBlockDirectiveWire) -> bool {
 
 /// Whether `text` may emit fewer directives than its source shows.
 pub(super) fn is_conditional(text: &str, scan: &SaseBlockScanWire) -> bool {
-    text.contains(JINJA_STATEMENT) || !scan.alternations.is_empty()
+    !scan.alternations.is_empty() || has_jinja_statement(text)
+}
+
+pub(super) fn has_jinja_statement(text: &str) -> bool {
+    jinja_tag_ranges(text)
+        .iter()
+        .any(|&(start, _)| text[start..].starts_with(JINJA_STATEMENT))
 }
 
 fn resolve<'a>(
@@ -115,7 +156,7 @@ fn resolve<'a>(
     settled: &mut HashMap<&'a str, MacroModelFacts>,
 ) -> MacroModelFacts {
     if let Some(facts) = settled.get(name) {
-        return *facts;
+        return facts.clone();
     }
     let Some(scan) = scans.get(name) else {
         return MacroModelFacts::default();
@@ -124,9 +165,8 @@ fn resolve<'a>(
         return MacroModelFacts::default();
     }
     let mut facts = MacroModelFacts {
-        multi_step: scan.multi_step,
-        has_script_if: scan.has_script_if,
-        has_proc: scan.has_proc,
+        shape: scan.shape,
+        restrictions: scan.restrictions.clone(),
         ..MacroModelFacts::default()
     };
     for (index, segment) in scan.segments.iter().enumerate() {
@@ -135,11 +175,14 @@ fn resolve<'a>(
         for call in &segment.calls {
             let called = resolve(call, scans, active, settled);
             facts.sets_model |= called.sets_model;
-            facts.member_conflict |= called.member_conflict;
-            facts.multi_step |= called.multi_step;
-            facts.has_script_if |= called.has_script_if;
-            facts.has_proc |= called.has_proc;
+            facts.member_conflict |=
+                !segment.conditional && called.member_conflict;
+            facts.shape.include_call(called.shape);
+            facts.restrictions.extend(called.restrictions);
             setters = setters.saturating_add(called.certain_setters);
+        }
+        if segment.conditional {
+            continue;
         }
         if index == 0 {
             facts.certain_setters = setters;
@@ -147,22 +190,27 @@ fn resolve<'a>(
             facts.member_conflict |= setters > 1;
         }
     }
-    if scan.conditional {
-        facts.certain_setters = 0;
-        facts.member_conflict = false;
-    }
     active.remove(name);
-    settled.insert(name, facts);
+    settled.insert(name, facts.clone());
     facts
 }
 
-fn scan_body(body: &str) -> BodyScan {
+fn scan_body(body: &str, allow_swarms: bool) -> BodyScan {
     let blanked = blank_jinja_statements(body);
     let scanned = scan_sase_block(&blanked);
+    // A fork in one step must not mask certain conflicts in another.
+    let conditional_body = !allow_swarms && is_conditional(body, &scanned);
     let mut segments = scanned
         .segments
         .iter()
-        .map(|_| BodySegment::default())
+        .map(|step| BodySegment {
+            conditional: conditional_body
+                || has_jinja_statement(&body[step.start..step.end])
+                || scanned.alternations.iter().any(|alt| {
+                    (step.start..step.end).contains(&alt.marker_start)
+                }),
+            ..Default::default()
+        })
         .collect::<Vec<_>>();
     let segment_at = |start: usize| {
         scanned
@@ -170,35 +218,10 @@ fn scan_body(body: &str) -> BodyScan {
             .iter()
             .position(|segment| segment.start <= start && start < segment.end)
     };
-    let mut has_script_if = false;
-    let mut has_proc = false;
-    for directive in &scanned.directives {
-        if directive.nested {
-            continue;
-        }
-        if directive.canonical_name == "proc"
-            && is_directive_like_typed_token(
-                &blanked,
-                directive.start,
-                &directive.raw_name,
-            )
-        {
-            has_proc = true;
-        } else if directive.canonical_name == "if"
-            && is_directive_like_typed_token(
-                &blanked,
-                directive.start,
-                &directive.raw_name,
-            )
-            && !is_static_if_directive(
-                &blanked,
-                directive.start,
-                &directive.raw_name,
-                &directive.args,
-                directive.is_open,
-            )
-        {
-            has_script_if = true;
+    let mut restrictions = BTreeSet::new();
+    for directive in scanned.directives.iter().filter(|d| !d.nested) {
+        if let Some(reason) = restriction(&blanked, directive, allow_swarms) {
+            restrictions.insert(reason);
         }
         if !is_model_directive(directive) {
             continue;
@@ -212,25 +235,10 @@ fn scan_body(body: &str) -> BodyScan {
             segments[index].calls.push(call.name.clone());
         }
     }
-    let non_blank_segments = scanned
-        .segments
-        .iter()
-        .filter(|segment| {
-            blanked
-                .get(segment.start..segment.end)
-                .is_some_and(|text| !text.trim().is_empty())
-        })
-        .count();
-    let has_fan_out = scanned
-        .alternations
-        .iter()
-        .any(|record| record.depth == 0 && !record.separators.is_empty());
     BodyScan {
         segments: drop_blank_leading_segments(body, &scanned, segments),
-        conditional: is_conditional(body, &scanned),
-        multi_step: non_blank_segments > 1 || has_fan_out,
-        has_script_if,
-        has_proc,
+        shape: BlockShape::from_scan(&blanked, &scanned),
+        restrictions,
     }
 }
 

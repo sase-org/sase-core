@@ -57,13 +57,13 @@ pub(crate) fn next_jinja_tag(
             loop {
                 let relative = tail.get(search_from..)?.find(open)?;
                 let start = search_from + relative;
-                // `%{` opens an alternation brace, not a Jinja tag: without
-                // this, the `{` in `%{...}` reads as an unclosed `{%` and the
-                // zone swallows the rest of the document. The same holds for
+                // The brace in `%{%m:...}` or `%{#macro...}` belongs to the
+                // alternation. Treating it as a Jinja opener would hide
+                // the rest of the document. The same holds for
                 // a `{%` whose `%` begins an alternation opener (`{%{`, `{%(`,
                 // `{%alt(`): launch fans those out before any Jinja rendering,
                 // and they are never valid Jinja ("tag name expected").
-                if open == "{%" && tail[..start].ends_with('%') {
+                if tail[..start].ends_with('%') {
                     search_from = start + 1;
                     continue;
                 }

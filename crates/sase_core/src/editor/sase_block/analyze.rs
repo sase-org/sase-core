@@ -1,5 +1,6 @@
 //! Resolve scanned SASE-block syntax against caller-supplied catalogs.
 
+use crate::editor::alternation::AlternationScanWire;
 use crate::editor::diagnostics::{
     macro_arg_value_unresolvable, validate_macro_call_args,
 };
@@ -18,14 +19,18 @@ use crate::project_tag::{
     resolve_project_tag, ProjectTagResolutionWire, ProjectTagTargetWire,
 };
 
-use super::model_facts::{is_conditional, MacroModelFacts, MacroModelIndex};
+use super::model_facts::{
+    has_jinja_statement, is_conditional, BlockShape, MacroModelFacts,
+    MacroModelIndex,
+};
 use super::scan::scan_sase_block;
 use super::wire::{
     SaseBlockAnalysisWire, SaseBlockAnalyzeRequestWire, SaseBlockArgWire,
     SaseBlockCallSyntaxWire, SaseBlockCallWire, SaseBlockCatalogsWire,
     SaseBlockDirectiveWire, SaseBlockProjectFormWire, SaseBlockProjectRefWire,
     SaseBlockResolvedDirectiveWire, SaseBlockResolvedMacroWire,
-    SaseBlockResolvedProjectRefWire, SASE_BLOCK_ANALYSIS_WIRE_SCHEMA_VERSION,
+    SaseBlockResolvedProjectRefWire, SaseBlockScanWire,
+    SASE_BLOCK_ANALYSIS_WIRE_SCHEMA_VERSION,
 };
 
 const PLANNING_MARKERS: &[&str] = &["plan", "tale", "epic", "if_so_plan"];
@@ -42,6 +47,15 @@ pub fn analyze_sase_block(
     text: &str,
     catalogs: &SaseBlockCatalogsWire,
 ) -> SaseBlockAnalysisWire {
+    analyze_sase_block_with_options(text, catalogs, false)
+}
+
+/// Enable swarm syntax only for callers that can handle multi-agent blocks.
+pub fn analyze_sase_block_with_options(
+    text: &str,
+    catalogs: &SaseBlockCatalogsWire,
+    allow_swarms: bool,
+) -> SaseBlockAnalysisWire {
     let document = DocumentSnapshot::new(text.to_string());
     let scanned = scan_sase_block(text);
     let has_catalog = !catalogs.macros.is_empty();
@@ -54,7 +68,8 @@ pub fn analyze_sase_block(
             resolve_project_ref(project, &catalogs.project_targets, has_targets)
         })
         .collect::<Vec<_>>();
-    let mut model_index = MacroModelIndex::new(&catalogs.macro_bodies);
+    let mut model_index =
+        MacroModelIndex::new(&catalogs.macro_bodies, allow_swarms);
     let (macros, model_facts): (Vec<_>, Vec<_>) = scanned
         .calls
         .iter()
@@ -80,8 +95,13 @@ pub fn analyze_sase_block(
     let sets_model = directives.iter().any(|directive| directive.sets_model)
         || macros.iter().any(|macro_call| macro_call.sets_model);
 
-    let conditional = is_conditional(text, &scanned);
-    let mut diagnostics = scanned.diagnostics;
+    let mut shape = BlockShape::from_scan(text, &scanned);
+    let mut has_other_agents = shape.is_swarm();
+    for (call, facts) in macros.iter().zip(&model_facts) {
+        has_other_agents |= !call.is_dispatch && facts.shape.is_swarm();
+        shape.include_call(facts.shape);
+    }
+    let mut diagnostics = Vec::new();
     push_project_diagnostics(&mut diagnostics, &project_refs, has_targets);
     push_macro_diagnostics(
         &mut diagnostics,
@@ -89,25 +109,40 @@ pub fn analyze_sase_block(
         &macros,
         &model_facts,
         &catalogs.macros,
-        has_catalog,
+        allow_swarms,
     );
-    push_directive_diagnostics(&mut diagnostics, &document, text, &directives);
-    push_owner_diagnostics(&mut diagnostics, &macros);
-    if !conditional {
+    push_directive_diagnostics(
+        &mut diagnostics,
+        &document,
+        text,
+        &scanned.directives,
+        allow_swarms,
+    );
+    push_owner_diagnostics(
+        &mut diagnostics,
+        &macros,
+        allow_swarms && has_other_agents,
+    );
+    if allow_swarms || !is_conditional(text, &scanned) {
         push_model_diagnostics(
             &mut diagnostics,
             &directives,
             &macros,
             &model_facts,
+            text,
+            allow_swarms.then_some(&scanned),
         );
     }
-    push_fan_out_diagnostics(
-        &mut diagnostics,
-        &document,
-        text,
-        &scanned.separators,
-        &scanned.alternations,
-    );
+    if !allow_swarms {
+        push_fan_out_diagnostics(
+            &mut diagnostics,
+            &document,
+            text,
+            &scanned.separators,
+            &scanned.alternations,
+        );
+    }
+    diagnostics.extend(scanned.diagnostics);
     diagnostics.sort_by_key(|diagnostic| {
         (
             diagnostic.range.start.line,
@@ -118,6 +153,8 @@ pub fn analyze_sase_block(
 
     SaseBlockAnalysisWire {
         schema_version: SASE_BLOCK_ANALYSIS_WIRE_SCHEMA_VERSION,
+        step_count: shape.step_count,
+        fork_count: shape.fork_count,
         project_refs,
         macros,
         directives,
@@ -131,7 +168,11 @@ pub fn analyze_sase_block(
 pub fn analyze_sase_block_request(
     request: &SaseBlockAnalyzeRequestWire,
 ) -> SaseBlockAnalysisWire {
-    analyze_sase_block(&request.text, &request.catalogs())
+    analyze_sase_block_with_options(
+        &request.text,
+        &request.catalogs(),
+        request.allow_swarms,
+    )
 }
 
 fn resolve_project_ref(
@@ -584,9 +625,9 @@ fn push_macro_diagnostics(
     macros: &[SaseBlockResolvedMacroWire],
     model_facts: &[MacroModelFacts],
     catalog: &[MacroAssistEntry],
-    has_catalog: bool,
+    allow_swarms: bool,
 ) {
-    if !has_catalog {
+    if catalog.is_empty() {
         return;
     }
     for (macro_call, facts) in macros.iter().zip(model_facts) {
@@ -606,7 +647,10 @@ fn push_macro_diagnostics(
         else {
             continue;
         };
-        if facts.multi_step && entry.task_dispatch.is_none() {
+        if !allow_swarms
+            && facts.shape.is_swarm()
+            && entry.task_dispatch.is_none()
+        {
             diagnostics.push(EditorDiagnostic::new(
                 macro_call.range,
                 DiagnosticSeverity::Error,
@@ -617,26 +661,18 @@ fn push_macro_diagnostics(
                 ),
             ));
         }
-        if facts.has_script_if {
-            diagnostics.push(EditorDiagnostic::new(
+        for &reason in &facts.restrictions {
+            // Declared swarms manage their own identity and clan. Legacy
+            // callers only reserved identity directives in the block itself.
+            if reason == BlockRestriction::Identity
+                && (entry.task_dispatch.is_some() || !allow_swarms)
+            {
+                continue;
+            }
+            diagnostics.push(reason.diagnostic(
                 macro_call.range,
-                DiagnosticSeverity::Error,
-                "unsupported_if_directive",
-                format!(
-                    "Macro `{}` uses a `%if::` script guard, which is not supported in a SASE block. Use `%if(should_run=...)` for static omission or run it through `sase run`.",
-                    macro_call.name
-                ),
-            ));
-        }
-        if facts.has_proc {
-            diagnostics.push(EditorDiagnostic::new(
-                macro_call.range,
-                DiagnosticSeverity::Error,
-                "unsupported_proc_directive",
-                format!(
-                    "Macro `{}` uses `%proc`, which is not supported in a SASE block. Run commands inside an agent prompt or use `sase run` instead.",
-                    macro_call.name
-                ),
+                Some(&macro_call.name),
+                allow_swarms,
             ));
         }
         if matches!(macro_call.syntax, SaseBlockCallSyntaxWire::Malformed)
@@ -726,7 +762,7 @@ fn parsed_call(call: &SaseBlockResolvedMacroWire) -> ParsedMacroCall {
 /// Whether a `%if` or `%proc` token has directive-like punctuation rather
 /// than appearing as bare prose (such as `"%if is plain text"` or
 /// `"stop un-admitted %if/%proc units"`).
-pub(super) fn is_directive_like_typed_token(
+fn is_directive_like_typed_token(
     text: &str,
     start: usize,
     raw_name: &str,
@@ -747,7 +783,7 @@ pub(super) fn is_directive_like_typed_token(
 
 /// Whether a `%if` directive uses the legal static `%if(should_run=...)`
 /// form rather than a script guard (`%if::`) or another unsupported form.
-pub(super) fn is_static_if_directive(
+fn is_static_if_directive(
     text: &str,
     start: usize,
     raw_name: &str,
@@ -780,10 +816,101 @@ pub(super) fn is_static_if_directive(
     args.len() == 1 && args[0].name.as_deref() == Some("should_run")
 }
 
+/// Shared by top-level directives and the recursive macro body scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum BlockRestriction {
+    Identity,
+    Repeat,
+    Dispatch,
+    ScriptIf,
+    Proc,
+}
+
+impl BlockRestriction {
+    fn diagnostic(
+        self,
+        range: EditorRange,
+        caller: Option<&str>,
+        allow_swarms: bool,
+    ) -> EditorDiagnostic {
+        let (code, message) = match self {
+            Self::Identity if allow_swarms => (
+                "user_identity_directive",
+                "SASE manages the clan and session. Name a step with `%id:name` only.",
+            ),
+            Self::Identity => (
+                "user_identity_directive",
+                "SASE manages agent identities. Remove identity directives from the SASE block.",
+            ),
+            Self::Repeat => (
+                "unsupported_repeat_directive",
+                "Remove `%repeat` from the SASE block or run it through `sase run`.",
+            ),
+            Self::Dispatch => (
+                "unsupported_dispatch_directive",
+                "Remove `%dispatch` to run locally or use `sase run` for remote launches.",
+            ),
+            Self::ScriptIf => (
+                "unsupported_if_directive",
+                "Script guard `%if::` is not supported in a SASE block. Use `%if(should_run=...)` for static omission or run `%if::` through `sase run`.",
+            ),
+            Self::Proc => (
+                "unsupported_proc_directive",
+                "The `%proc` directive is not supported in a SASE block. Run commands inside an agent prompt or use `sase run` instead.",
+            ),
+        };
+        let message = match caller {
+            Some(name) => format!(
+                "Macro `#{name}` uses a restricted directive. {message}"
+            ),
+            None => message.to_owned(),
+        };
+        EditorDiagnostic::new(range, DiagnosticSeverity::Error, code, message)
+    }
+}
+
+pub(super) fn restriction(
+    text: &str,
+    directive: &SaseBlockDirectiveWire,
+    allow_swarms: bool,
+) -> Option<BlockRestriction> {
+    match directive.canonical_name.as_str() {
+        "id" if allow_swarms
+            && matches!(&directive.args[..], [arg] if arg.name.is_none() && !arg.value.trim().is_empty()) =>
+        {
+            None
+        }
+        "id" | "clan" => Some(BlockRestriction::Identity),
+        "repeat" => Some(BlockRestriction::Repeat),
+        "dispatch" => Some(BlockRestriction::Dispatch),
+        "if" | "proc"
+            if !is_directive_like_typed_token(
+                text,
+                directive.start,
+                &directive.raw_name,
+            ) =>
+        {
+            None
+        }
+        "proc" => Some(BlockRestriction::Proc),
+        "if" if !is_static_if_directive(
+            text,
+            directive.start,
+            &directive.raw_name,
+            &directive.args,
+            directive.is_open,
+        ) =>
+        {
+            Some(BlockRestriction::ScriptIf)
+        }
+        _ => None,
+    }
+}
+
 fn typed_directive_range(
     document: &DocumentSnapshot,
     text: &str,
-    directive: &SaseBlockResolvedDirectiveWire,
+    directive: &SaseBlockDirectiveWire,
     owned_fences: &CodeDirectiveScanWire,
 ) -> EditorRange {
     if let Some(owned) = owned_fences.directives.iter().find(|entry| {
@@ -832,7 +959,8 @@ fn push_directive_diagnostics(
     diagnostics: &mut Vec<EditorDiagnostic>,
     document: &DocumentSnapshot,
     text: &str,
-    directives: &[SaseBlockResolvedDirectiveWire],
+    directives: &[SaseBlockDirectiveWire],
+    allow_swarms: bool,
 ) {
     let needs_fence_scan = directives.iter().any(|directive| {
         matches!(directive.canonical_name.as_str(), "if" | "proc")
@@ -846,7 +974,7 @@ fn push_directive_diagnostics(
             diagnostics: Vec::new(),
         }
     };
-    for directive in directives {
+    for directive in directives.iter().filter(|d| !d.nested) {
         if crate::editor::canonical_directive_name(&directive.raw_name)
             .is_none()
         {
@@ -857,50 +985,19 @@ fn push_directive_diagnostics(
                 format!("Unknown directive `%{}`", directive.raw_name),
             ));
         }
-        if directive.is_identity {
-            diagnostics.push(EditorDiagnostic::new(
-                directive.range,
-                DiagnosticSeverity::Error,
-                "user_identity_directive",
-                format!(
-                    "User `%{}` is reserved for compilation. Remove identity directives from the SASE block.",
-                    directive.raw_name
-                ),
-            ));
-        }
-        if directive.canonical_name == "proc"
-            && is_directive_like_typed_token(
-                text,
-                directive.start,
-                &directive.raw_name,
-            )
-        {
-            diagnostics.push(EditorDiagnostic::new(
-                typed_directive_range(document, text, directive, &owned_fences),
-                DiagnosticSeverity::Error,
-                "unsupported_proc_directive",
-                "The `%proc` directive is not supported in a SASE block. Run commands inside an agent prompt or use `sase run` instead.",
-            ));
-        } else if directive.canonical_name == "if"
-            && is_directive_like_typed_token(
-                text,
-                directive.start,
-                &directive.raw_name,
-            )
-            && !is_static_if_directive(
-                text,
-                directive.start,
-                &directive.raw_name,
-                &directive.args,
-                directive.is_open,
-            )
-        {
-            diagnostics.push(EditorDiagnostic::new(
-                typed_directive_range(document, text, directive, &owned_fences),
-                DiagnosticSeverity::Error,
-                "unsupported_if_directive",
-                "Script guard `%if::` is not supported in a SASE block. Use `%if(should_run=...)` for static omission or run `%if::` through `sase run`.",
-            ));
+        if let Some(reason) = restriction(text, directive, allow_swarms) {
+            let range = match reason {
+                BlockRestriction::ScriptIf | BlockRestriction::Proc => {
+                    typed_directive_range(
+                        document,
+                        text,
+                        directive,
+                        &owned_fences,
+                    )
+                }
+                _ => directive.range,
+            };
+            diagnostics.push(reason.diagnostic(range, None, allow_swarms));
         }
     }
 }
@@ -908,6 +1005,7 @@ fn push_directive_diagnostics(
 fn push_owner_diagnostics(
     diagnostics: &mut Vec<EditorDiagnostic>,
     macros: &[SaseBlockResolvedMacroWire],
+    has_other_agents: bool,
 ) {
     let workers = macros
         .iter()
@@ -927,6 +1025,16 @@ fn push_owner_diagnostics(
         .iter()
         .filter(|macro_call| macro_call.is_dispatch)
         .collect::<Vec<_>>();
+    if let Some(dispatch) = dispatches.first() {
+        if has_other_agents || dispatches.len() > 1 {
+            diagnostics.push(EditorDiagnostic::new(
+                dispatch.range,
+                DiagnosticSeverity::Error,
+                "competing_workers",
+                "A declared swarm already has an owner. Run it in its own SASE block.",
+            ));
+        }
+    }
     if !dispatches.is_empty() && !workers.is_empty() {
         if let Some(worker) = workers.first() {
             diagnostics.push(EditorDiagnostic::new(
@@ -956,12 +1064,15 @@ fn push_owner_diagnostics(
     }
 }
 
-/// Report the first call or directive that gives one worker a second model.
+/// Report the first conflicting setter in each step. Legacy callers still
+/// check a single worker for the entire block.
 fn push_model_diagnostics(
     diagnostics: &mut Vec<EditorDiagnostic>,
     directives: &[SaseBlockResolvedDirectiveWire],
     macros: &[SaseBlockResolvedMacroWire],
     model_facts: &[MacroModelFacts],
+    text: &str,
+    swarm: Option<&SaseBlockScanWire>,
 ) {
     let mut setters = directives
         .iter()
@@ -977,19 +1088,57 @@ fn push_model_diagnostics(
         }))
         .collect::<Vec<_>>();
     setters.sort_by_key(|(start, ..)| *start);
-    let mut total = 0usize;
-    for (_, range, count, member_conflict) in setters {
-        total = total.saturating_add(count);
-        if total > 1 || member_conflict {
+    let step_at = |start| {
+        swarm.map_or(0, |scan| {
+            scan.separators
+                .partition_point(|separator| separator.end <= start)
+        })
+    };
+    for step in setters.chunk_by(|a, b| step_at(a.0) == step_at(b.0)) {
+        if let Some(scan) = swarm {
+            let segment = &scan.segments[step_at(step[0].0)];
+            if has_jinja_statement(&text[segment.start..segment.end]) {
+                continue;
+            }
+        }
+        let mut previous = Vec::new();
+        for &(start, range, count, member_conflict) in step {
+            if count == 0 && !member_conflict {
+                continue;
+            }
+            // A setter outside a fork is shared. Setters in different
+            // branches of the same fork never reach the same worker.
+            let conflict = previous.iter().any(|&earlier| {
+                swarm.is_none_or(|scan| {
+                    same_variant(&scan.alternations, earlier, start)
+                })
+            });
+            if count == 1 && !member_conflict && !conflict {
+                previous.push(start);
+                continue;
+            }
             diagnostics.push(EditorDiagnostic::new(
                 range,
                 DiagnosticSeverity::Error,
                 "multiple_models_in_sase_block",
                 "This SASE block sets one worker's model twice. Keep one `%model` directive or one model-setting macro.",
             ));
-            return;
+            break;
         }
     }
+}
+
+fn same_variant(
+    alternations: &[AlternationScanWire],
+    earlier: usize,
+    later: usize,
+) -> bool {
+    !alternations.iter().any(|alt| {
+        alt.opener_end <= earlier
+            && alt.close.is_some_and(|close| later < close)
+            && alt.separators.partition_point(|&sep| sep < earlier)
+                != alt.separators.partition_point(|&sep| sep < later)
+    })
 }
 
 fn push_fan_out_diagnostics(
@@ -997,7 +1146,7 @@ fn push_fan_out_diagnostics(
     document: &DocumentSnapshot,
     text: &str,
     separators: &[super::wire::SaseBlockSeparatorWire],
-    alternations: &[crate::editor::alternation::AlternationScanWire],
+    alternations: &[AlternationScanWire],
 ) {
     for separator in separators {
         diagnostics.push(EditorDiagnostic::new(

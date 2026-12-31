@@ -12,7 +12,10 @@ mod model_facts_tests;
 #[cfg(test)]
 mod tests;
 
-pub use analyze::{analyze_sase_block, analyze_sase_block_request};
+pub use analyze::{
+    analyze_sase_block, analyze_sase_block_request,
+    analyze_sase_block_with_options,
+};
 pub use scan::scan_sase_block;
 pub use wire::{
     SaseBlockAnalysisWire, SaseBlockAnalyzeRequestWire, SaseBlockArgWire,

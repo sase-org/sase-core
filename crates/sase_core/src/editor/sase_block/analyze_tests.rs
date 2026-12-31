@@ -256,6 +256,10 @@ fn analyze(text: &str) -> SaseBlockAnalysisWire {
     analyze_sase_block(text, &catalogs())
 }
 
+fn analyze_swarm(text: &str) -> SaseBlockAnalysisWire {
+    analyze_sase_block_with_options(text, &catalogs(), true)
+}
+
 fn codes(analysis: &SaseBlockAnalysisWire) -> Vec<&str> {
     analysis
         .diagnostics
@@ -541,6 +545,142 @@ fn identity_directives_and_fan_out_are_errors() {
 }
 
 #[test]
+fn swarm_syntax_is_opt_in_and_counts_steps_and_forks_before_launch() {
+    let text = "%id:impl %{%m:opus | %m:sonnet} Fix it.\n---\n%wait\nReview.";
+    let request: SaseBlockAnalyzeRequestWire =
+        serde_json::from_value(serde_json::json!({"text": text})).unwrap();
+    let legacy = analyze_sase_block_request(&request);
+    for code in [
+        "user_identity_directive",
+        "raw_segment_separator",
+        "raw_fan_out",
+    ] {
+        assert!(has_code(&legacy, code));
+    }
+    let enabled = analyze_sase_block_request(&SaseBlockAnalyzeRequestWire {
+        allow_swarms: true,
+        ..request
+    });
+    assert!(enabled.diagnostics.is_empty(), "{:?}", codes(&enabled));
+    assert_eq!((enabled.step_count, enabled.fork_count), (2, 1));
+    assert!(enabled.sets_model);
+
+    for (text, steps, forks) in [
+        ("", 0, 0),
+        ("---\nOne\n---\n\n---\nTwo\n---", 2, 0),
+        ("#three_phase(login)", 3, 0),
+        ("#three_phase_wrapper\n---\n#fork_macro", 4, 1),
+        ("#fenced_dash", 1, 0),
+        ("%{one | two | three} %{x | y}", 1, 2),
+        ("%if(should_run=false)\nOne\n---\n%wait\nTwo", 2, 0),
+    ] {
+        let analysis = analyze_swarm(text);
+        assert_eq!(
+            (analysis.step_count, analysis.fork_count),
+            (steps, forks),
+            "{text}"
+        );
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{text}: {:?}",
+            codes(&analysis)
+        );
+    }
+    assert!(has_code(
+        &analyze_swarm("%{one | two"),
+        "unclosed_alternation"
+    ));
+}
+
+#[test]
+fn swarm_directive_restrictions_apply_to_top_level_and_wrapped_calls() {
+    for (text, code) in [
+        ("%clan:team", "user_identity_directive"),
+        ("%c:team", "user_identity_directive"),
+        ("%id(impl, session=old)", "user_identity_directive"),
+        ("%i(impl, session=old)", "user_identity_directive"),
+        ("%id(impl, clan=other)", "user_identity_directive"),
+        ("%repeat:2", "unsupported_repeat_directive"),
+        ("%r:2", "unsupported_repeat_directive"),
+        ("%dispatch:remote", "unsupported_dispatch_directive"),
+        ("%{ok|%dispatch:remote}", "unsupported_dispatch_directive"),
+        ("%{one=ok|two=%repeat:2}", "unsupported_repeat_directive"),
+        ("%if::\n~~~bash\nexit 1\n~~~", "unsupported_if_directive"),
+        ("%proc(bash=\"echo hi\")", "unsupported_proc_directive"),
+    ] {
+        let direct = analyze_swarm(text);
+        assert!(has_code(&direct, code), "{text}: {:?}", codes(&direct));
+        let mut catalog = catalogs();
+        catalog.macro_bodies.insert(
+            "three_phase".into(),
+            format!("First\n---\n{text}\nSecond"),
+        );
+        let indirect = analyze_sase_block_with_options(
+            "#three_phase_wrapper",
+            &catalog,
+            true,
+        );
+        assert!(has_code(&indirect, code), "{text}: {:?}", codes(&indirect));
+    }
+    for text in ["%id:build", "%i:build", "%id(build)", "#static_if_macro"] {
+        assert!(analyze_swarm(text).diagnostics.is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn declared_swarms_own_their_members_and_cannot_mix_with_other_agents() {
+    for text in ["#research_swarm", "#research_swarm(plan=true)"] {
+        assert_eq!(analyze_swarm(text), analyze(text));
+        assert!(analyze_swarm(text).diagnostics.is_empty());
+    }
+    for text in [
+        "#research_swarm\n---\nReview.",
+        "%{one | two} #research_swarm",
+        "#research_swarm #fork_macro",
+        "#research_swarm #research_squad",
+    ] {
+        assert!(
+            has_code(&analyze_swarm(text), "competing_workers"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn model_conflicts_are_local_to_a_step_and_preserve_source_ranges() {
+    let mut catalog = catalogs();
+    catalog.macro_bodies.insert(
+        "three_phase".into(),
+        "%{%m:opus|%m:sonnet}\n---\n%m:haiku %m:opus".into(),
+    );
+    catalog
+        .macro_bodies
+        .insert("review".into(), "%m:opus".into());
+    let analyze = |text| analyze_sase_block_with_options(text, &catalog, true);
+    for text in [
+        "%m:sonnet\n---\n#review(login)",
+        "#review(login)\n---\n#review(login)",
+        "%{%m:opus | %m:sonnet}\n---\n%m:haiku",
+    ] {
+        assert!(analyze(text).diagnostics.is_empty(), "{text}");
+    }
+    let conflict = "multiple_models_in_sase_block";
+    assert!(has_code(&analyze("#three_phase(login)"), conflict));
+    let result = analyze("%{%m:opus | %m:sonnet}\n---\n%m:opus #review(login)\n---\n%m:haiku %m:opus");
+    assert_eq!(codes(&result), [conflict, conflict]);
+    assert_eq!(result.diagnostics[0].range, result.macros[0].range);
+    assert_eq!(result.diagnostics[1].range.start.line, 4);
+    assert!(has_code(
+        &analyze("%{%m:opus %m:haiku | %m:sonnet}"),
+        conflict
+    ));
+    assert!(has_code(
+        &analyze("%m:opus %{#review(login) | test}"),
+        conflict
+    ));
+}
+
+#[test]
 fn command_substitution_is_a_fact_not_a_ban() {
     let analysis = analyze("#plan $(echo hi)");
     assert!(analysis.has_command_substitution);
@@ -607,6 +747,7 @@ fn request_wrapper_matches_free_function() {
     let via_request =
         analyze_sase_block_request(&SaseBlockAnalyzeRequestWire {
             text: text.to_string(),
+            allow_swarms: false,
             project_targets: catalogs.project_targets,
             macros: catalogs.macros,
             macro_bodies: catalogs.macro_bodies,

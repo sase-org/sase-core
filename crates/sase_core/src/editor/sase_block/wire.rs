@@ -172,6 +172,9 @@ pub struct SaseBlockCatalogsWire {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaseBlockAnalyzeRequestWire {
     pub text: String,
+    /// Opt in only when the caller can plan and launch task swarms.
+    #[serde(default)]
+    pub allow_swarms: bool,
     #[serde(default)]
     pub project_targets: Vec<ProjectTagTargetWire>,
     #[serde(default)]
@@ -197,6 +200,13 @@ impl SaseBlockAnalyzeRequestWire {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaseBlockAnalysisWire {
     pub schema_version: u32,
+    /// Nonblank source steps, including additional steps in known macro bodies.
+    /// Counts describe syntax before rendering, static omission or planning.
+    #[serde(default)]
+    pub step_count: usize,
+    /// Outermost multi-branch alternations, including those in known bodies.
+    #[serde(default)]
+    pub fork_count: usize,
     pub project_refs: Vec<SaseBlockResolvedProjectRefWire>,
     pub macros: Vec<SaseBlockResolvedMacroWire>,
     pub directives: Vec<SaseBlockResolvedDirectiveWire>,

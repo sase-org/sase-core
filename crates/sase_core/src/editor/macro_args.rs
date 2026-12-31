@@ -665,7 +665,7 @@ fn is_name_continue(ch: u8) -> bool {
     ch.is_ascii_alphanumeric() || ch == b'_'
 }
 
-fn macro_ref_re() -> &'static Regex {
+pub(super) fn macro_ref_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(

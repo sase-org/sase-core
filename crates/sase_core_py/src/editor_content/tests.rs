@@ -613,6 +613,31 @@ fn block_request(
 }
 
 #[test]
+fn analyze_sase_block_swarm_syntax_requires_explicit_opt_in() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        register_editor_content(&module).unwrap();
+        let analyze = module.getattr("analyze_sase_block").unwrap();
+        let mut request = json!({
+            "text": "%id:impl %{%m:opus | %m:sonnet}\n---\n%wait\n%m:haiku Review."
+        });
+        let call = |request: &serde_json::Value| {
+            let dict = json_value_to_py(py, request).unwrap();
+            py_to_json_value(&analyze.call1((dict,)).unwrap()).unwrap()
+        };
+        let legacy = call(&request);
+        assert!(!legacy["diagnostics"].as_array().unwrap().is_empty());
+        request["allow_swarms"] = json!(true);
+        let result = call(&request);
+        assert_eq!(result["schema_version"], json!(1));
+        assert_eq!(result["step_count"], json!(2));
+        assert_eq!(result["fork_count"], json!(1));
+        assert_eq!(result["diagnostics"], json!([]));
+    });
+}
+
+#[test]
 fn analyze_sase_block_binding_round_trips_fixtures() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {

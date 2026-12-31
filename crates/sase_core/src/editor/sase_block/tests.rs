@@ -232,6 +232,24 @@ fn real_fan_out_splits_segments_and_records_alternation() {
 }
 
 #[test]
+fn compact_fork_branches_have_independent_arguments_and_source_spans() {
+    let text = "%{#review:first|#review:second} %{%m:opus|%m:sonnet}";
+    let scanned = scan(text);
+    assert_eq!(scanned.calls.len(), 2);
+    assert_eq!(scanned.calls[0].args[0].value, "first");
+    assert_eq!(scanned.calls[1].args[0].value, "second");
+    assert_eq!(scanned.directives.len(), 2);
+    for (directive, model) in scanned.directives.iter().zip(["opus", "sonnet"])
+    {
+        assert_eq!(directive.args[0].value, model);
+        assert_eq!(
+            slice(text, directive.start, directive.end),
+            format!("%m:{model}")
+        );
+    }
+}
+
+#[test]
 fn unicode_and_emoji_ranges_convert_to_utf16() {
     let text = "😀 +dev\n#bd/work_task:{{ bead_id }}";
     let scanned = scan(text);

@@ -168,6 +168,7 @@ mod store_lock;
 pub mod stranded_work;
 pub mod sudo;
 pub mod suffix;
+pub mod swarm_shape;
 pub mod task_type;
 pub mod telemetry;
 pub mod text_tail;

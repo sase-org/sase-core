@@ -75,6 +75,7 @@ mod release_steward;
 mod staged_handoff;
 mod stranded_work;
 mod sudo;
+mod swarm_shape;
 mod telemetry;
 mod vcs;
 mod wait_epic_follow;
@@ -110,6 +111,7 @@ fn sase_core_rs(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     capability_rung::register_capability_rung(m)?;
     escalation_incident::register_escalation_incident(m)?;
     clan_waves::register_clan_waves(m)?;
+    swarm_shape::register_swarm_shape(m)?;
     note_attachment::register_note_attachment(m)?;
     plans::register_plans(m)?;
     artifact_refs::register_artifact_refs(m)?;

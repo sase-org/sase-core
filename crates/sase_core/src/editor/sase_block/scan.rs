@@ -9,12 +9,13 @@ use std::sync::OnceLock;
 
 use crate::agent_launch::launch_directive_ignored_ranges;
 use crate::editor::alternation::{
-    scan_alternations_with_ignored, AlternationScanWire,
+    alternation_branch_values, scan_alternations_with_ignored,
+    AlternationScanWire,
 };
 use crate::editor::directive::canonical_directive_name;
 use crate::editor::exclusion::{jinja_tag_ranges, position_in_ranges};
 use crate::editor::macro_args::{
-    double_colon_payload_start, find_matching_paren_for_args,
+    double_colon_payload_start, find_matching_paren_for_args, macro_ref_re,
     parse_macro_calls, parse_macro_like_call_at, MacroArgSyntax,
     ParsedMacroArg, ParsedMacroCall,
 };
@@ -76,16 +77,25 @@ pub fn scan_sase_block(text: &str) -> SaseBlockScanWire {
     directive_ignored.extend(jinja_tag_ranges(text));
 
     let (segment_spans, separator_spans) = block_segments(text);
-    let mut calls = collect_calls(text, &ignored);
+    let alternations = scan_alternations_with_ignored(text, &ignored);
+    let branches = alternations
+        .iter()
+        .filter_map(|alt| {
+            alt.close
+                .map(|close| alternation_branch_values(text, alt, close))
+        })
+        .flatten()
+        .collect::<Vec<_>>();
+    let mut calls = collect_calls(text, &ignored, &branches);
     clip_payloads(text, &mut calls);
 
-    let mut directives = collect_directives(text, &directive_ignored);
+    let mut directives =
+        collect_directives(text, &directive_ignored, &branches);
     let mut project_refs =
         collect_project_refs(text, &document, &segment_spans, &ignored, &calls);
     mark_nested(&calls, &mut directives, &mut project_refs);
     mark_nested_calls(&mut calls);
 
-    let alternations = scan_alternations_with_ignored(text, &ignored);
     let command_spans = scan_prompt_command_spans(text, &literal_zones);
     let diagnostics = collect_diagnostics(
         &document,
@@ -146,15 +156,73 @@ pub fn scan_sase_block(text: &str) -> SaseBlockScanWire {
     }
 }
 
-fn collect_calls(text: &str, ignored: &[(usize, usize)]) -> Vec<ScannedCall> {
+// Launch trims each branch before parsing. Treat its start as a token
+// boundary even after `|` or `name=`, and keep a colon argument from eating
+// the next branch or closing delimiter. Prefix slices preserve byte offsets.
+fn branch_prefix<'a>(
+    text: &'a str,
+    branches: &[Utf8Span],
+    marker: usize,
+) -> &'a str {
+    let end = branches
+        .iter()
+        .filter(|&&(start, end)| start <= marker && marker < end)
+        .map(|&(_, end)| end)
+        .min()
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+fn marker_starts(
+    text: &str,
+    pattern: &Regex,
+    sigil: char,
+    branches: &[Utf8Span],
+) -> Vec<usize> {
+    let mut markers = pattern
+        .captures_iter(text)
+        .filter_map(|caps| caps.name("marker").map(|m| m.start()))
+        .collect::<Vec<_>>();
+    if !branches.is_empty() {
+        markers.extend(branches.iter().filter_map(|&(start, end)| {
+            text[start..end].starts_with(sigil).then_some(start)
+        }));
+        markers.sort_unstable();
+        markers.dedup();
+    }
+    markers
+}
+
+fn collect_calls(
+    text: &str,
+    ignored: &[Utf8Span],
+    branches: &[Utf8Span],
+) -> Vec<ScannedCall> {
+    let parsed_calls = if branches.is_empty() {
+        parse_macro_calls(text)
+    } else {
+        marker_starts(text, macro_ref_re(), '#', branches)
+            .into_iter()
+            .filter_map(|start| {
+                let local_text = branch_prefix(text, branches, start);
+                let marker_len = if local_text[start..].starts_with("#!") {
+                    2
+                } else {
+                    1
+                };
+                parse_macro_like_call_at(local_text, start, marker_len, true)
+            })
+            .collect()
+    };
     let mut calls = Vec::new();
-    for parsed in parse_macro_calls(text) {
+    for parsed in parsed_calls {
         let marker_start = macro_marker_start(text, &parsed);
         if position_in_ranges(marker_start, ignored) {
             continue;
         }
-        let end = call_full_end(text, &parsed);
-        let payload = payload_span(text, &parsed);
+        let local_text = branch_prefix(text, branches, marker_start);
+        let end = call_full_end(local_text, &parsed);
+        let payload = payload_span(local_text, &parsed);
         calls.push(ScannedCall {
             parsed,
             marker_start,
@@ -168,18 +236,17 @@ fn collect_calls(text: &str, ignored: &[(usize, usize)]) -> Vec<ScannedCall> {
 
 fn collect_directives(
     text: &str,
-    ignored: &[(usize, usize)],
+    ignored: &[Utf8Span],
+    branches: &[Utf8Span],
 ) -> Vec<ScannedDirective> {
     let mut directives = Vec::new();
-    for caps in directive_re().captures_iter(text) {
-        let Some(marker) = caps.name("marker") else {
-            continue;
-        };
-        if position_in_ranges(marker.start(), ignored) {
+    for marker_start in marker_starts(text, directive_re(), '%', branches) {
+        if position_in_ranges(marker_start, ignored) {
             continue;
         }
+        let text = branch_prefix(text, branches, marker_start);
         let Some(parsed) =
-            parse_macro_like_call_at(text, marker.start(), 1, false)
+            parse_macro_like_call_at(text, marker_start, 1, false)
         else {
             continue;
         };
@@ -192,7 +259,7 @@ fn collect_directives(
             parsed,
             raw_name,
             canonical_name,
-            marker_start: marker.start(),
+            marker_start,
             end,
             nested: false,
         });
