@@ -28,10 +28,10 @@ mod waiters;
 mod wire;
 
 pub use role_weight::{
-    resolve_turn_queue_weight, AgentRoleWire, TurnClaimActionWire,
-    TurnQueueWeightError, TurnQueueWeightPredecessorWire,
-    TurnQueueWeightRequestWire, TurnQueueWeightResolutionWire,
-    TurnQueueWeightSourceWire,
+    merge_agent_role, resolve_turn_queue_weight, AgentRoleNameError,
+    AgentRoleWire, TurnClaimActionWire, TurnQueueWeightError,
+    TurnQueueWeightPredecessorWire, TurnQueueWeightRequestWire,
+    TurnQueueWeightResolutionWire, TurnQueueWeightSourceWire,
 };
 pub use snapshot::runner_capacity_snapshot;
 pub use wire::{

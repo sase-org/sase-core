@@ -344,6 +344,10 @@ pub struct AgentUnitWire {
     /// tab, including the explicit `%tab:main` placeholder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_tab: Option<String>,
+    /// Role name from `%role:<name>`. The host checks it against the project's
+    /// configured roles, and a role that the host sets wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<HoldFieldsWire>,
 }

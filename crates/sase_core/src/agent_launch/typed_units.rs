@@ -42,6 +42,7 @@ use crate::queue_directive::{
     collect_queue_fields_with_flags, QueueArgWire, QueueFieldsWire,
     QueueOccurrenceWire,
 };
+use crate::runner_capacity::{merge_agent_role, AgentRoleNameError};
 use crate::wait_target::{
     effective_wait_target, parse_wait_target, WaitReferenceKind, WaitTarget,
 };
@@ -240,6 +241,7 @@ fn classify_typed_launch_unit(
     let mut dispatch_target: Option<String> = None;
     let mut agent_tab: Option<String> = None;
     let mut saw_tab_directive = false;
+    let mut agent_role: Option<String> = None;
     let mut condition: Option<LaunchConditionWire> = None;
     let mut proc_code: Option<CodeValueWire> = None;
     let mut proc_options: BTreeMap<String, String> = BTreeMap::new();
@@ -599,6 +601,30 @@ fn classify_typed_launch_unit(
                     }
                 }
             }
+            "role" => {
+                regions_to_remove.push((directive.start, directive.end));
+                proc_forbidden_directives.push("%role".to_string());
+                match merge_agent_role(
+                    agent_role.as_deref(),
+                    raw_role_name(&directive),
+                ) {
+                    Ok(role) => agent_role = Some(role),
+                    Err(error) => {
+                        let code = match error {
+                            AgentRoleNameError::Invalid => "invalid-role",
+                            AgentRoleNameError::Conflict { .. } => {
+                                "conflicting-role"
+                            }
+                        };
+                        diagnostics.push(typed_unit_diagnostic(
+                            code,
+                            &error.to_string(),
+                            &logical_id,
+                            Some(span),
+                        ));
+                    }
+                }
+            }
             "repeat" => {
                 regions_to_remove.push((directive.start, directive.end));
                 saw_repeat_directive = true;
@@ -848,6 +874,7 @@ fn classify_typed_launch_unit(
             workspace_reference,
             dispatch_target,
             agent_tab,
+            agent_role,
             hold: hold_fields,
         })
     };
@@ -938,6 +965,14 @@ fn parse_tab_target(
             &error.to_string(),
             Some(span),
         )),
+    }
+}
+
+/// Return the one value of a `%role`, or `""` for a form that has no single one.
+fn raw_role_name(directive: &DirectiveOccurrence) -> &str {
+    match &directive.args[..] {
+        [name] if !directive.has_plus_suffix => name,
+        _ => "",
     }
 }
 

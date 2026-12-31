@@ -1334,6 +1334,17 @@ pub(crate) fn py_resolve_turn_queue_weight<'py>(
     serialize_to_py(py, &resolved)
 }
 
+/// Add one `%role` value to the role a launch has so far, or raise `ValueError`.
+#[pyfunction]
+#[pyo3(name = "merge_agent_role", signature = (current, raw))]
+pub(crate) fn py_merge_agent_role(
+    current: Option<&str>,
+    raw: &str,
+) -> PyResult<String> {
+    sase_core::runner_capacity::merge_agent_role(current, raw)
+        .map_err(|err| PyValueError::new_err(err.to_string()))
+}
+
 pub(crate) fn register_provider_policy(
     m: &Bound<'_, PyModule>,
 ) -> PyResult<()> {
@@ -1343,6 +1354,7 @@ pub(crate) fn register_provider_policy(
     )?)?;
     m.add_function(wrap_pyfunction!(py_runner_capacity_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(py_resolve_turn_queue_weight, m)?)?;
+    m.add_function(wrap_pyfunction!(py_merge_agent_role, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_effort_override_wire_schema_version,
         m

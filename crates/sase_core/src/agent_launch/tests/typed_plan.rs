@@ -6,8 +6,9 @@ use crate::agent_launch::directive_scan::parse_directive_args_with_names;
 use crate::agent_launch::{
     agent_unit_dispatch_prompt, plan_typed_launch_units,
     plan_typed_launch_units_with_flags, prompt_has_identity_directive,
-    AgentLaunchFanoutPlanError, AgentUnitWire, LaunchPlanWire,
-    LaunchUnitPayloadWire, WaitTargetWire, LAUNCH_PLAN_WIRE_SCHEMA_VERSION,
+    AgentLaunchFanoutPlanError, AgentUnitWire, LaunchPlanDiagnosticWire,
+    LaunchPlanWire, LaunchUnitPayloadWire, WaitTargetWire,
+    LAUNCH_PLAN_WIRE_SCHEMA_VERSION,
 };
 
 #[test]
@@ -1611,4 +1612,67 @@ fn typed_launch_rejects_wait_target_on_tribe() {
         codes.iter().any(|code| code == "wait-target-turn-tribe"),
         "{codes:?}"
     );
+}
+
+fn role_diagnostics(prompt: &str) -> Vec<LaunchPlanDiagnosticWire> {
+    match plan_typed_launch_units(prompt, Some("auto"), Some("sase")) {
+        Err(AgentLaunchFanoutPlanError::TypedLaunchPlan { diagnostics }) => {
+            diagnostics
+        }
+        other => panic!("expected typed launch diagnostics, got {other:?}"),
+    }
+}
+
+#[test]
+fn typed_launch_keeps_one_role_through_dispatch() {
+    for prompt in [
+        "%role:planner\nDo work",
+        "%role(planner)\nDo work",
+        "%role:planner\n%role(planner)\nDo work",
+    ] {
+        let plan = plan_typed_launch_units(prompt, Some("auto"), Some("sase"))
+            .unwrap();
+        let LaunchUnitPayloadWire::Agent(agent) = &plan.units[0].payload else {
+            panic!("expected agent payload");
+        };
+        assert_eq!(agent.agent_role.as_deref(), Some("planner"), "{prompt}");
+        assert_eq!(agent.prompt, "Do work");
+        let rebuilt = agent_unit_dispatch_prompt(agent);
+        assert_eq!(rebuilt.matches("%role:planner").count(), 1, "{rebuilt}");
+    }
+}
+
+#[test]
+fn typed_launch_rejects_two_different_roles() {
+    let diagnostics = role_diagnostics("%role:planner\n%role:worker\nDo work");
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, "conflicting-role");
+    assert!(diagnostics[0].message.contains("%role:planner"));
+    assert!(diagnostics[0].message.contains("%role:worker"));
+}
+
+#[test]
+fn typed_launch_rejects_malformed_roles() {
+    for prompt in [
+        "%role\nDo work",
+        "%role+\nDo work",
+        "%role:Planner\nDo work",
+        "%role:2nd\nDo work",
+        "%role(planner, worker)\nDo work",
+        "%role(name=planner)\nDo work",
+    ] {
+        let diagnostics = role_diagnostics(prompt);
+        assert!(
+            diagnostics.iter().any(|item| item.code == "invalid-role"),
+            "{prompt}: {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn typed_launch_refuses_a_role_on_a_proc() {
+    let diagnostics = role_diagnostics("%role:worker\n%proc(\"just check\")");
+    assert!(diagnostics.iter().any(|item| {
+        item.code == "agent-directive-on-proc" && item.message.contains("%role")
+    }));
 }

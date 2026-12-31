@@ -523,6 +523,11 @@ pub fn agent_unit_dispatch_prompt_with_flags(
             lines.push(format!("%tab:{tab}"));
         }
     }
+    if let Some(role) = agent.agent_role.as_deref() {
+        if !role.is_empty() {
+            lines.push(format!("%role:{role}"));
+        }
+    }
     if let Some(directive) = format_queue_directive(&QueueFieldsWire {
         queue_capacity: agent.authored_queue_capacity(),
         queue_capacity_multiplier: agent.queue_capacity_multiplier,

@@ -747,6 +747,10 @@ pub fn directive_examples(name: &str) -> &'static [&'static str] {
             "%tab:sase Build and test the current project",
             "%tab(blog) Review the active Patch",
         ],
+        "role" => &[
+            "%role:worker Fix the failing test and run the suite",
+            "%role(planner) Plan the migration",
+        ],
         "queue" => &[
             "%q:5",
             "%queue(capacity=5)",
@@ -906,6 +910,17 @@ pub fn directive_snippet_recipes_with_flags(
                 "Place this launch's presentation root on a named agent tab.",
             ),
         ],
+        "role" => vec![
+            colon_recipe("role", "name"),
+            recipe(
+                "%role(...)",
+                "agent role snippet",
+                "%role(${1:name}) $0",
+                "%role($1) $0",
+                "%role(name)",
+                "Name the role that sets this agent's queue weight and capacity.",
+            ),
+        ],
         "id" => vec![
             colon_recipe("id", "agent-id"),
             recipe(
@@ -1042,6 +1057,7 @@ fn directive_metadata_supports_colon(name: &str) -> bool {
             | "final"
             | "dispatch"
             | "tab"
+            | "role"
             | "xprompts_enabled"
             | "macros_enabled"
     )

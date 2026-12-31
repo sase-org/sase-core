@@ -11,6 +11,41 @@ use crate::queue_directive::{
 
 use super::capacity_math::weights_equal;
 
+/// Why a `%role` value cannot name an agent's role.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum AgentRoleNameError {
+    #[error("%role takes one role name, such as %role:planner or %role(planner). A name starts with a lowercase letter and uses only lowercase letters, digits and underscores.")]
+    Invalid,
+    #[error("%role:{first} and %role:{second} disagree. An agent has one role, so keep one of them.")]
+    Conflict { first: String, second: String },
+}
+
+/// Add one `%role` value to the role that a launch unit has so far.
+///
+/// The same name twice is fine, because macros nest. Which names exist depends
+/// on the target project's configuration, so the host checks that.
+pub fn merge_agent_role(
+    current: Option<&str>,
+    raw: &str,
+) -> Result<String, AgentRoleNameError> {
+    let name = raw.trim();
+    // A role also names a session turn, which is why the grammar is narrow.
+    let valid = name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_'));
+    if !valid {
+        return Err(AgentRoleNameError::Invalid);
+    }
+    match current {
+        Some(first) if first != name => Err(AgentRoleNameError::Conflict {
+            first: first.to_string(),
+            second: name.to_string(),
+        }),
+        _ => Ok(name.to_string()),
+    }
+}
+
 /// Per-field role settings, with authored capacity parsed by the queue parser.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

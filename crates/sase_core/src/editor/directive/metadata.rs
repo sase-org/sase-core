@@ -387,6 +387,25 @@ const SHOULD_RUN_SUGGESTIONS: &[DirectiveSuggestedValue] = &[
     },
 ];
 
+const ROLE_SUGGESTIONS: &[DirectiveSuggestedValue] = &[
+    DirectiveSuggestedValue {
+        value: "default",
+        documentation: "Everything without a role of its own",
+    },
+    DirectiveSuggestedValue {
+        value: "planner",
+        documentation: "Writes a plan before any change",
+    },
+    DirectiveSuggestedValue {
+        value: "researcher",
+        documentation: "Reads and reports",
+    },
+    DirectiveSuggestedValue {
+        value: "worker",
+        documentation: "Implements, builds and tests",
+    },
+];
+
 const IF_KEYWORDS: &[DirectiveKeywordSpec] = &[DirectiveKeywordSpec {
     name: "should_run",
     description: "Statically keep or omit this prompt segment",
@@ -705,6 +724,20 @@ pub const DIRECTIVES: &[DirectiveMetadata] = &[
         syntax_forms: COLON_PAREN,
         positional_role: Some(DirectiveValueRole::Tab),
         positional_suggestions: &[],
+        keywords: &[],
+        dynamic_keyword_role: None,
+    },
+    DirectiveMetadata {
+        name: "role",
+        alias: None,
+        description:
+            "Name this agent's role, which sets its default queue weight and capacity",
+        argument_hint: ":name or (name)",
+        takes_argument: true,
+        allows_multiple: true,
+        syntax_forms: COLON_PAREN,
+        positional_role: Some(DirectiveValueRole::FreeText),
+        positional_suggestions: ROLE_SUGGESTIONS,
         keywords: &[],
         dynamic_keyword_role: None,
     },

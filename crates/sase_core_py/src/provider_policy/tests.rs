@@ -2001,6 +2001,24 @@ fn provider_usage_load_with_floors_binding() {
 }
 
 #[test]
+fn merge_agent_role_binding_accepts_repeats_and_raises_on_conflicts() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "agent_role_test").unwrap();
+        register_provider_policy(&module).unwrap();
+        let merge = module.getattr("merge_agent_role").unwrap();
+        for current in [None, Some("planner")] {
+            let role = merge.call1((current, "planner")).unwrap();
+            assert_eq!(role.extract::<String>().unwrap(), "planner");
+        }
+        for (current, raw) in [(Some("planner"), "worker"), (None, "")] {
+            let error = merge.call1((current, raw)).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        }
+    });
+}
+
+#[test]
 fn resolve_turn_queue_weight_binding_round_trips() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {

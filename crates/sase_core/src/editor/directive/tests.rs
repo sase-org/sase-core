@@ -56,6 +56,7 @@ fn contract_covers_the_audited_directive_matrix() {
             "hold",
             "dispatch",
             "tab",
+            "role",
             "if",
             "proc",
             "auto",
@@ -1368,4 +1369,18 @@ fn hidden_macros_enabled_alias_stays_out_of_name_completion() {
             .collect();
         assert!(!names.contains(&"xprompts_enabled"), "{token}");
     }
+}
+
+#[test]
+fn role_directive_completes_built_in_names_and_has_no_alias() {
+    let role = directive_metadata("role").expect("role metadata");
+    assert_eq!(role.alias, None);
+    // Macros nest, so an agent can be told the same role twice.
+    assert!(role.allows_multiple);
+    assert!(role.keywords.is_empty());
+    assert_eq!(canonical_directive_name("r"), Some("repeat"));
+    let candidates = directive_argument_candidates("role").candidates;
+    let values: Vec<&str> =
+        candidates.iter().map(|c| c.insertion.as_str()).collect();
+    assert_eq!(values, ["default", "planner", "researcher", "worker"]);
 }

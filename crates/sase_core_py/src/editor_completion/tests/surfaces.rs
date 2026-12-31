@@ -376,6 +376,7 @@ fn directive_contract_and_completion_bindings_return_plain_json_shapes() {
                 "hold",
                 "dispatch",
                 "tab",
+                "role",
                 "if",
                 "proc",
                 "auto",
