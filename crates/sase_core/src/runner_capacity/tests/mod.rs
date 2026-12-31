@@ -5,6 +5,7 @@ mod accounting;
 mod candidate;
 mod capacity_math;
 mod claims;
+mod growth;
 mod holds;
 mod role_weight;
 mod support;

@@ -11,6 +11,7 @@
 //! [`records`](records) owns record predicates, weights, and the record index;
 //! [`waiters`](waiters) owns waiter evaluation, blockers, and ordering;
 //! [`candidate`](candidate) owns the candidate admission decision;
+//! [`growth`](growth) owns the decision to let a running claim grow;
 //! [`holds`](holds) owns hold-barrier blocking; and
 //! [`capacity_math`](capacity_math) owns the floating-point capacity math.
 
@@ -18,6 +19,7 @@ mod accounting;
 mod candidate;
 mod capacity_math;
 mod claims;
+mod growth;
 mod holds;
 mod records;
 mod role_weight;
@@ -27,6 +29,10 @@ mod tests;
 mod waiters;
 mod wire;
 
+pub use growth::{
+    decide_claim_growth, ClaimGrowthDecisionWire, ClaimGrowthOutcomeWire,
+    ClaimGrowthRequestWire,
+};
 pub use role_weight::{
     merge_agent_role, resolve_turn_queue_weight, AgentRoleNameError,
     AgentRoleWire, TurnClaimActionWire, TurnQueueWeightError,

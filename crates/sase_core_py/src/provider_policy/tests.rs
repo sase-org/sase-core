@@ -2111,3 +2111,50 @@ fn resolve_turn_queue_weight_binding_round_trips() {
         assert!(err.is_instance_of::<PyValueError>(py));
     });
 }
+
+#[test]
+fn decide_claim_growth_binding_round_trips() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "claim_growth_test").unwrap();
+        register_provider_policy(&module).unwrap();
+        let decide = module.getattr("decide_claim_growth").unwrap();
+        let request = |limit: f64| {
+            json_value_to_py(
+                py,
+                &json!({
+                    "capacity": {
+                        "effective_limit": limit,
+                        "records": [{
+                            "artifact_dir": "/tmp/me",
+                            "project_name": "proj",
+                            "timestamp": "me",
+                            "run_started_at": "2026-09-10T00:00:00Z",
+                        }],
+                    },
+                    "artifact_dir": "/tmp/me",
+                    "weight": 4.0,
+                }),
+            )
+            .unwrap()
+        };
+        let granted = decide.call1((request(8.0),)).unwrap();
+        assert_eq!(
+            py_to_json_value(&granted).unwrap(),
+            json!({
+                "outcome": "grant",
+                "requested_weight": 4.0,
+                "held_weight": 1.0,
+                "effective_limit": 8.0,
+                "free_capacity": 7.0,
+                "blockers": [],
+            })
+        );
+        let refused = decide.call1((request(2.0),)).unwrap();
+        assert_eq!(
+            py_to_json_value(&refused).unwrap()["blockers"][0]["code"],
+            json!("weight-exceeds-limit")
+        );
+        assert!(decide.call1((py.None(),)).is_err());
+    });
+}

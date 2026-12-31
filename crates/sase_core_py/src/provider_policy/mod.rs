@@ -1345,6 +1345,23 @@ pub(crate) fn py_merge_agent_role(
         .map_err(|err| PyValueError::new_err(err.to_string()))
 }
 
+#[pyfunction]
+#[pyo3(name = "decide_claim_growth")]
+pub(crate) fn py_decide_claim_growth<'py>(
+    py: Python<'py>,
+    request: &Bound<'_, PyAny>,
+) -> PyResult<PyObject> {
+    let value = py_to_json_value(request)?;
+    let request: sase_core::runner_capacity::ClaimGrowthRequestWire =
+        serde_json::from_value(value).map_err(|err| {
+            PyValueError::new_err(format!(
+                "invalid claim growth request: {err}"
+            ))
+        })?;
+    let decision = sase_core::runner_capacity::decide_claim_growth(&request);
+    serialize_to_py(py, &decision)
+}
+
 pub(crate) fn register_provider_policy(
     m: &Bound<'_, PyModule>,
 ) -> PyResult<()> {
@@ -1355,6 +1372,7 @@ pub(crate) fn register_provider_policy(
     m.add_function(wrap_pyfunction!(py_runner_capacity_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(py_resolve_turn_queue_weight, m)?)?;
     m.add_function(wrap_pyfunction!(py_merge_agent_role, m)?)?;
+    m.add_function(wrap_pyfunction!(py_decide_claim_growth, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_effort_override_wire_schema_version,
         m
