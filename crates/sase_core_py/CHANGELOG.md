@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0](https://github.com/sase-org/sase-core/compare/v0.48.0...v0.49.0) - 2026-12-31
+
+### Added
+
+- *(beads)* add the contribution event and read it everywhere
+- *(runner-capacity)* [**breaking**] resolve named roles and bound role budgets by machine capacity
+- *(queue)* resolve fractional capacity against the live limit (sase-29i)
+- *(agent-names)* cache parsed artifact and dismissed bundle fields
+- *(bead)* track owner and follower roles in the change ledger
+- *(agent-scan)* reconcile affected dismissals and guard full syncs against stale writes
+- *(sase-block)* resolve swarm ownership and opt in to multi-agent analysis
+- *(sase-block)* refuse undeclared macro swarms, %if::, and %proc
+
 ## [0.48.0](https://github.com/sase-org/sase-core/compare/v0.47.4...v0.48.0) - 2026-12-30
 
 ### Added
