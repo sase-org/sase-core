@@ -27,6 +27,7 @@ mod operations;
 mod projection;
 mod reads;
 mod resolution;
+mod role_grant;
 mod snapshot;
 mod status;
 mod validation;
@@ -156,6 +157,8 @@ pub use resolution::{
     OwnerResolutionFactsWire, ResolvedAgentDetailWire,
     ResolvedAgentProjectionRequestWire, ResolvedAgentSummaryWire,
 };
+
+pub use role_grant::FleetRoleGrantWire;
 
 pub use snapshot::{
     fleet_count_revision, validate_fleet_authoritative_snapshot,

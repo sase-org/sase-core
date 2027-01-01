@@ -180,6 +180,8 @@ fn project_meta(
             .map(project_meta_turn),
         escalation_lineage: meta.escalation_lineage.clone(),
         model_pacing: meta.model_pacing.clone(),
+        agent_role: meta.agent_role.clone(),
+        role_grant: meta.role_grant.clone(),
     }
 }
 

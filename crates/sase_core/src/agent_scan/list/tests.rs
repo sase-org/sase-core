@@ -736,6 +736,54 @@ fn full_and_compact_scans_preserve_model_pacing() {
 }
 
 #[test]
+fn full_and_compact_scans_preserve_the_role_and_its_grant() {
+    let tmp = tempdir().unwrap();
+    let projects = tmp.path().join("projects");
+    let grant = json!({
+        "role": "worker",
+        "weight": 4.0,
+        "how": "at_once",
+        "reason": "Run cargo test",
+        "requested_at": "2026-12-31T19:02:00+00:00",
+        "granted_at": "2026-12-31T19:02:00+00:00",
+        "ended_at": null
+    });
+    for (ts, meta) in [
+        ("20261212130000", json!({"name": "plain"})),
+        (
+            "20261212130001",
+            json!({"name": "odd", "agent_role": 4, "role_grant": "worker"}),
+        ),
+        (
+            "20261212130002",
+            json!({"agent_role": "worker", "role_grant": grant}),
+        ),
+    ] {
+        write_json(&artifact(&projects, ts).join("agent_meta.json"), meta);
+    }
+    let scan = scan_agent_artifacts(
+        &projects,
+        AgentArtifactScanOptionsWire::default(),
+    );
+    assert_eq!(scan.records.len(), 3);
+    for record in &scan.records {
+        let full = serde_json::to_value(&record.agent_meta).unwrap();
+        let list =
+            serde_json::to_value(project_record_for_list_compact(record).meta)
+                .unwrap();
+        for wire in [full, list] {
+            if record.timestamp == "20261212130002" {
+                assert_eq!(wire["agent_role"], "worker");
+                assert_eq!(wire["role_grant"], grant);
+            } else {
+                assert!(wire.get("agent_role").is_none());
+                assert!(wire.get("role_grant").is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn compact_projection_copies_escalation_lineage_from_agent_meta() {
     let tmp = tempdir().unwrap();
     let projects = tmp.path().join("projects");

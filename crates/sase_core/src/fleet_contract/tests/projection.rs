@@ -847,3 +847,73 @@ fn newer_than_known_contract_rows_are_rejected() {
     value["bogus_future_field"] = json!(true);
     assert!(serde_json::from_value::<ResolvedAgentSummaryWire>(value).is_err());
 }
+
+fn summary_with_role_grant(
+    grant: serde_json::Value,
+) -> ResolvedAgentSummaryWire {
+    let mut record = record_running();
+    record.agent_meta.as_mut().unwrap().role_grant = grant.as_object().cloned();
+    project_resolved_agent_summary(&projection_request(
+        logical('a', "planner"),
+        Some(exact('a', "planner", "run-1")),
+        1,
+        record,
+    ))
+    .unwrap()
+}
+
+#[test]
+fn projection_ships_a_bounded_role_grant_and_omits_it_otherwise() {
+    let summary = summary_with_role_grant(json!({
+        "role": "worker",
+        "weight": 4.0,
+        "how": "at_once",
+        "reason": format!("Run cargo test\nthen finish {}", "x".repeat(900)),
+        "requested_at": "2026-12-31T19:02:00+00:00",
+        "granted_at": "2026-12-31T19:02:01+00:00",
+        "ended_at": null,
+        "base_weight": 1.0,
+        "base_role": "planner"
+    }));
+    let grant = summary.role_grant.as_ref().unwrap();
+    assert_eq!((grant.role.as_str(), grant.weight), ("worker", 4.0));
+    let reason = grant.reason.as_deref().unwrap();
+    assert!(reason.starts_with("Run cargo test then finish xxx"));
+    assert_eq!(reason.len(), 512);
+    assert_eq!(grant.ended_at, None);
+
+    let value = serde_json::to_value(&summary).unwrap();
+    assert!(value["role_grant"].get("base_weight").is_none());
+    let decoded: ResolvedAgentSummaryWire =
+        serde_json::from_value(value).unwrap();
+    assert_eq!(validate_resolved_agent_summary(&decoded).unwrap(), summary);
+
+    // Only a row with a grant carries the key, so a viewer from before the
+    // field still reads every other row.
+    let plain = summary_with_role_grant(json!(null));
+    let value = serde_json::to_value(&plain).unwrap();
+    assert!(value.get("role_grant").is_none());
+}
+
+#[test]
+fn an_unusable_role_grant_never_costs_the_row() {
+    for grant in [
+        json!({}),
+        json!({"role": "Not A Role", "weight": 4.0, "how": "at_once"}),
+        json!({"role": "worker", "weight": "4", "how": "at_once"}),
+        json!({"role": "worker", "weight": -1.0, "how": "at_once"}),
+        json!({"role": "worker", "weight": 4.0}),
+    ] {
+        assert_eq!(summary_with_role_grant(grant).role_grant, None);
+    }
+    let partial = summary_with_role_grant(json!({
+        "role": "worker",
+        "weight": 4.0,
+        "how": "queued",
+        "reason": "curl with token=abc",
+        "requested_at": "yesterday"
+    }))
+    .role_grant
+    .unwrap();
+    assert_eq!((partial.reason, partial.requested_at), (None, None));
+}

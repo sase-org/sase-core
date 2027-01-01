@@ -2660,6 +2660,8 @@ pub(super) fn agent_meta_from_object(
             data.get("launch_bead_close_event"),
         ),
         model_pacing: coerce_object(data.get("model_pacing")),
+        agent_role: coerce_str(data.get("agent_role")),
+        role_grant: coerce_object(data.get("role_grant")),
     }
 }
 

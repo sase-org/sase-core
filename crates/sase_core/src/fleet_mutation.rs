@@ -790,6 +790,7 @@ mod tests {
             queue_weight_explicit: false,
             queue_weight_invalid: false,
             queue_weight_error: None,
+            role_grant: None,
             current_instance: true,
             dismissable: false,
             needs_attention: false,

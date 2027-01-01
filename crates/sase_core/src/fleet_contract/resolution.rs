@@ -31,6 +31,8 @@ use super::projection::reject_inconsistent_projection;
 use super::projection::status_for_record;
 use super::projection::terminal_lifecycle;
 use super::projection::validate_projection_request;
+use super::role_grant::fleet_role_grant;
+use super::role_grant::FleetRoleGrantWire;
 use super::status::default_row_kind;
 use super::status::ConnectionHealthWire;
 use super::status::FleetAgentSessionRoleWire;
@@ -206,6 +208,10 @@ pub struct ResolvedAgentSummaryWire {
     pub queue_weight_invalid: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_weight_error: Option<String>,
+    /// Role that this turn asked for while it ran. Omitted for every other
+    /// row, so only a viewer older than this field rejects such a row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_grant: Option<FleetRoleGrantWire>,
     pub current_instance: bool,
     pub dismissable: bool,
     pub needs_attention: bool,
@@ -338,6 +344,9 @@ pub fn project_resolved_agent_summary(
         queue_weight_explicit,
         queue_weight_invalid,
         queue_weight_error,
+        role_grant: meta
+            .and_then(|value| value.role_grant.as_ref())
+            .and_then(fleet_role_grant),
         current_instance: facts.current_instance,
         dismissable: facts.dismissable,
         needs_attention: facts.needs_attention
@@ -487,6 +496,9 @@ pub fn validate_resolved_agent_summary(
     if let Some(error) = &summary.queue_weight_error {
         validate_label("queue_weight_error", error, MAX_INTENT_BYTES)?;
         reject_secretish("queue_weight_error", error)?;
+    }
+    if let Some(grant) = &summary.role_grant {
+        grant.validate()?;
     }
     if summary.queue_capacity.is_none() && summary.queue_capacity_explicit {
         return Err(FleetContractError::Validation(

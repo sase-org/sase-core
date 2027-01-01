@@ -829,6 +829,15 @@ pub struct AgentMetaWire {
     /// the runner. Older rows omit it, including in the compact projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_pacing: Option<Map<String, Value>>,
+    /// Role whose queue settings this turn runs under
+    /// (`agent_meta.agent_role`), such as `worker`. Additive and omitted
+    /// when absent, so existing scan payloads stay byte-stable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_role: Option<String>,
+    /// Role that this turn asked for while it ran, preserved as written
+    /// (`agent_meta.role_grant`). Additive like `agent_role`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_grant: Option<Map<String, Value>>,
 }
 
 /// One entry of `agent_meta.json`'s `created_epics` record.
