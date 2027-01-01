@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0](https://github.com/sase-org/sase-core/compare/v0.49.0...v0.50.0) - 2027-01-01
+
+### Added
+
+- *(axe_chop)* [**breaking**] accept undecided job results
+- *(queue)* parse role= on %queue and look it up for each turn
+- *(queue)* round capacity shares up to a whole unit
+- *(runner-capacity)* decide whether a running claim may grow
+- *(directives)* parse %role and carry it through typed launch units
+
+### Fixed
+
+- *(bead)* let the latest launch decide a session's role
+
 ## [0.49.0](https://github.com/sase-org/sase-core/compare/v0.48.0...v0.49.0) - 2026-12-31
 
 ### Added
