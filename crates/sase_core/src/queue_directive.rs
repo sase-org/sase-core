@@ -262,6 +262,33 @@ pub fn normalize_persisted_queue_capacity_with_multiplier(
     }
 }
 
+/// [`normalize_persisted_queue_capacity_with_multiplier`] for a budget whose
+/// origin is known. A role's default never admits above the machine limit,
+/// even after lifting to the weight; a typed budget may. The authored and
+/// reauthored forms keep the setting itself either way.
+pub fn normalize_persisted_queue_capacity_for_origin(
+    queue_capacity: Option<u32>,
+    queue_capacity_explicit: bool,
+    queue_capacity_multiplier: Option<f64>,
+    queue_capacity_from_role: bool,
+    effective_weight: f64,
+    global_limit: f64,
+) -> PersistedQueueCapacityNormWire {
+    let mut normalized = normalize_persisted_queue_capacity_with_multiplier(
+        queue_capacity,
+        queue_capacity_explicit,
+        queue_capacity_multiplier,
+        effective_weight,
+        global_limit,
+        true,
+    );
+    if queue_capacity_from_role {
+        normalized.admission_limit =
+            normalized.admission_limit.min(global_limit);
+    }
+    normalized
+}
+
 fn lift_authored_budget(budget: f64, effective_weight: f64) -> f64 {
     if authored_queue_weight_is_valid(effective_weight) {
         budget.max(effective_weight)

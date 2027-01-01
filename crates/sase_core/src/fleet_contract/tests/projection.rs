@@ -956,3 +956,149 @@ fn projection_ships_the_valid_queue_roles_and_omits_them_otherwise() {
         assert!(value.get("queue_roles").is_none());
     }
 }
+
+/// `(capacity, explicit, multiplier)` of the row one record projects to.
+fn projected_limit(
+    edit: impl FnOnce(&mut crate::agent_scan::AgentArtifactRecordWire),
+) -> (Option<u32>, bool, Option<f64>) {
+    let mut record = record_running();
+    record.agent_meta.as_mut().unwrap().role_capacity =
+        json!({"role": "worker", "queue_capacity_multiplier": 0.75})
+            .as_object()
+            .cloned();
+    edit(&mut record);
+    let finished = record.has_done_marker;
+    let mut request = projection_request(
+        logical('a', "coder"),
+        Some(exact('a', "coder", "run-1")),
+        1,
+        record,
+    );
+    if finished {
+        request.owner_facts.liveness = OwnerLivenessWire::Dead;
+    }
+    let summary = project_resolved_agent_summary(&request).unwrap();
+    validate_resolved_agent_summary(&summary).unwrap();
+    (
+        summary.queue_capacity,
+        summary.queue_capacity_explicit,
+        summary.queue_capacity_multiplier,
+    )
+}
+
+#[test]
+fn projection_falls_back_to_the_role_limit_of_a_live_turn() {
+    use crate::agent_scan::WaitingMarkerWire;
+    let none = (None, false, None);
+    let role = (None, false, Some(0.75));
+
+    assert_eq!(projected_limit(|_| {}), role);
+    assert_eq!(
+        projected_limit(|record| {
+            record.agent_meta.as_mut().unwrap().role_capacity =
+                json!({"role": "worker", "queue_capacity": 16})
+                    .as_object()
+                    .cloned();
+        }),
+        (Some(16), true, None)
+    );
+    // Before the slot request a silent marker still leaves the launch stamp.
+    assert_eq!(
+        projected_limit(|record| {
+            record.waiting = Some(WaitingMarkerWire::default());
+        }),
+        role
+    );
+    // After it, silence means that the role no longer sets a limit.
+    assert_eq!(
+        projected_limit(|record| {
+            record.waiting = Some(WaitingMarkerWire {
+                slot_requested_at: Some("2026-09-10T00:00:00Z".into()),
+                ..WaitingMarkerWire::default()
+            });
+        }),
+        none
+    );
+    let (_, explicit, multiplier) = projected_limit(|record| {
+        record.waiting = Some(WaitingMarkerWire {
+            queue_capacity: Some(0),
+            slot_requested_at: Some("2026-09-10T00:00:00Z".into()),
+            ..WaitingMarkerWire::default()
+        });
+    });
+    assert_eq!((explicit, multiplier), (false, None));
+    assert_eq!(
+        projected_limit(|record| {
+            record.has_done_marker = true;
+            record.running = None;
+            record.done = Some(DoneMarkerWire {
+                outcome: Some("completed".into()),
+                ..DoneMarkerWire::default()
+            });
+        }),
+        none
+    );
+}
+
+#[test]
+fn projection_picks_one_source_for_both_forms_of_a_limit() {
+    use crate::agent_scan::WaitingMarkerWire;
+    // A typed limit wins over the role's.
+    assert_eq!(
+        projected_limit(|record| {
+            let meta = record.agent_meta.as_mut().unwrap();
+            meta.queue_capacity = Some(8);
+            meta.queue_capacity_explicit = true;
+        }),
+        (Some(8), true, None)
+    );
+    // A waiting share wins over an older whole number, and the reverse.
+    assert_eq!(
+        projected_limit(|record| {
+            let meta = record.agent_meta.as_mut().unwrap();
+            meta.queue_capacity = Some(8);
+            meta.queue_capacity_explicit = true;
+            record.waiting = Some(WaitingMarkerWire {
+                queue_capacity_multiplier: Some(0.5),
+                ..WaitingMarkerWire::default()
+            });
+        }),
+        (None, false, Some(0.5))
+    );
+    assert_eq!(
+        projected_limit(|record| {
+            let meta = record.agent_meta.as_mut().unwrap();
+            meta.queue_capacity_multiplier = Some(0.5);
+            record.waiting = Some(WaitingMarkerWire {
+                queue_capacity: Some(8),
+                queue_capacity_explicit: true,
+                ..WaitingMarkerWire::default()
+            });
+        }),
+        (Some(8), true, None)
+    );
+}
+
+#[test]
+fn projection_ignores_an_unusable_role_limit() {
+    for value in [
+        json!({}),
+        json!({"role": "worker"}),
+        json!({"role": "worker", "queue_capacity": 0}),
+        json!({"role": "worker", "queue_capacity": -3}),
+        json!({"role": "worker", "queue_capacity": 1.5}),
+        json!({"role": "worker", "queue_capacity": "16"}),
+        json!({"role": "worker", "queue_capacity": true}),
+        json!({"role": "worker", "queue_capacity_multiplier": -0.5}),
+        json!({"role": "worker", "queue_capacity_multiplier": "0.75x"}),
+    ] {
+        assert_eq!(
+            projected_limit(|record| {
+                record.agent_meta.as_mut().unwrap().role_capacity =
+                    value.as_object().cloned();
+            }),
+            (None, false, None),
+            "{value}"
+        );
+    }
+}

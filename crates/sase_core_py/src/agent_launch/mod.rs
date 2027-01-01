@@ -640,7 +640,8 @@ pub(crate) fn py_queue_directive_flag_key() -> &'static str {
 
 #[pyfunction]
 #[pyo3(name = "normalize_persisted_queue_capacity")]
-#[pyo3(signature = (queue_capacity, queue_capacity_explicit, effective_weight, global_limit, capacity_budget, queue_capacity_multiplier = None))]
+#[pyo3(signature = (queue_capacity, queue_capacity_explicit, effective_weight, global_limit, capacity_budget, queue_capacity_multiplier = None, queue_capacity_from_role = false))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn py_normalize_persisted_queue_capacity(
     py: Python<'_>,
     queue_capacity: Option<u32>,
@@ -649,15 +650,18 @@ pub(crate) fn py_normalize_persisted_queue_capacity(
     global_limit: f64,
     capacity_budget: bool,
     queue_capacity_multiplier: Option<f64>,
+    queue_capacity_from_role: bool,
 ) -> PyResult<PyObject> {
+    // Accepted for released callers; the capacity budget is unconditional.
+    let _ = capacity_budget;
     let value = serde_json::to_value(
-        core_normalize_persisted_queue_capacity_with_multiplier(
+        sase_core::queue_directive::normalize_persisted_queue_capacity_for_origin(
             queue_capacity,
             queue_capacity_explicit,
             queue_capacity_multiplier,
+            queue_capacity_from_role,
             effective_weight,
             global_limit,
-            capacity_budget,
         ),
     )
     .map_err(|e| {

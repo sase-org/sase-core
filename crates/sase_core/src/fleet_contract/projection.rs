@@ -30,8 +30,10 @@ use crate::agent_scan::{
 };
 use crate::queue_directive::{
     authored_queue_weight_is_valid, queue_capacity_as_u32,
-    queue_weight_is_valid, resolve_queue_capacity,
+    queue_capacity_multiplier_from_map, queue_weight_is_valid,
+    resolve_queue_capacity,
 };
+use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 fn current_origin_locator_schema(
@@ -620,58 +622,114 @@ pub(crate) fn fleet_queue_weight_is_valid(weight: f64, explicit: bool) -> bool {
     }
 }
 
+/// The one limit a record reports: whole units or a machine share, never both.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct QueueLimit {
+    capacity: Option<u32>,
+    explicit: bool,
+    multiplier: Option<f64>,
+}
+
+/// The limit that one marker carries, or `None` when it carries none. An
+/// integer wins over a multiplier.
+fn marker_queue_limit(
+    capacity: Option<i64>,
+    wait_runners: Option<i64>,
+    explicit: bool,
+    wait_runners_explicit: bool,
+    multiplier: Option<f64>,
+) -> Option<QueueLimit> {
+    if capacity.is_some() || wait_runners.is_some() {
+        let (capacity, explicit) = resolve_queue_capacity(
+            capacity,
+            wait_runners,
+            explicit,
+            wait_runners_explicit,
+        );
+        let capacity = queue_capacity_as_u32(capacity);
+        return Some(QueueLimit {
+            capacity,
+            explicit: explicit && capacity.is_some(),
+            multiplier: None,
+        });
+    }
+    multiplier.map(|_| QueueLimit {
+        multiplier,
+        ..QueueLimit::default()
+    })
+}
+
+/// The limit a turn took from its role, when the stored value is usable.
+fn role_queue_limit(role: &Map<String, Value>) -> Option<QueueLimit> {
+    if let Some(value) = role.get("queue_capacity") {
+        let capacity = value
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| *value > 0)?;
+        return Some(QueueLimit {
+            capacity: Some(capacity),
+            explicit: true,
+            multiplier: None,
+        });
+    }
+    queue_capacity_multiplier_from_map(role).map(|multiplier| QueueLimit {
+        multiplier: Some(multiplier),
+        ..QueueLimit::default()
+    })
+}
+
+/// Pick the source once, so a waiting share beats an older whole number and
+/// the reverse. A slot marker is what the queue admits under, so its silence
+/// is an answer: it never falls back to what the turn started with. A role's
+/// limit speaks only for a turn that has not finished.
+fn queue_limit_for_record(record: &AgentArtifactRecordWire) -> QueueLimit {
+    if let Some(waiting) = &record.waiting {
+        if let Some(limit) = marker_queue_limit(
+            waiting.queue_capacity,
+            waiting.wait_runners,
+            waiting.queue_capacity_explicit,
+            waiting.wait_runners_explicit,
+            waiting.queue_capacity_multiplier,
+        ) {
+            return limit;
+        }
+        if waiting.slot_requested_at.is_some() {
+            return QueueLimit::default();
+        }
+    }
+    let Some(meta) = &record.agent_meta else {
+        return QueueLimit::default();
+    };
+    if let Some(limit) = marker_queue_limit(
+        meta.queue_capacity,
+        meta.wait_runners,
+        meta.queue_capacity_explicit,
+        meta.wait_runners_explicit,
+        meta.queue_capacity_multiplier,
+    ) {
+        return limit;
+    }
+    if record.has_done_marker || record.done.is_some() {
+        return QueueLimit::default();
+    }
+    meta.role_capacity
+        .as_ref()
+        .and_then(role_queue_limit)
+        .unwrap_or_default()
+}
+
 pub(crate) fn queue_capacity_for_record(
     record: &AgentArtifactRecordWire,
 ) -> (Option<u32>, bool) {
-    if let Some(waiting) = &record.waiting {
-        if waiting.queue_capacity.is_some() || waiting.wait_runners.is_some() {
-            let (capacity, explicit) = resolve_queue_capacity(
-                waiting.queue_capacity,
-                waiting.wait_runners,
-                waiting.queue_capacity_explicit,
-                waiting.wait_runners_explicit,
-            );
-            let capacity = queue_capacity_as_u32(capacity);
-            return (capacity, explicit && capacity.is_some());
-        }
-    }
-    if let Some(meta) = &record.agent_meta {
-        if meta.queue_capacity.is_some() || meta.wait_runners.is_some() {
-            let (capacity, explicit) = resolve_queue_capacity(
-                meta.queue_capacity,
-                meta.wait_runners,
-                meta.queue_capacity_explicit,
-                meta.wait_runners_explicit,
-            );
-            let capacity = queue_capacity_as_u32(capacity);
-            return (capacity, explicit && capacity.is_some());
-        }
-    }
-    (None, false)
+    let limit = queue_limit_for_record(record);
+    (limit.capacity, limit.explicit)
 }
 
-/// Resolve the persisted multiplier with the same waiting-over-metadata and
-/// integer-over-multiplier precedence as queue capacity itself.
+/// The share half of [`queue_capacity_for_record`]'s choice.
 pub(crate) fn queue_capacity_multiplier_for_record(
     record: &AgentArtifactRecordWire,
 ) -> Option<f64> {
-    if let Some(waiting) = &record.waiting {
-        if waiting.queue_capacity.is_some() || waiting.wait_runners.is_some() {
-            return None;
-        }
-        if waiting.queue_capacity_multiplier.is_some() {
-            return waiting.queue_capacity_multiplier;
-        }
-    }
-    if let Some(meta) = &record.agent_meta {
-        if meta.queue_capacity.is_some() || meta.wait_runners.is_some() {
-            return None;
-        }
-        if meta.queue_capacity_multiplier.is_some() {
-            return meta.queue_capacity_multiplier;
-        }
-    }
-    None
+    queue_limit_for_record(record).multiplier
 }
 
 pub(crate) fn intent_for_record(

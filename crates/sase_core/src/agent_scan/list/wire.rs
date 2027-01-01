@@ -333,6 +333,8 @@ pub struct AgentArtifactListMetaWire {
     pub role_grant: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_roles: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_capacity: Option<Map<String, Value>>,
 }
 
 /// Compact done-marker facts for list paint and status overrides.
@@ -434,6 +436,9 @@ pub struct AgentArtifactListWaitingWire {
     pub queue_capacity: Option<i64>,
     #[serde(default)]
     pub queue_capacity_multiplier: Option<f64>,
+    /// The budget is the role's default, not a typed one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_capacity_from_role: bool,
     #[serde(default)]
     pub queue_capacity_explicit: bool,
     #[serde(default)]

@@ -2663,6 +2663,7 @@ pub(super) fn agent_meta_from_object(
         agent_role: coerce_str(data.get("agent_role")),
         role_grant: coerce_object(data.get("role_grant")),
         queue_roles: coerce_object(data.get("queue_roles")),
+        role_capacity: coerce_object(data.get("role_capacity")),
     }
 }
 

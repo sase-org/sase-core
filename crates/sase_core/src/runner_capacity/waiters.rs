@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 
 use crate::queue_directive::{
-    normalize_persisted_queue_capacity_with_multiplier, queue_weight_is_valid,
+    normalize_persisted_queue_capacity_for_origin, queue_weight_is_valid,
     DEFAULT_QUEUE_WEIGHT,
 };
 
@@ -149,13 +149,13 @@ fn waiter_admission_limit(
     queue_capacity_multiplier: Option<f64>,
     diagnostics: &mut Vec<RunnerCapacityDiagnosticWire>,
 ) -> (f64, bool) {
-    let normalized = normalize_persisted_queue_capacity_with_multiplier(
+    let normalized = normalize_persisted_queue_capacity_for_origin(
         queue_capacity,
         record.queue_capacity_explicit,
         queue_capacity_multiplier,
+        record.queue_capacity_from_role,
         requested_weight,
         request.effective_limit,
-        true,
     );
     if normalized.legacy_zero {
         diagnostics.push(diagnostic(
@@ -165,12 +165,8 @@ fn waiter_admission_limit(
         ));
     }
     (
-        if record.queue_capacity_from_role {
-            normalized.admission_limit.min(request.effective_limit)
-        } else {
-            normalized.admission_limit
-        },
-        normalized.legacy_zero && normalized.admission_limit == 0.0,
+        normalized.admission_limit,
+        normalized.legacy_zero && requested_weight == 0.0,
     )
 }
 

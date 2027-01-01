@@ -96,6 +96,42 @@ fn only_role_capacity_is_capped_after_lifting() {
 }
 
 #[test]
+fn the_shared_normalizer_agrees_with_the_waiter_for_both_origins() {
+    use crate::queue_directive::normalize_persisted_queue_capacity_for_origin;
+    for (capacity, multiplier) in
+        [(Some(48_u32), None), (None, Some(1.5)), (None, Some(0.75))]
+    {
+        for from_role in [false, true] {
+            for limit in [2.0, 32.0] {
+                let mut worker =
+                    waiting("worker", "2026-09-10T00:00:00Z", Some(4.0));
+                worker.queue_capacity = capacity.map(i64::from);
+                worker.queue_capacity_explicit = capacity.is_some();
+                worker.queue_capacity_multiplier = multiplier;
+                worker.queue_capacity_from_role = from_role;
+                let waiter =
+                    snapshot(limit, vec![worker]).waiters[0].admission_limit;
+                let shared = normalize_persisted_queue_capacity_for_origin(
+                    capacity,
+                    capacity.is_some(),
+                    multiplier,
+                    from_role,
+                    4.0,
+                    limit,
+                );
+                assert_eq!(shared.admission_limit, waiter);
+                assert_eq!(
+                    waiter <= limit,
+                    from_role || multiplier == Some(0.75) && limit == 32.0
+                );
+                assert_eq!(shared.reauthor_capacity, capacity);
+                assert_eq!(shared.reauthor_multiplier, multiplier);
+            }
+        }
+    }
+}
+
+#[test]
 fn claim_reuse_and_acquire_cover_equal_increased_and_decreased_weights() {
     // Separate process: equal reuses, increase acquires, decrease acquires.
     for (prev, next, same_process, expected_action, changed, increased) in [

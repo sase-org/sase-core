@@ -558,6 +558,7 @@ fn directive_contract_and_completion_bindings_return_plain_json_shapes() {
             8.0,
             true,
             None,
+            false,
         )
         .unwrap();
         let normalized = py_to_json_value(normalized.bind(py)).unwrap();
@@ -572,12 +573,31 @@ fn directive_contract_and_completion_bindings_return_plain_json_shapes() {
             5.0,
             true,
             Some(1.5),
+            false,
         )
         .unwrap();
         let multiplier_normalized =
             py_to_json_value(multiplier_normalized.bind(py)).unwrap();
         assert_eq!(multiplier_normalized["admission_limit"], json!(8.0));
         assert_eq!(multiplier_normalized["reauthor_multiplier"], json!(1.5));
+        for (from_role, expected) in [(false, 48.0), (true, 32.0)] {
+            for (capacity, multiplier) in [(Some(48), None), (None, Some(1.5))]
+            {
+                let limit = py_normalize_persisted_queue_capacity(
+                    py,
+                    capacity,
+                    capacity.is_some(),
+                    4.0,
+                    32.0,
+                    true,
+                    multiplier,
+                    from_role,
+                )
+                .unwrap();
+                let limit = py_to_json_value(limit.bind(py)).unwrap();
+                assert_eq!(limit["admission_limit"], json!(expected));
+            }
+        }
         let capacity_request = json_value_to_py(
             py,
             &json!({

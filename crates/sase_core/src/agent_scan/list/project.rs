@@ -183,6 +183,7 @@ fn project_meta(
         agent_role: meta.agent_role.clone(),
         role_grant: meta.role_grant.clone(),
         queue_roles: meta.queue_roles.clone(),
+        role_capacity: meta.role_capacity.clone(),
     }
 }
 
@@ -263,6 +264,7 @@ fn project_waiting(
         wait_until: waiting.wait_until.clone(),
         queue_capacity: waiting.queue_capacity,
         queue_capacity_multiplier: waiting.queue_capacity_multiplier,
+        queue_capacity_from_role: waiting.queue_capacity_from_role,
         queue_capacity_explicit: waiting.queue_capacity_explicit,
         wait_priority: waiting.wait_priority,
         wait_priority_explicit: waiting.wait_priority_explicit,

@@ -842,6 +842,12 @@ pub struct AgentMetaWire {
     /// (`agent_meta.queue_roles`). Additive like `agent_role`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_roles: Option<Map<String, Value>>,
+    /// Capacity setting this turn took from its role
+    /// (`agent_meta.role_capacity`): `role` plus `queue_capacity` or
+    /// `queue_capacity_multiplier`. Kept apart from the `queue_capacity*`
+    /// keys, which mean that someone typed the limit. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_capacity: Option<Map<String, Value>>,
 }
 
 /// One entry of `agent_meta.json`'s `created_epics` record.

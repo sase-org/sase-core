@@ -796,6 +796,65 @@ fn full_and_compact_scans_preserve_the_role_and_its_grant() {
 }
 
 #[test]
+fn full_and_compact_scans_preserve_a_role_capacity_and_its_waiting_flag() {
+    let tmp = tempdir().unwrap();
+    let projects = tmp.path().join("projects");
+    let share = json!({"role": "worker", "queue_capacity_multiplier": 0.75});
+    for (ts, role_capacity, waiting) in [
+        ("20261212130000", json!(null), json!({"queue_capacity": 4})),
+        (
+            "20261212130001",
+            json!("worker"),
+            json!({"queue_capacity_from_role": "yes"}),
+        ),
+        (
+            "20261212130002",
+            share.clone(),
+            json!({
+                "queue_capacity_multiplier": 0.75,
+                "queue_capacity_from_role": true
+            }),
+        ),
+    ] {
+        let dir = artifact(&projects, ts);
+        write_json(
+            &dir.join("agent_meta.json"),
+            json!({"name": "a", "role_capacity": role_capacity}),
+        );
+        write_json(&dir.join("waiting.json"), waiting);
+    }
+    let scan = scan_agent_artifacts(
+        &projects,
+        AgentArtifactScanOptionsWire::default(),
+    );
+    assert_eq!(scan.records.len(), 3);
+    for record in &scan.records {
+        let list = project_record_for_list_compact(record);
+        for (meta, waiting) in [
+            (
+                serde_json::to_value(&record.agent_meta).unwrap(),
+                serde_json::to_value(&record.waiting).unwrap(),
+            ),
+            (
+                serde_json::to_value(&list.meta).unwrap(),
+                serde_json::to_value(&list.waiting).unwrap(),
+            ),
+        ] {
+            if record.timestamp == "20261212130002" {
+                assert_eq!(meta["role_capacity"], share);
+                assert_eq!(waiting["queue_capacity_from_role"], true);
+            } else {
+                assert!(meta.get("role_capacity").is_none());
+                assert!(waiting.get("queue_capacity_from_role").is_none());
+            }
+        }
+    }
+    let old: AgentArtifactListWaitingWire =
+        serde_json::from_value(json!({"queue_capacity": 4})).unwrap();
+    assert!(!old.queue_capacity_from_role);
+}
+
+#[test]
 fn compact_projection_copies_escalation_lineage_from_agent_meta() {
     let tmp = tempdir().unwrap();
     let projects = tmp.path().join("projects");
