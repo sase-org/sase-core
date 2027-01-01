@@ -3184,6 +3184,29 @@ fn standing_bindings_round_trip_an_open_and_settled_run() {
         assert_eq!(closed["status"], "closed");
         assert_eq!(closed["task_type_fields"]["verdict"], "fixed");
         assert_eq!(closed["return"]["outcome"], "done");
+
+        let log = module.getattr("bead_standing_log").unwrap();
+        let ask = |limit: u64| {
+            log.call1((dict(json!({
+                "now": "2026-01-02T12:00:00Z", "timezone": "UTC", "limit": limit,
+                "sources": [{
+                    "beads_dir": path, "task_id": id,
+                    "project_key": "gh_acme__docs", "project_name": "docs",
+                    "last_check": {
+                        "at": "2026-01-02T11:00:00Z", "machine": "one",
+                        "answer": "true"
+                    }
+                }]
+            })),))
+        };
+        let answer = py_to_json_value(&ask(5).unwrap()).unwrap();
+        assert_eq!(answer["tasks"][0]["state"], "true");
+        assert_eq!(answer["tasks"][0]["totals"]["fixed"], 1);
+        assert_eq!(answer["periods"][0]["kind"], "today");
+        let entries = answer["periods"][0]["entries"].as_array().unwrap();
+        let listed = entries.iter().find(|e| e["type"] == "run").unwrap();
+        assert_eq!(listed["run_id"], run);
+        assert!(ask(0).unwrap_err().is_instance_of::<PyValueError>(py));
     });
 }
 

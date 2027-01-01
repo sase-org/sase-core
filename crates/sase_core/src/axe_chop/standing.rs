@@ -211,6 +211,60 @@ impl History {
     }
 }
 
+/// Replays the verdicts on one standing task, oldest first, for its log.
+///
+/// It applies the rules of the decisions below, so a log never disagrees with
+/// the scheduler about what is set aside.
+#[derive(Default)]
+pub(crate) struct StandingReplay(History);
+
+impl StandingReplay {
+    /// A resume forgets every miss before it.
+    pub(crate) fn resume(&mut self) {
+        self.0 = History::default();
+    }
+
+    /// Record one verdict and return the items that it set aside.
+    pub(crate) fn record(
+        &mut self,
+        at: DateTime<Utc>,
+        verdict: StandingVerdictWire,
+        items: &[String],
+        missed: Option<&[String]>,
+    ) -> Vec<String> {
+        let aside_before: Vec<_> =
+            items.iter().map(|item| self.aside_since(item)).collect();
+        self.0.record(at, verdict, items, missed);
+        items
+            .iter()
+            .zip(aside_before)
+            .filter(|(item, before)| {
+                let since = self.aside_since(item);
+                since.is_some() && since != *before
+            })
+            .map(|(item, _)| item.clone())
+            .collect()
+    }
+
+    /// When each item that is set aside at `now` comes back.
+    pub(crate) fn set_aside_until(
+        &self,
+        now: DateTime<Utc>,
+    ) -> BTreeMap<String, DateTime<Utc>> {
+        self.0
+            .items
+            .iter()
+            .filter_map(|(item, state)| {
+                Some((item.clone(), state.set_aside_until(now)?))
+            })
+            .collect()
+    }
+
+    fn aside_since(&self, item: &str) -> Option<DateTime<Utc>> {
+        self.0.items.get(item).and_then(|state| state.aside_since)
+    }
+}
+
 /// Decide whether to record one run for the eligible items, in check order.
 pub fn decide_standing_start(
     request: &StandingStartRequestWire,

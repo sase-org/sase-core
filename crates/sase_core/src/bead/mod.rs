@@ -31,6 +31,7 @@ pub mod schema;
 pub mod seal_watch;
 pub mod search;
 pub mod standing;
+pub mod standing_log;
 pub mod target_probe;
 pub mod touch_index;
 pub mod touch_member_query;

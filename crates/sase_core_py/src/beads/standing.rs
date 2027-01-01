@@ -14,6 +14,7 @@ use sase_core::bead::reviewed_verdict::{
 use sase_core::bead::standing::{
     bead_runs, BeadSettleRunRequestWire, BeadStartRunRequestWire,
 };
+use sase_core::bead::standing_log::{standing_log, StandingLogRequestWire};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -150,6 +151,25 @@ fn py_bead_runs(
     )
 }
 
+/// Return the log of one standing task, or one log across several.
+///
+/// The request holds the clock, the time zone and one source per task. See
+/// `StandingLogRequestWire` and `StandingLogWire`.
+#[pyfunction]
+#[pyo3(name = "bead_standing_log", signature = (request))]
+fn py_bead_standing_log(
+    py: Python<'_>,
+    request: &Bound<'_, PyDict>,
+) -> PyResult<PyObject> {
+    let request: StandingLogRequestWire = serde_json::from_value(
+        py_to_json_value(request.as_any())?,
+    )
+    .map_err(|err| {
+        PyValueError::new_err(format!("invalid standing log request: {err}"))
+    })?;
+    bead_result_to_py(py, py.allow_threads(|| standing_log(&request)))
+}
+
 pub(super) fn register_standing(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_bead_standing_pause, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_standing_resume, m)?)?;
@@ -159,5 +179,6 @@ pub(super) fn register_standing(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_bead_store_reviewed_verdict, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_reviewed_verdict, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_runs, m)?)?;
+    m.add_function(wrap_pyfunction!(py_bead_standing_log, m)?)?;
     Ok(())
 }
