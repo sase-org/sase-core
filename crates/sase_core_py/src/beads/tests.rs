@@ -2727,6 +2727,16 @@ fn bead_record_contribution_binding_round_trips_and_validates() {
             }])
         );
 
+        let crashed = record(json!({
+            "agent": "demo.cdx", "outcome": "failed",
+            "cause": {"kind": "failed", "text": "no /home/me/reply.md"},
+        }))
+        .unwrap();
+        assert_eq!(
+            crashed["issue"]["contributions"][0]["cause"],
+            json!({"kind": "failed", "text": "no reply.md"})
+        );
+
         let error = record(json!({"agent": "demo.cdx", "outcome": "partial"}))
             .unwrap_err();
         assert!(error
@@ -3174,5 +3184,78 @@ fn standing_bindings_round_trip_an_open_and_settled_run() {
         assert_eq!(closed["status"], "closed");
         assert_eq!(closed["task_type_fields"]["verdict"], "fixed");
         assert_eq!(closed["return"]["outcome"], "done");
+    });
+}
+
+#[test]
+fn reviewed_verdict_bindings_store_and_read_one_close() {
+    pyo3::prepare_freethreaded_python();
+    let temp = tempdir().unwrap();
+    core_bead_init_store(temp.path(), "beads", "sase", "owner").unwrap();
+    let dir = temp.path().join("beads");
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let path = dir.to_str().unwrap();
+        let dict = |value: JsonValue| json_value_to_py(py, &value).unwrap();
+        let create = |fields: JsonValue| {
+            let created = module
+                .getattr("bead_create")
+                .unwrap()
+                .call1((path, dict(fields), "human"))
+                .unwrap();
+            py_to_json_value(&created).unwrap()["issue"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let task = create(json!({
+            "issue_type": "task", "task_type": "standing", "title": "Docs fit",
+            "size": "small", "external_ref": "standing:docs"
+        }));
+        let bead = create(json!({
+            "issue_type": "task", "task_type": "bob", "title": "Fix docs",
+            "size": "small", "works_on": {"bead_id": task, "close": "never"}
+        }));
+        let closed_at = "2026-01-02T00:00:00Z";
+        sase_core::bead::mutation::close_issues(
+            &dir,
+            std::slice::from_ref(&bead),
+            Some("reviewed".into()),
+            Some(sase_core::bead::wire::BeadResolutionWire::Canceled),
+            false,
+            Some(closed_at.into()),
+        )
+        .unwrap();
+        let store = |origin: &str| {
+            let request = dict(json!({
+                "verdict": "fixed", "items": ["docs"], "closed_at": closed_at
+            }));
+            module
+                .getattr("bead_store_reviewed_verdict")
+                .unwrap()
+                .call1((path, &bead, request, origin))
+                .map(|stored| py_to_json_value(&stored).unwrap())
+        };
+        assert!(store("agent").is_err());
+        let stored = store("host").unwrap();
+        assert_eq!(stored["changed"], json!(true));
+        assert_eq!(store("host").unwrap()["changed"], json!(false));
+
+        let read = |closed_at: Option<&str>| {
+            let fields = dict(stored["issue"]["task_type_fields"].clone());
+            let verdict = module
+                .getattr("bead_reviewed_verdict")
+                .unwrap()
+                .call1((fields, closed_at))
+                .unwrap();
+            py_to_json_value(&verdict).unwrap()
+        };
+        assert_eq!(
+            read(Some(closed_at)),
+            json!({"verdict": "fixed", "items": ["docs"], "missed_items": []})
+        );
+        assert_eq!(read(Some("2026-01-03T00:00:00Z")), JsonValue::Null);
+        assert_eq!(read(None), JsonValue::Null);
     });
 }

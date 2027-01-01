@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 
+use super::contribution_cause::BeadContributionCauseWire;
 use super::wire::{validate_evidence_ref, BeadError};
 
 /// Schema version for [`BeadContributionWire`].
@@ -61,6 +62,10 @@ pub struct BeadContributionWire {
     /// One line in the agent's own words. Absent when it left none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Why it did not end as done. Optional and additive: a reader that does
+    /// not know it ignores it, so the schema version stays at 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<BeadContributionCauseWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Absent when the agent was stopped before it started.
@@ -97,6 +102,9 @@ impl BeadContributionWire {
         }
         if let Some(summary) = &self.summary {
             validate_summary(summary)?;
+        }
+        if let Some(cause) = &self.cause {
+            cause.validate()?;
         }
         if self
             .model

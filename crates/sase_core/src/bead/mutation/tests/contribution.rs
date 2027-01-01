@@ -3,6 +3,7 @@
 use super::super::*;
 use super::support::*;
 use crate::bead::contribution::BeadContributionOutcomeWire as Outcome;
+use crate::bead::contribution_cause::BeadContributionCauseWire as Cause;
 use crate::bead::history::bead_history;
 use crate::bead::jsonl::read_event_store;
 use crate::bead::wire::BeadReturnOutcomeWire;
@@ -19,6 +20,7 @@ fn request(agent: &str, minute: u32) -> BeadRecordContributionRequestWire {
         agent: agent.to_string(),
         outcome: Outcome::Done,
         summary: Some(" Order by creation date ".to_string()),
+        cause: None,
         model: Some("gpt".to_string()),
         started_at: Some("2026-01-02T00:00:00-05:00".to_string()),
         finished_at: Some("2026-01-02T00:06:00-05:00".to_string()),
@@ -178,6 +180,55 @@ fn a_closed_bead_takes_a_contribution_and_changes_nothing_else() {
 }
 
 #[test]
+fn a_cause_is_cleaned_and_keeps_a_kind_from_a_later_version() {
+    run_dual_mode_test(|_mode| {
+        let (_temp, beads_dir, id) = task_plus_one_fixture(StatusWire::Open);
+        let failed = |kind: &str, text: Option<&str>| {
+            BeadRecordContributionRequestWire {
+                outcome: Outcome::Failed,
+                cause: Some(Cause {
+                    kind: kind.to_string(),
+                    text: text.map(str::to_string),
+                }),
+                ..request(CDX, 1)
+            }
+        };
+        let text = " no /home/bryan/.sase/runs/live_reply.md in ~/work ";
+        let first =
+            save(&beads_dir, &id, failed("from_the_future", Some(text)));
+        assert!(first.changed);
+        let row = serde_json::to_value(&first.issue.unwrap().contributions[0])
+            .unwrap();
+        assert_eq!(row["schema_version"], 1);
+        assert_eq!(
+            row["cause"],
+            json!({
+                "kind": "from_the_future",
+                "text": "no live_reply.md in work",
+            })
+        );
+        // The uncleaned text again is still the same cause.
+        let again =
+            save(&beads_dir, &id, failed("from_the_future", Some(text)));
+        assert!(!again.changed);
+        // Another agent's row rewrites the bead and keeps the cause.
+        save(&beads_dir, &id, request(CLD, 2));
+        let issue = reduces_to_store(&beads_dir).remove(0);
+        assert_eq!(serde_json::to_value(&issue.contributions[0]).unwrap(), row);
+        assert_reprojection_byte_stable(&beads_dir, "contribution cause");
+
+        // A kind can say enough on its own.
+        let bare = save(&beads_dir, &id, failed("stopped", Some("  ")));
+        assert_eq!(
+            serde_json::to_value(&bare.issue.unwrap().contributions[0])
+                .unwrap()["cause"],
+            json!({"kind": "stopped"})
+        );
+        assert_dual_mode_parity_for_current_mode();
+    });
+}
+
+#[test]
 fn refs_past_the_limit_are_counted_and_duplicates_are_not() {
     let (_temp, beads_dir, id) = task_plus_one_fixture(StatusWire::Open);
     let mut refs = (0..15)
@@ -204,7 +255,22 @@ fn a_bad_contribution_is_refused_and_writes_nothing() {
     let (_temp, beads_dir, id) = task_plus_one_fixture(StatusWire::Open);
     let before = event_count(&beads_dir);
     let base = || request(CDX, 1);
+    let cause = |kind: &str, text: &str| BeadRecordContributionRequestWire {
+        cause: Some(Cause {
+            kind: kind.to_string(),
+            text: Some(text.to_string()),
+        }),
+        ..base()
+    };
     let cases = [
+        (cause("failed", "two\nlines"), "cause text must be one line"),
+        (cause("failed", "two\u{2028}lines"), "must be one line"),
+        (cause("failed", &"é".repeat(161)), "at most 160 characters"),
+        (cause(" ", "text"), "cause kind must be a non-empty"),
+        (
+            cause("/home/bryan", "text"),
+            "cause kind must be a non-empty",
+        ),
         (
             BeadRecordContributionRequestWire {
                 agent: "someone@example.com".to_string(),

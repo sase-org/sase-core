@@ -853,6 +853,9 @@ pub struct StandingStartDecisionWire {
     pub items: Vec<String>,
     /// Includes items absent from this check, for the next script context.
     pub set_aside: Vec<String>,
+    /// When each of those items comes back, as an RFC 3339 time in UTC.
+    #[serde(default)]
+    pub set_aside_until: BTreeMap<String, String>,
     pub started_today: u64,
     pub reason: String,
 }

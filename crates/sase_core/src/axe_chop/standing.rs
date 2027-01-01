@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use chrono_tz::Tz;
 
 use super::validation::{validate_findings, validate_item};
@@ -63,7 +63,14 @@ struct ItemHistory {
 
 impl ItemHistory {
     fn set_aside(&self, now: DateTime<Utc>) -> bool {
-        self.aside_since.is_some_and(|at| now - at < SET_ASIDE)
+        self.set_aside_until(now).is_some()
+    }
+
+    /// When the item comes back, unless it is back already.
+    fn set_aside_until(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.aside_since
+            .map(|at| at + SET_ASIDE)
+            .filter(|until| now < *until)
     }
 }
 
@@ -237,16 +244,23 @@ pub fn decide_standing_start(
         .map(|items| items.iter().collect::<BTreeSet<_>>());
     let aside =
         |item: &str| history.items.get(item).is_some_and(|s| s.set_aside(now));
+    let set_aside_until: BTreeMap<String, String> = history
+        .items
+        .iter()
+        .filter_map(|(item, state)| {
+            let until = state.set_aside_until(now)?;
+            Some((
+                item.clone(),
+                until.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+            ))
+        })
+        .collect();
     let mut result = StandingStartDecisionWire {
         schema_version: CHOP_ENGINE_SCHEMA_VERSION,
         may_start: false,
         items: Vec::new(),
-        set_aside: history
-            .items
-            .keys()
-            .filter(|item| aside(item))
-            .cloned()
-            .collect(),
+        set_aside: set_aside_until.keys().cloned().collect(),
+        set_aside_until,
         started_today: history.started_today,
         reason: String::new(),
     };
@@ -295,6 +309,9 @@ pub fn decide_standing_start(
 
 /// Judge only the items this launch addressed. A failed check is not proof
 /// of success or failure. Cancellations by a person never change a streak.
+///
+/// A run whose items are all gone is fixed, also when an agent was
+/// interrupted: the statement is true again, whatever became of the agent.
 pub fn decide_standing_verdict(
     request: &StandingVerdictRequestWire,
 ) -> Result<StandingVerdictDecisionWire, ChopEngineError> {
@@ -363,7 +380,12 @@ pub fn decide_standing_verdict(
                 result.newly_set_aside.push(item.clone());
             }
         }
-    } else if interrupted {
+    } else if interrupted
+        && request
+            .items
+            .iter()
+            .any(|item| remaining.contains(item.as_str()))
+    {
         result.verdict = Some(Interrupted);
         result.reason = "interrupted, retry allowed".into();
     } else {

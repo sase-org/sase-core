@@ -12,6 +12,7 @@ use super::notes_update::{
     apply_update_fields, event_fields_from_update_fields,
 };
 use super::return_record::stage_return;
+use super::reviewed_verdict::{check_fields_absent, check_fields_kept};
 use super::runner::{run_mutation, MutationStep};
 use super::store::{now_utc, outcome};
 use super::view::MutationView;
@@ -103,6 +104,7 @@ pub(super) fn validate_create(
     view: &MutationView,
     issue: &IssueWire,
 ) -> Result<(), BeadError> {
+    check_fields_absent(issue)?;
     if issue.is_standing_task() {
         if view.origin() == Some(Origin::Agent) {
             return Err(BeadError::validation(
@@ -173,7 +175,7 @@ pub(super) fn validate_create(
 /// Older or bridge-owned runs use other task types. Keep their usual
 /// lifecycle, but never let a transition out of ready or closed take
 /// a slot already occupied by another run.
-fn linked_standing(
+pub(super) fn linked_standing(
     view: &MutationView,
     issue: &IssueWire,
 ) -> Result<Option<IssueWire>, BeadError> {
@@ -212,6 +214,7 @@ pub(super) fn check_update(
     old: &IssueWire,
     new: &IssueWire,
 ) -> Result<(), BeadError> {
+    check_fields_kept(old, new)?;
     if old.is_standing_task() || old.is_run_task() {
         if old.assignee != new.assignee || old.external_ref != new.external_ref
         {
@@ -259,7 +262,7 @@ pub(super) fn check_update(
 
 /// Use ordinary IssueUpdated events, including when applying a pause in a
 /// larger settlement. A cache decline must discard every staged event.
-fn stage_update(
+pub(super) fn stage_update(
     view: &mut MutationView,
     issue: &mut IssueWire,
     fields: BeadUpdateFieldsWire,
@@ -282,14 +285,14 @@ fn stage_update(
         .is_some())
 }
 
-fn unchanged(operation: &str, issue: IssueWire) -> Step {
+pub(super) fn unchanged(operation: &str, issue: IssueWire) -> Step {
     let mut result = outcome(operation, false, Vec::new());
     result.unchanged_ids.push(issue.id.clone());
     result.issue = Some(issue);
     Ok(MutationStep::Done(result))
 }
 
-fn commit_one(
+pub(super) fn commit_one(
     view: &mut MutationView,
     operation: &str,
     issue: IssueWire,

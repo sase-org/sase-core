@@ -127,6 +127,17 @@ impl BeadRunVerdictWire {
         }
     }
 
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Fixed,
+            Self::Missed,
+            Self::Interrupted,
+            Self::AlreadyTrue,
+        ]
+        .into_iter()
+        .find(|verdict| verdict.as_str() == name)
+    }
+
     pub(crate) fn result(self) -> (BeadReturnOutcomeWire, BeadResolutionWire) {
         use BeadResolutionWire as Resolution;
         use BeadReturnOutcomeWire as Return;

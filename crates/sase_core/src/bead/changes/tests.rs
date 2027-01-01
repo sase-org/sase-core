@@ -438,6 +438,7 @@ fn contribution(
     BeadRecordContributionRequestWire {
         agent: agent.to_string(),
         outcome: BeadContributionOutcomeWire::Done,
+        cause: None,
         summary: Some("Order by creation date".to_string()),
         model: None,
         started_at: None,

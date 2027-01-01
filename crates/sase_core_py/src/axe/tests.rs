@@ -982,6 +982,7 @@ fn standing_job_contracts_round_trip_through_registered_bindings() {
         assert_eq!(start["may_start"], true);
         assert_eq!(start["items"], json!(["a.py"]));
         assert_eq!(start["set_aside"], json!([]));
+        assert_eq!(start["set_aside_until"], json!({}));
         request["timezone"] = json!("invalid");
         let error = call("decide_standing_start", &request).unwrap_err();
         assert!(error.is_instance_of::<PyValueError>(py));

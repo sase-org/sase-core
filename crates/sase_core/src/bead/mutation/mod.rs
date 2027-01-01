@@ -13,6 +13,7 @@ mod notes_update;
 mod origin;
 mod plus_one_snooze;
 mod return_record;
+mod reviewed_verdict;
 pub(crate) mod runner;
 pub(crate) mod shared;
 mod standing;
@@ -65,6 +66,7 @@ pub use notes_update::{
 pub use origin::with_mutation_origin;
 pub use plus_one_snooze::{add_task_plus_one, cancel_task_snooze, snooze_task};
 pub use return_record::record_bead_return;
+pub use reviewed_verdict::store_reviewed_verdict;
 pub use standing::{
     hold_standing_run, pause_standing_task, resume_standing_task,
     settle_standing_run, start_standing_run,

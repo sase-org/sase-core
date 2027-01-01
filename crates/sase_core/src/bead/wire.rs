@@ -1194,7 +1194,7 @@ fn validate_task_type_metadata(
     Ok(())
 }
 
-fn validate_snake_case_slug(
+pub(crate) fn validate_snake_case_slug(
     value: &str,
     what: &str,
     max_len: usize,

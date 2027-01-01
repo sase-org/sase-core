@@ -1,16 +1,20 @@
 //! Standing-task mutations and paged run history.
 
 use super::{bead_mutation_to_py, bead_result_to_py};
-use crate::json_bridge::py_to_json_value;
+use crate::json_bridge::{py_to_json_value, serialize_to_py};
 use crate::prelude::*;
 use pyo3::wrap_pyfunction;
 use sase_core::bead::mutation::{
     hold_standing_run, pause_standing_task, resume_standing_task,
-    settle_standing_run, start_standing_run,
+    settle_standing_run, start_standing_run, store_reviewed_verdict,
+};
+use sase_core::bead::reviewed_verdict::{
+    reviewed_verdict, BeadStoreReviewedVerdictRequestWire,
 };
 use sase_core::bead::standing::{
     bead_runs, BeadSettleRunRequestWire, BeadStartRunRequestWire,
 };
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[pyfunction]
@@ -95,6 +99,43 @@ fn py_bead_standing_settle(
     })
 }
 
+/// Store the host's verdict on the closed bead of a reviewed run.
+#[pyfunction]
+#[pyo3(name = "bead_store_reviewed_verdict", signature = (beads_dir, issue_id, request, origin=None))]
+fn py_bead_store_reviewed_verdict(
+    py: Python<'_>,
+    beads_dir: &str,
+    issue_id: &str,
+    request: &Bound<'_, PyDict>,
+    origin: Option<&str>,
+) -> PyResult<PyObject> {
+    let request: BeadStoreReviewedVerdictRequestWire = serde_json::from_value(
+        py_to_json_value(request.as_any())?,
+    )
+    .map_err(|err| {
+        PyValueError::new_err(format!(
+            "invalid reviewed verdict request: {err}"
+        ))
+    })?;
+    bead_mutation_to_py(py, origin, || {
+        store_reviewed_verdict(Path::new(beads_dir), issue_id, request)
+    })
+}
+
+/// Read the verdict on a reviewed run's current close, or return `None`.
+///
+/// Takes the bead's `task_type_fields` and its `closed_at`, which is `None`
+/// while the bead is open.
+#[pyfunction]
+#[pyo3(name = "bead_reviewed_verdict", signature = (task_type_fields, closed_at))]
+fn py_bead_reviewed_verdict(
+    py: Python<'_>,
+    task_type_fields: BTreeMap<String, String>,
+    closed_at: Option<&str>,
+) -> PyResult<PyObject> {
+    serialize_to_py(py, &reviewed_verdict(&task_type_fields, closed_at))
+}
+
 #[pyfunction]
 #[pyo3(name = "bead_runs", signature = (beads_dir, issue_id, limit=20))]
 fn py_bead_runs(
@@ -115,6 +156,8 @@ pub(super) fn register_standing(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_bead_standing_start, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_standing_hold, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_standing_settle, m)?)?;
+    m.add_function(wrap_pyfunction!(py_bead_store_reviewed_verdict, m)?)?;
+    m.add_function(wrap_pyfunction!(py_bead_reviewed_verdict, m)?)?;
     m.add_function(wrap_pyfunction!(py_bead_runs, m)?)?;
     Ok(())
 }

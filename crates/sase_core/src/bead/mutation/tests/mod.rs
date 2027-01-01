@@ -23,6 +23,7 @@ mod read_model_mutations;
 mod replay_golden_cases;
 mod replay_goldens;
 mod return_record;
+mod reviewed_verdict;
 mod snooze_plus_one;
 mod standing;
 mod store;

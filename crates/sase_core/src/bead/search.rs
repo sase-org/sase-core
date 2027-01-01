@@ -373,6 +373,10 @@ fn searchable_fields(issue: &IssueWire) -> Vec<SearchField<'_>> {
                     [
                         Some(contribution.agent.as_str()),
                         contribution.summary.as_deref(),
+                        contribution
+                            .cause
+                            .as_ref()
+                            .and_then(|cause| cause.text.as_deref()),
                     ]
                     .into_iter()
                     .flatten()

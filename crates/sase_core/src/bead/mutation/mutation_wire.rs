@@ -148,6 +148,10 @@ pub struct BeadRecordContributionRequestWire {
     pub outcome: crate::bead::contribution::BeadContributionOutcomeWire,
     #[serde(default)]
     pub summary: Option<String>,
+    /// Why it did not end as done. Full paths in its text are shortened.
+    #[serde(default)]
+    pub cause:
+        Option<crate::bead::contribution_cause::BeadContributionCauseWire>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]

@@ -290,6 +290,10 @@ fn two_misses_set_aside_only_that_item_until_expiry_or_resume() {
     let runs = [settled("a", "missed", 12), settled("a", "missed", 13)];
     let decision = start(json!({"recent_runs":runs}));
     assert_eq!(decision.set_aside, ["a"]);
+    assert_eq!(
+        serde_json::to_value(&decision.set_aside_until).unwrap(),
+        json!({"a": "2027-01-03T13:30:00Z"})
+    );
     assert_eq!(decision.items, ["b"]);
     assert!(decision.may_start);
     let blocked =
@@ -302,6 +306,7 @@ fn two_misses_set_aside_only_that_item_until_expiry_or_resume() {
     let after =
         start(json!({"recent_runs":runs, "now":"2027-01-03T13:30:00Z"}));
     assert_eq!(after.items, ["a", "b"]);
+    assert!(after.set_aside_until.is_empty());
     let resumed =
         start(json!({"recent_runs":runs,"resumed_at":"2026-12-27T13:00:00Z"}));
     assert!(resumed.set_aside.is_empty());
@@ -325,6 +330,20 @@ fn fresh_check_only_judges_the_work_of_this_run() {
         (json!({"findings":findings(&["b"])}), Some(Fixed)),
         (json!({}), Some(Missed)),
         (json!({"end":"interrupted"}), Some(Interrupted)),
+        // The items are gone, so it doesn't matter how the agents ended.
+        (json!({"end":"interrupted","findings":[]}), Some(Fixed)),
+        (
+            json!({"end":"interrupted","findings":findings(&["b"])}),
+            Some(Fixed),
+        ),
+        (
+            json!({"end":"interrupted","findings":[],"recent_runs":[settled("a","interrupted",12)]}),
+            Some(Fixed),
+        ),
+        (
+            json!({"end":"interrupted","items":["a","b"],"findings":findings(&["b"])}),
+            Some(Interrupted),
+        ),
         (
             json!({"end":"interrupted","recent_runs":[settled("b","interrupted",12)]}),
             Some(Interrupted),

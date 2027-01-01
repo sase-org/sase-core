@@ -12,6 +12,7 @@ use crate::bead::contribution::BeadContributionWire;
 use crate::bead::contribution::BEAD_CONTRIBUTION_MAX_REFS;
 use crate::bead::contribution::BEAD_CONTRIBUTION_REF_LABEL;
 use crate::bead::contribution::BEAD_CONTRIBUTION_WIRE_SCHEMA_VERSION;
+use crate::bead::contribution_cause::BeadContributionCauseWire;
 use crate::bead::events::BeadEventOperationWire;
 use crate::bead::events::BeadEventPayloadWire;
 use crate::bead::wire::BeadError;
@@ -97,6 +98,11 @@ fn new_contribution(
         agent,
         outcome: request.outcome,
         summary: trimmed(request.summary.as_deref()),
+        cause: request
+            .cause
+            .as_ref()
+            .map(BeadContributionCauseWire::cleaned)
+            .transpose()?,
         model: trimmed(request.model.as_deref()),
         started_at: trimmed(request.started_at.as_deref()),
         finished_at: trimmed(request.finished_at.as_deref()),
