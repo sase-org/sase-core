@@ -181,7 +181,7 @@ fn zero_weight_claim_is_not_reusable_by_a_serial_successor() {
 #[test]
 fn multiplier_capacity_resolves_for_waiters_and_preserves_legacy_behavior() {
     for (multiplier, effective_limit, expected) in
-        [(1.5, 5.0, 7.5), (0.5, 5.0, 2.5), (1.15, 3.0, 3.45)]
+        [(1.5, 5.0, 8.0), (0.5, 5.0, 3.0), (1.15, 3.0, 4.0)]
     {
         let mut record =
             waiting("multiplier", "2026-09-10T00:00:00Z", Some(0.25));
@@ -198,14 +198,14 @@ fn multiplier_capacity_resolves_for_waiters_and_preserves_legacy_behavior() {
     }
 
     let mut over_limit =
-        waiting("over-limit", "2026-09-10T00:00:00Z", Some(8.0));
+        waiting("over-limit", "2026-09-10T00:00:00Z", Some(8.25));
     over_limit.queue_capacity_multiplier = Some(1.5);
     let lifted = snapshot_with_flags(
         5.0,
         vec![over_limit.clone()],
         &capacity_budget_flags(),
     );
-    assert_eq!(waiter(&lifted, "over-limit").admission_limit, 8.0);
+    assert_eq!(waiter(&lifted, "over-limit").admission_limit, 8.25);
     assert_eq!(
         waiter(&lifted, "over-limit").queue_capacity_multiplier,
         Some(1.5)
@@ -217,7 +217,7 @@ fn multiplier_capacity_resolves_for_waiters_and_preserves_legacy_behavior() {
         vec![running("busy", Some(0.25)), over_limit],
         &capacity_budget_flags(),
     );
-    assert_eq!(waiter(&blocked, "over-limit").admission_limit, 8.0);
+    assert_eq!(waiter(&blocked, "over-limit").admission_limit, 8.25);
     assert_eq!(
         waiter(&blocked, "over-limit").blockers[0].code,
         "insufficient-capacity"
@@ -240,7 +240,7 @@ fn multiplier_capacity_resolves_for_waiters_and_preserves_legacy_behavior() {
     let legacy_result = snapshot(5.0, vec![legacy]);
     let legacy_waiter = waiter(&legacy_result, "legacy");
     assert_eq!(legacy_waiter.queue_capacity_multiplier, Some(1.5));
-    assert_eq!(legacy_waiter.admission_limit, 7.5);
+    assert_eq!(legacy_waiter.admission_limit, 8.0);
 }
 
 #[test]

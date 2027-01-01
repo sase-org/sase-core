@@ -464,7 +464,7 @@ fn directive_contract_and_completion_bindings_return_plain_json_shapes() {
             py_format_queue_capacity_multiplier(1.5).as_deref(),
             Some("1.5x")
         );
-        assert_eq!(py_resolve_queue_capacity_multiplier(1.5, 5.0), Some(7.5));
+        assert_eq!(py_resolve_queue_capacity_multiplier(1.5, 5.0), Some(8.0));
         let formatted = py_format_queue_directive(
             json_value_to_py(
                 py,
@@ -548,7 +548,7 @@ fn directive_contract_and_completion_bindings_return_plain_json_shapes() {
         .unwrap();
         let multiplier_normalized =
             py_to_json_value(multiplier_normalized.bind(py)).unwrap();
-        assert_eq!(multiplier_normalized["admission_limit"], json!(7.5));
+        assert_eq!(multiplier_normalized["admission_limit"], json!(8.0));
         assert_eq!(multiplier_normalized["reauthor_multiplier"], json!(1.5));
         let capacity_request = json_value_to_py(
             py,

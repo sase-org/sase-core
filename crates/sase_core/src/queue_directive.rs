@@ -583,7 +583,11 @@ pub fn format_queue_capacity_multiplier(value: f64) -> Option<String> {
     })
 }
 
-/// Scale the live limit and round once to hundredths of a capacity unit.
+/// Scale the live limit by the exact share and round up to a whole unit.
+///
+/// Whole limits take the ceiling of the exact integer ratio. A floating-point
+/// ceiling would turn `0.28 * 25` (7.000000000000001) into 8, and even
+/// `numerator * limit` can lose a remainder in `f64` above `2^53`.
 pub fn resolve_queue_capacity_multiplier(
     multiplier: f64,
     effective_limit: f64,
@@ -598,23 +602,14 @@ pub fn resolve_queue_capacity_multiplier(
     if effective_limit == 0.0 {
         return Some(0.0);
     }
-    let hundredths = if denominator != 100
-        && effective_limit.fract() == 0.0
-        && effective_limit < u64::MAX as f64
-    {
-        // Do not divide before scaling: 41/800 of 20 is exactly 102.5
-        // hundredths, but 1.025 * 100 falls just below the tie in f64.
-        let scaled = u128::from(numerator) * effective_limit as u128 * 100;
-        let divisor = u128::from(denominator);
-        ((scaled + divisor / 2) / divisor) as f64
-    } else {
-        let product =
-            f64::from(numerator) * effective_limit / f64::from(denominator);
-        (product * 100.0).round()
-    };
-    hundredths
-        .is_finite()
-        .then_some(hundredths.max(1.0) / 100.0)
+    if effective_limit.fract() == 0.0 && effective_limit < u64::MAX as f64 {
+        let units = (u128::from(numerator) * effective_limit as u128)
+            .div_ceil(u128::from(denominator));
+        return Some(units as f64);
+    }
+    let product =
+        f64::from(numerator) * effective_limit / f64::from(denominator);
+    product.is_finite().then_some(product.ceil().max(1.0))
 }
 
 /// Legacy diagnostic message from the temporary migration window.
@@ -1875,7 +1870,7 @@ mod tests {
 
     #[test]
     fn fractions_survive_json_and_float_drift() {
-        for n in [1, 2, 3, 5, 17, 41, 100, 313, 997, 999, 1000] {
+        for n in [1u32, 2, 3, 5, 17, 41, 100, 313, 997, 999, 1000] {
             for d in 1..=1000 {
                 let raw = format!("{n}/{d}");
                 let parsed = parse_queue_capacity_value(&raw).unwrap();
@@ -1890,7 +1885,7 @@ mod tests {
                 let stored: QueueCapacityValueWire =
                     serde_json::from_str(&json).unwrap();
                 let recovered = stored.queue_capacity_multiplier.unwrap();
-                let expected = ((n * 20 * 100 + d / 2) / d) as f64 / 100.0;
+                let expected = (n * 20).div_ceil(d) as f64;
                 for v in [
                     recovered,
                     value.next_down().next_down(),
@@ -1915,10 +1910,10 @@ mod tests {
     fn fraction_budgets_round_after_applying_the_live_limit() {
         for (raw, units) in [
             ("3/4", [24.0, 15.0, 3.0]),
-            ("20/32", [20.0, 12.5, 2.5]),
-            ("1/3", [10.67, 6.67, 1.33]),
-            ("41/800", [1.64, 1.03, 0.21]),
-            ("1/1000", [0.03, 0.02, 0.01]),
+            ("20/32", [20.0, 13.0, 3.0]),
+            ("1/3", [11.0, 7.0, 2.0]),
+            ("41/800", [2.0, 2.0, 1.0]),
+            ("1/1000", [1.0, 1.0, 1.0]),
         ] {
             let value = parse_queue_capacity_value(raw)
                 .unwrap()
@@ -1935,16 +1930,38 @@ mod tests {
         assert_eq!(resolve_queue_capacity_multiplier(0.625, 0.0), Some(0.0));
         assert_eq!(resolve_queue_capacity_multiplier(0.625, -1.0), None);
         assert_eq!(resolve_queue_capacity_multiplier(0.625, f64::NAN), None);
-        assert_eq!(resolve_queue_capacity_multiplier(0.625, 2.5), Some(1.56));
+        assert_eq!(resolve_queue_capacity_multiplier(0.625, 2.5), Some(2.0));
+        for (raw, limit, units) in [
+            ("5/8", 20.0, 13.0),
+            ("7/8", 20.0, 18.0),
+            ("5/8", 28.0, 18.0),
+            // A floating-point ceiling would give 8.
+            ("0.28x", 25.0, 7.0),
+            // Rounding to hundredths first would give 1.
+            ("500/999", 2.0, 2.0),
+            // Both sides fit in f64, but their float product loses the last
+            // hundredth.
+            ("40000000.01x", 2_500_001.0, 100_000_040_025_001.0),
+        ] {
+            let value = parse_queue_capacity_value(raw)
+                .unwrap()
+                .queue_capacity_multiplier
+                .unwrap();
+            assert_eq!(
+                resolve_queue_capacity_multiplier(value, limit),
+                Some(units),
+                "{raw} of {limit}"
+            );
+        }
         let lifted = normalize_persisted_queue_capacity_with_multiplier(
             None,
             false,
             Some(0.625),
-            3.0,
+            3.25,
             4.0,
             true,
         );
-        assert_eq!(lifted.admission_limit, 3.0);
+        assert_eq!(lifted.admission_limit, 3.25);
         assert_eq!(lifted.reauthor_multiplier, Some(0.625));
     }
 
@@ -2096,9 +2113,9 @@ mod tests {
             format_queue_capacity_multiplier(1.05).as_deref(),
             Some("1.05x")
         );
-        assert_eq!(resolve_queue_capacity_multiplier(1.5, 5.0), Some(7.5));
-        assert_eq!(resolve_queue_capacity_multiplier(0.5, 5.0), Some(2.5));
-        assert_eq!(resolve_queue_capacity_multiplier(1.15, 3.0), Some(3.45));
+        assert_eq!(resolve_queue_capacity_multiplier(1.5, 5.0), Some(8.0));
+        assert_eq!(resolve_queue_capacity_multiplier(0.5, 5.0), Some(3.0));
+        assert_eq!(resolve_queue_capacity_multiplier(1.15, 3.0), Some(4.0));
         assert_eq!(resolve_queue_capacity_multiplier(1.0001, 5.0), None);
         assert_eq!(
             parse_queue_capacity_value("1.5x").unwrap(),
@@ -2146,7 +2163,7 @@ mod tests {
             5.0,
             true,
         );
-        assert_eq!(on.admission_limit, 7.5);
+        assert_eq!(on.admission_limit, 8.0);
         assert_eq!(on.authored_multiplier, Some(1.5));
         assert_eq!(on.reauthor_multiplier, Some(1.5));
         assert!(on.authored_explicit);
