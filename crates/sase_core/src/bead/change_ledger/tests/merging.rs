@@ -85,7 +85,7 @@ fn session_updates_settle_on_one_record_in_any_order() {
 }
 
 #[test]
-fn ownership_survives_late_follower_updates_and_ordinary_reads() {
+fn a_takeover_survives_late_follower_updates_and_ordinary_reads() {
     use BeadSessionRoleWire::{Follower, Owner};
 
     let follow = BeadSessionRecordUpdateWire {
@@ -110,6 +110,63 @@ fn ownership_survives_late_follower_updates_and_ordinary_reads() {
         assert_eq!(record.role, Some(Owner));
         assert_eq!(record.baseline.unwrap().at, at(1));
         assert_eq!(record.read["e2"], at(2));
+    }
+}
+
+#[test]
+fn the_latest_launch_decides_the_role() {
+    use BeadSessionRoleWire::{Follower, Owner};
+
+    let launch = |role, minute| BeadSessionRecordUpdateWire {
+        role: Some(role),
+        ..update(minute)
+    };
+    let read = BeadSessionRecordUpdateWire {
+        read_event_ids: ids(&["e1"]),
+        ..update(9)
+    };
+    for (first, second, role, minute) in [
+        (launch(Owner, 1), launch(Follower, 2), Follower, 2),
+        (launch(Follower, 1), launch(Owner, 2), Owner, 2),
+        (launch(Owner, 1), launch(Follower, 1), Owner, 1),
+    ] {
+        for order in permutations(&[first, second, read.clone()]) {
+            let record = apply(&order);
+            assert_eq!(record.role, Some(role));
+            assert_eq!(record.role_at, Some(at(minute)));
+            assert_eq!(apply(&[order.clone(), order].concat()), record);
+        }
+    }
+}
+
+#[test]
+fn a_role_recorded_without_a_time_gives_way_to_any_launch() {
+    use BeadSessionRoleWire::{Follower, Owner};
+
+    let mut stored = serde_json::to_value(empty_record(SESSION, BEAD)).unwrap();
+    stored["role"] = "owner".into();
+    let legacy: BeadSessionRecordWire = serde_json::from_value(stored).unwrap();
+    assert_eq!((legacy.role, &legacy.role_at), (Some(Owner), &None));
+
+    let merge = |updates: &[BeadSessionRecordUpdateWire]| {
+        updates.iter().fold(legacy.clone(), |record, update| {
+            merge_record(&record, update).unwrap()
+        })
+    };
+    let read = BeadSessionRecordUpdateWire {
+        read_event_ids: ids(&["e1"]),
+        ..update(1)
+    };
+    assert_eq!(merge(std::slice::from_ref(&read)).role, Some(Owner));
+
+    let follow = BeadSessionRecordUpdateWire {
+        role: Some(Follower),
+        ..update(2)
+    };
+    for order in permutations(&[read, follow]) {
+        let record = merge(&order);
+        assert_eq!(record.role, Some(Follower));
+        assert_eq!(merge(&[order.clone(), order].concat()), record);
     }
 }
 

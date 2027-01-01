@@ -38,6 +38,7 @@ pub(super) fn empty_record(
         session_id: session_id.to_string(),
         bead_id: bead_id.to_string(),
         role: None,
+        role_at: None,
         baseline: None,
         shown: BTreeMap::new(),
         read: BTreeMap::new(),
@@ -95,7 +96,11 @@ pub(super) fn merge_record(
     }
     let at = normalized_time(&update.at)?;
     let mut merged = record.clone();
-    merged.role = record.role.max(update.role);
+    if update.role.is_some() {
+        // A record without a time predates it, so any dated role is later.
+        (merged.role_at, merged.role) = (merged.role_at.take(), merged.role)
+            .max((Some(at.clone()), update.role));
+    }
     if let Some(ids) = &update.baseline_event_ids {
         let seed = event_set(&at, ids)?;
         merged.baseline = Some(match merged.baseline.take() {

@@ -48,7 +48,9 @@ pub struct BeadChangeEventSetWire {
     pub event_ids: BTreeSet<String>,
 }
 
-/// Ordered by merge precedence. A session can take over a bead it followed.
+/// The latest launch decides a session's role, so an owner can become a
+/// follower and a follower can take over. At the same time the owner wins,
+/// which is why the order of the variants matters.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
 )]
@@ -70,6 +72,10 @@ pub struct BeadSessionRecordWire {
     /// A session with no recorded role counts as an owner (legacy records).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<BeadSessionRoleWire>,
+    /// When the update that set `role` happened. A role without a time was
+    /// recorded before this field existed and counts as the earliest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_at: Option<String>,
     /// The events that already existed when the session started. `None` until
     /// the session is seeded.
     pub baseline: Option<BeadChangeEventSetWire>,
@@ -89,7 +95,8 @@ pub struct BeadSessionRecordWire {
 pub struct BeadSessionRecordUpdateWire {
     pub session_id: String,
     pub bead_id: String,
-    /// Omit to leave the role alone. Owner wins over follower in any order.
+    /// Omit to leave the role alone. The role with the latest `at` wins in any
+    /// order, and at the same time owner wins over follower.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<BeadSessionRoleWire>,
     /// RFC 3339 time with an offset.

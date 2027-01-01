@@ -259,6 +259,8 @@ core.bead_change_session_update(root, dict(helper, read_event_ids=["e2"]))
 assert core.bead_change_session_read(root, "helper", bead)["role"] == "follower"
 core.bead_change_session_update(root, dict(helper, role="owner"))
 assert core.bead_change_session_list(root, bead)[0]["role"] == "owner"
+relaunch = dict(helper, at="2099-01-01T00:00:00Z", role="follower")
+assert core.bead_change_session_update(root, relaunch)["record"]["role"] == "follower"
 
 assert core.bead_change_ledger_tracked_beads(root) == [bead]
 assert core.bead_change_ledger_paths(root, session, bead) == {
