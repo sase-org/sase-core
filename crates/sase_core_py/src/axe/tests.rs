@@ -955,6 +955,25 @@ fn standing_job_contracts_round_trip_through_registered_bindings() {
         assert_eq!(result["findings"], findings);
         assert_eq!(result["proposed_launches"][0]["item"], "a.py");
 
+        // The script writes through one binding and the runner reads through the other.
+        let undecided = json!({
+            "schema_version":1, "status":"undecided", "reason":"nothing tried the fix yet"
+        });
+        let written = call("validate_chop_result", &undecided).unwrap();
+        let text = json!(written.to_string());
+        assert_eq!(call("parse_chop_result", &text).unwrap(), written);
+        assert_eq!(written["status"], "undecided");
+        assert!(written.get("findings").is_none());
+        let mut answered = undecided.clone();
+        answered["findings"] = json!([]);
+        for (name, input) in [
+            ("validate_chop_result", answered.clone()),
+            ("parse_chop_result", json!(answered.to_string())),
+        ] {
+            let error = call(name, &input).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py), "{name}");
+        }
+
         let mut request = json!({
             "schema_version":1, "now":"2026-12-27T15:00:00Z", "timezone":"America/New_York",
             "paused":false, "findings":result["findings"], "recent_runs":[{"state":"ready"}]

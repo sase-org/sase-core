@@ -118,6 +118,9 @@ pub fn validate_chop_result(
             "only an `ok` job result may propose agent launches",
         ));
     }
+    if result.status == ChopResultStatusWire::Undecided {
+        validate_undecided(result)?;
+    }
 
     let findings = result
         .findings
@@ -165,6 +168,28 @@ pub fn validate_chop_result(
             }
             prior_ids.push(id.clone());
         }
+    }
+    Ok(())
+}
+
+fn validate_undecided(
+    result: &ChopResultDocumentWire,
+) -> Result<(), ChopEngineError> {
+    // A blank reason is rejected with the other optional texts.
+    if result.reason.is_none() {
+        return Err(ChopEngineError::new(
+            "missing_reason",
+            "$.reason",
+            "an `undecided` job result must say why it cannot tell yet",
+        ));
+    }
+    // Even an empty list is an answer: it claims that nothing is false.
+    if result.findings.is_some() {
+        return Err(ChopEngineError::new(
+            "findings_for_undecided_status",
+            "$.findings",
+            "an `undecided` job result must omit findings",
+        ));
     }
     Ok(())
 }

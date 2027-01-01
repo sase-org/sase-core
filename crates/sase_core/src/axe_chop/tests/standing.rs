@@ -146,6 +146,50 @@ fn invalid_findings_and_proposal_items_fail_closed() {
     }
 }
 
+#[test]
+fn undecided_results_give_a_reason_and_no_answer() {
+    // Scripts validate a decoded document, and the runner parses its text.
+    let both = |doc: &Value| {
+        let decoded =
+            serde_json::from_value::<ChopResultDocumentWire>(doc.clone())
+                .unwrap();
+        let written = validate_chop_result(&decoded).map(|()| decoded);
+        let read = parse_chop_result(&doc.to_string());
+        assert_eq!(written, read);
+        read
+    };
+    let valid = json!({
+        "schema_version": 1, "status": "undecided",
+        "reason": "no release attempt has tried bob-1 yet",
+    });
+    let result = both(&valid).unwrap();
+    assert_eq!(result.status, ChopResultStatusWire::Undecided);
+    let round_trip = serde_json::to_value(&result).unwrap();
+    assert_eq!(round_trip["status"], "undecided");
+    assert_eq!(round_trip["reason"], valid["reason"]);
+    assert!(round_trip.get("findings").is_none());
+
+    for (field, value, code) in [
+        ("reason", Value::Null, "missing_reason"),
+        ("reason", json!(" "), "blank_value"),
+        ("findings", json!([]), "findings_for_undecided_status"),
+        (
+            "findings",
+            json!([{"item":"x", "evidence":"x"}]),
+            "findings_for_undecided_status",
+        ),
+        (
+            "proposed_launches",
+            json!([{"prompt":"fix", "workspace":"git:sase"}]),
+            "proposals_for_non_actionable_status",
+        ),
+    ] {
+        let mut doc = valid.clone();
+        doc[field] = value;
+        assert_eq!(both(&doc).unwrap_err().code, code, "{doc}");
+    }
+}
+
 const NOW: &str = "2026-12-27T17:00:00Z";
 
 fn findings(items: &[&str]) -> Value {

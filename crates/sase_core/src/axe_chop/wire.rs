@@ -43,6 +43,9 @@ pub enum ChopResultStatusWire {
     Ok,
     NoOp,
     CheckError,
+    /// The check ran well, and the answer is not known yet. Older readers reject
+    /// this value, so a script sends it only to a runner that accepts it.
+    Undecided,
 }
 
 /// A reference to an earlier proposal in the same result.
