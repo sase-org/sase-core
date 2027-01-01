@@ -145,6 +145,7 @@ pub mod query;
 pub mod question_copy;
 pub mod question_round;
 pub mod queue_directive;
+pub mod queue_roles;
 pub mod rebase_gate;
 mod reference_path;
 pub mod referenced_by;

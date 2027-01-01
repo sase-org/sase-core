@@ -4,6 +4,7 @@
 //! planner, the fanout planner, admission, and the workspace-claim helpers.
 use crate::fenced_code::CodeValueWire;
 use crate::hold_directive::HoldFieldsWire;
+use crate::queue_roles::QueueRolesWire;
 use chrono::{Duration, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -259,6 +260,8 @@ pub struct LaunchUnitWire {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+// A plan holds a handful of units, so the direct wire shape costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum LaunchUnitPayloadWire {
     Agent(AgentUnitWire),
     Proc(ProcUnitWire),
@@ -348,6 +351,10 @@ pub struct AgentUnitWire {
     /// configured roles, and a role that the host sets wins over it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_role: Option<String>,
+    /// Queue fields that `%queue(..., role=<name>)` lines give to each role.
+    /// The host checks the names and looks them up for every turn.
+    #[serde(default, skip_serializing_if = "QueueRolesWire::is_empty")]
+    pub queue_roles: QueueRolesWire,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<HoldFieldsWire>,
 }

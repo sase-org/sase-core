@@ -184,3 +184,119 @@ fn rejects_invalid_weights() {
         })
     ));
 }
+
+fn request_with_line(line: serde_json::Value) -> TurnQueueWeightRequestWire {
+    let mut req = request();
+    req.queue_roles =
+        serde_json::from_value(serde_json::json!({ "worker": line })).unwrap();
+    req
+}
+
+#[test]
+fn a_role_line_sits_between_the_prompt_and_the_configured_role() {
+    use TurnQueueWeightSourceWire::{Panel, Prompt, Role, RoleLine};
+    let mut req = request_with_line(serde_json::json!({
+        "queue_capacity_multiplier": 1.5, "priority": 20, "weight": 2.0
+    }));
+    let worker = resolve_turn_queue_weight(&req).unwrap();
+    assert_eq!((worker.weight, worker.source), (2.0, RoleLine));
+    assert_eq!(worker.capacity_multiplier, Some(1.5));
+    assert_eq!(worker.capacity_source, Some(RoleLine));
+    assert_eq!(worker.priority, Some(20));
+    assert_eq!(worker.priority_source, Some(RoleLine));
+    assert!(worker.explicit && worker.weight_increased);
+    assert_eq!(worker.claim_action, TurnClaimActionWire::Acquire);
+
+    req.prompt_weight = Some(3.0);
+    let typed = resolve_turn_queue_weight(&req).unwrap();
+    assert_eq!((typed.weight, typed.source), (3.0, Prompt));
+    assert_eq!(typed.capacity_multiplier, Some(1.5));
+    req.panel_weight = Some(5.0);
+    let panel = resolve_turn_queue_weight(&req).unwrap();
+    assert_eq!((panel.weight, panel.source), (5.0, Panel));
+
+    // Each value falls through on its own.
+    for (line, weight, capacity) in [
+        (
+            serde_json::json!({"priority": 20}),
+            (4.0, Role),
+            (None, Some(0.75), Some(Role)),
+        ),
+        (
+            serde_json::json!({"weight": 0.0}),
+            (0.0, RoleLine),
+            (None, Some(0.75), Some(Role)),
+        ),
+        (
+            serde_json::json!({"queue_capacity": 6}),
+            (4.0, Role),
+            (Some(6), None, Some(RoleLine)),
+        ),
+    ] {
+        let out = resolve_turn_queue_weight(&request_with_line(line)).unwrap();
+        assert_eq!((out.weight, out.source), weight);
+        assert_eq!(
+            (out.capacity, out.capacity_multiplier, out.capacity_source),
+            capacity
+        );
+    }
+}
+
+#[test]
+fn a_role_line_reaches_only_its_own_role_and_only_when_the_role_starts() {
+    let line = serde_json::json!({
+        "queue_capacity": 6, "priority": 20, "weight": 2.0
+    });
+    let mut req = request_with_line(line.clone());
+    req.turn_role = Some("researcher".into());
+    let other = resolve_turn_queue_weight(&req).unwrap();
+    assert_eq!((other.weight, other.priority), (2.0, None));
+    assert_eq!(other.source, TurnQueueWeightSourceWire::Default);
+    assert_eq!(
+        (other.capacity, other.capacity_source),
+        (Some(8), Some(TurnQueueWeightSourceWire::Default))
+    );
+
+    // A set for `default` is not a fallback the way `roles.default` is.
+    req.turn_role = Some("worker".into());
+    req.queue_roles =
+        serde_json::from_value(serde_json::json!({ "default": line })).unwrap();
+    let worker = resolve_turn_queue_weight(&req).unwrap();
+    assert_eq!((worker.weight, worker.priority), (4.0, None));
+    assert_eq!(worker.capacity_multiplier, Some(0.75));
+    req.turn_role = None;
+    req.predecessor = None;
+    let plain = resolve_turn_queue_weight(&req).unwrap();
+    assert_eq!((plain.weight, plain.capacity), (2.0, Some(6)));
+    assert_eq!(plain.source, TurnQueueWeightSourceWire::RoleLine);
+
+    // The same role again keeps its weight, and still follows the line's limit.
+    let mut again = request_with_line(line);
+    again.predecessor = pred(3.0, "worker");
+    let again = resolve_turn_queue_weight(&again).unwrap();
+    assert_eq!(again.weight, 3.0);
+    assert_eq!(again.source, TurnQueueWeightSourceWire::Predecessor);
+    assert_eq!((again.capacity, again.priority), (Some(6), Some(20)));
+}
+
+#[test]
+fn a_borrowed_role_takes_nothing_from_the_line_or_the_configured_limit() {
+    let mut req = request_with_line(serde_json::json!({
+        "queue_capacity_multiplier": 0.5, "priority": 20, "weight": 2.0
+    }));
+    req.borrowed_role = true;
+    let out = resolve_turn_queue_weight(&req).unwrap();
+    assert_eq!((out.weight, out.priority), (4.0, None));
+    assert_eq!(out.source, TurnQueueWeightSourceWire::Role);
+    assert_eq!((out.capacity, out.capacity_multiplier), (None, None));
+    assert_eq!(out.capacity_source, None);
+}
+
+#[test]
+fn a_role_line_with_a_broken_weight_is_refused() {
+    let req = request_with_line(serde_json::json!({"weight": -1.0}));
+    assert!(matches!(
+        resolve_turn_queue_weight(&req),
+        Err(TurnQueueWeightError::InvalidAuthoredWeight { .. })
+    ));
+}

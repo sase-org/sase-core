@@ -1,9 +1,10 @@
 use super::*;
 use crate::agent_launch::{
     py_collect_queue_fields, py_format_queue_capacity_multiplier,
-    py_format_queue_directive, py_normalize_persisted_queue_capacity,
-    py_parse_queue_capacity, py_parse_queue_capacity_value,
-    py_queue_directive_flag_key, py_resolve_queue_capacity_multiplier,
+    py_format_queue_directive, py_merge_queue_roles,
+    py_normalize_persisted_queue_capacity, py_parse_queue_capacity,
+    py_parse_queue_capacity_value, py_queue_directive_flag_key,
+    py_resolve_queue_capacity_multiplier,
 };
 use crate::json_bridge::{json_value_to_py, py_to_json_value};
 use crate::provider_policy::{
@@ -449,6 +450,7 @@ fn directive_contract_and_completion_bindings_return_plain_json_shapes() {
             )
             .unwrap()
             .bind(py),
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -472,6 +474,7 @@ fn directive_contract_and_completion_bindings_return_plain_json_shapes() {
             )
             .unwrap()
             .bind(py),
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -482,9 +485,34 @@ fn directive_contract_and_completion_bindings_return_plain_json_shapes() {
             json_value_to_py(py, &json!({"weight": 0.0}))
                 .unwrap()
                 .bind(py),
+            None,
         )
         .unwrap();
         assert_eq!(zero_formatted.as_deref(), Some("%queue(weight=0)"));
+        let to_py = |value| json_value_to_py(py, &value).unwrap();
+        assert_eq!(
+            py_format_queue_directive(
+                to_py(json!({"capacity": 20})).bind(py),
+                Some("worker"),
+            )
+            .unwrap()
+            .as_deref(),
+            Some("%queue(capacity=20, role=worker)")
+        );
+        let merged = py_merge_queue_roles(
+            py,
+            to_py(json!({"worker": {"queue_capacity": 6, "priority": 20}}))
+                .bind(py),
+            to_py(json!({"worker": {"queue_capacity_multiplier": 0.5}}))
+                .bind(py),
+        )
+        .unwrap();
+        assert_eq!(
+            py_to_json_value(merged.bind(py)).unwrap(),
+            json!({
+                "worker": {"queue_capacity_multiplier": 0.5, "priority": 20}
+            })
+        );
         assert!(py_parse_queue_capacity("0", None).is_err());
         assert_eq!(py_parse_queue_capacity("3", None).unwrap(), 3);
         assert!(py_parse_queue_capacity(

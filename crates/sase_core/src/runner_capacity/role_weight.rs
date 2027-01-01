@@ -8,6 +8,7 @@ use thiserror::Error;
 use crate::queue_directive::{
     authored_queue_weight_is_valid, queue_weight_is_valid, DEFAULT_QUEUE_WEIGHT,
 };
+use crate::queue_roles::QueueRolesWire;
 
 use super::capacity_math::weights_equal;
 
@@ -93,6 +94,15 @@ pub struct TurnQueueWeightRequestWire {
     pub turn_role: Option<String>,
     #[serde(default)]
     pub roles: BTreeMap<String, AgentRoleWire>,
+    /// Queue settings that the prompt gave to each role with
+    /// `%queue(..., role=...)`. Only an exact name match applies, so a set for
+    /// `default` never reaches another role.
+    #[serde(default)]
+    pub queue_roles: QueueRolesWire,
+    /// This turn asked for `turn_role` and holds it for a while. It may use the
+    /// whole machine, so neither `queue_roles` nor `roles` limits it.
+    #[serde(default)]
+    pub borrowed_role: bool,
     /// Predecessor turn facts when this turn continues a session; `None` for a
     /// fresh launch with no predecessor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,7 +113,7 @@ pub struct TurnQueueWeightRequestWire {
     pub same_process: bool,
 }
 
-/// Which row of the precedence table produced the turn's resolved weight.
+/// Which row of the precedence table produced one of the turn's values.
 #[derive(
     Debug,
     Clone,
@@ -120,6 +130,8 @@ pub struct TurnQueueWeightRequestWire {
 pub enum TurnQueueWeightSourceWire {
     Panel,
     Prompt,
+    /// A `%queue(..., role=...)` line that names this turn's role.
+    RoleLine,
     Role,
     Predecessor,
     Default,
@@ -156,10 +168,20 @@ pub struct TurnQueueWeightResolutionWire {
     /// Precedence-table source that selected `weight`.
     pub source: TurnQueueWeightSourceWire,
     pub agent_role: String,
+    /// Limit for a turn whose own prompt sets none. One from `role_line` was
+    /// typed, so it may pass the machine's limit. One from `role` or `default`
+    /// may not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capacity: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capacity_multiplier: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity_source: Option<TurnQueueWeightSourceWire>,
+    /// Priority for a turn whose own prompt sets none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority_source: Option<TurnQueueWeightSourceWire>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub starts_role: bool,
@@ -244,6 +266,9 @@ pub fn resolve_turn_queue_weight(
         validate_authored_weight("panel_weight", request.panel_weight)?;
     let prompt_weight =
         validate_authored_weight("prompt_weight", request.prompt_weight)?;
+    for fields in request.queue_roles.values() {
+        validate_authored_weight("queue_roles weight", fields.weight)?;
+    }
     for (role, settings) in &request.roles {
         if let Some(value) = settings.weight {
             if !queue_weight_is_valid(value) {
@@ -267,12 +292,36 @@ pub fn resolve_turn_queue_weight(
     let empty = AgentRoleWire::default();
     let settings = request.roles.get(role).unwrap_or(&empty);
     let fallback = request.roles.get("default").unwrap_or(&empty);
+    let line = request
+        .queue_roles
+        .get(role)
+        .filter(|_| !request.borrowed_role);
     // A fixed capacity replaces a multiplier and vice versa. They are one setting.
-    let budget = if settings.has_capacity() {
-        settings
-    } else {
-        fallback
-    };
+    let (capacity, capacity_multiplier, capacity_source) =
+        if let Some(line) = line.filter(|line| line.has_capacity()) {
+            (
+                line.queue_capacity,
+                line.queue_capacity_multiplier,
+                Some(TurnQueueWeightSourceWire::RoleLine),
+            )
+        } else if request.borrowed_role {
+            (None, None, None)
+        } else if settings.has_capacity() {
+            (
+                settings.capacity,
+                settings.capacity_multiplier,
+                Some(TurnQueueWeightSourceWire::Role),
+            )
+        } else {
+            (
+                fallback.capacity,
+                fallback.capacity_multiplier,
+                fallback
+                    .has_capacity()
+                    .then_some(TurnQueueWeightSourceWire::Default),
+            )
+        };
+    let priority = line.and_then(|line| line.priority);
     let (weight, source) = if let Some(weight) = panel_weight {
         (weight, TurnQueueWeightSourceWire::Panel)
     } else if let Some(weight) = prompt_weight {
@@ -281,6 +330,11 @@ pub fn resolve_turn_queue_weight(
         (
             predecessor_weight.unwrap_or(DEFAULT_QUEUE_WEIGHT),
             TurnQueueWeightSourceWire::Predecessor,
+        )
+    } else if let Some(weight) = line.and_then(|line| line.weight) {
+        (
+            normalize_non_negative_zero(weight),
+            TurnQueueWeightSourceWire::RoleLine,
         )
     } else if let Some(weight) = settings.weight.filter(|_| role != "default") {
         (weight, TurnQueueWeightSourceWire::Role)
@@ -295,7 +349,9 @@ pub fn resolve_turn_queue_weight(
     // lighter session root, including on a switch back to the default role.
     let explicit = matches!(
         source,
-        TurnQueueWeightSourceWire::Panel | TurnQueueWeightSourceWire::Prompt
+        TurnQueueWeightSourceWire::Panel
+            | TurnQueueWeightSourceWire::Prompt
+            | TurnQueueWeightSourceWire::RoleLine
     ) || role != "default"
         || weight == 0.0
         || (starts_role
@@ -334,8 +390,13 @@ pub fn resolve_turn_queue_weight(
         explicit,
         source,
         agent_role: role.to_owned(),
-        capacity: budget.capacity,
-        capacity_multiplier: budget.capacity_multiplier,
+        capacity,
+        capacity_multiplier,
+        capacity_source,
+        priority,
+        priority_source: priority
+            .is_some()
+            .then_some(TurnQueueWeightSourceWire::RoleLine),
         description: settings
             .description
             .as_ref()

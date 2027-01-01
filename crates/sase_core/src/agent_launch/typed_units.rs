@@ -42,6 +42,7 @@ use crate::queue_directive::{
     collect_queue_fields_with_flags, QueueArgWire, QueueFieldsWire,
     QueueOccurrenceWire,
 };
+use crate::queue_roles::QueueRolesWire;
 use crate::runner_capacity::{merge_agent_role, AgentRoleNameError};
 use crate::wait_target::{
     effective_wait_target, parse_wait_target, WaitReferenceKind, WaitTarget,
@@ -270,6 +271,7 @@ fn classify_typed_launch_unit(
     let mut saw_auto_directive = false;
     let mut finalizers = Vec::new();
     let mut wait_queue = QueueFieldsWire::default();
+    let mut queue_roles = QueueRolesWire::new();
     let mut queue_occurrences = Vec::new();
     let mut hold_occurrences = Vec::new();
     let mut hold_fields: Option<HoldFieldsWire> = None;
@@ -649,6 +651,10 @@ fn classify_typed_launch_unit(
         if let Some(fields) = collected.fields {
             wait_queue = fields;
         }
+        if !collected.roles.is_empty() {
+            proc_forbidden_directives.push("%queue(role=...)".to_string());
+        }
+        queue_roles = collected.roles;
     }
 
     if !hold_occurrences.is_empty() {
@@ -875,6 +881,7 @@ fn classify_typed_launch_unit(
             dispatch_target,
             agent_tab,
             agent_role,
+            queue_roles,
             hold: hold_fields,
         })
     };

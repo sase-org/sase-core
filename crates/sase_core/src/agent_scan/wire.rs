@@ -838,6 +838,10 @@ pub struct AgentMetaWire {
     /// (`agent_meta.role_grant`). Additive like `agent_role`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_grant: Option<Map<String, Value>>,
+    /// Queue fields that the prompt gave to each role, preserved as written
+    /// (`agent_meta.queue_roles`). Additive like `agent_role`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_roles: Option<Map<String, Value>>,
 }
 
 /// One entry of `agent_meta.json`'s `created_epics` record.

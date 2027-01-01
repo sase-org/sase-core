@@ -2045,6 +2045,7 @@ fn resolve_turn_queue_weight_binding_round_trips() {
                 "source": "role",
                 "agent_role": "worker",
                 "capacity_multiplier": 0.75,
+                "capacity_source": "role",
                 "starts_role": true,
                 "claim_action": "acquire",
                 "weight_changed": true,
@@ -2105,6 +2106,29 @@ fn resolve_turn_queue_weight_binding_round_trips() {
         assert_eq!(resolved["description"], "Review");
         assert_eq!(resolved["capacity"], 7);
         assert_eq!(resolved["weight"], 2.0);
+
+        let line = json_value_to_py(
+            py,
+            &json!({
+                "turn_role": "worker",
+                "queue_roles": {
+                    "worker": {"queue_capacity": 6, "priority": 20, "weight": 2.0}
+                },
+            }),
+        )
+        .unwrap();
+        let resolved =
+            py_to_json_value(&resolve.call1((line,)).unwrap()).unwrap();
+        for (key, value) in [
+            ("weight", json!(2.0)),
+            ("source", json!("role_line")),
+            ("capacity", json!(6)),
+            ("capacity_source", json!("role_line")),
+            ("priority", json!(20)),
+            ("priority_source", json!("role_line")),
+        ] {
+            assert_eq!(resolved[key], value, "{key}");
+        }
 
         let bad_role = json_value_to_py(py, &json!({"turn_role": 7})).unwrap();
         let err = resolve.call1((bad_role,)).unwrap_err();

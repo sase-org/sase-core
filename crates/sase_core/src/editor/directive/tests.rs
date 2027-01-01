@@ -162,7 +162,7 @@ fn contract_covers_the_audited_directive_matrix() {
             .iter()
             .map(|keyword| keyword.name.as_str())
             .collect::<Vec<_>>(),
-        ["capacity", "p", "priority", "w", "weight"]
+        ["capacity", "p", "priority", "w", "weight", "role"]
     );
     assert_eq!(
         queue
@@ -738,7 +738,10 @@ fn queue_argument_candidates_use_runtime_keywords() {
     let candidates = directive_argument_candidates("queue").candidates;
     let values: Vec<&str> =
         candidates.iter().map(|c| c.insertion.as_str()).collect();
-    assert_eq!(values, ["capacity=", "p=", "priority=", "w=", "weight="]);
+    assert_eq!(
+        values,
+        ["capacity=", "p=", "priority=", "w=", "weight=", "role="]
+    );
     assert_eq!(canonical_directive_name("q"), Some("queue"));
     let list = build_directive_completion_candidates("%q");
     assert_eq!(list.candidates.len(), 1);
@@ -1261,6 +1264,7 @@ fn clause_candidates_cover_roles_conflicts_and_self_references() {
             "priority=",
             "w=",
             "weight=",
+            "role=",
             "1",
             "100",
             "1.5x",
@@ -1270,21 +1274,44 @@ fn clause_candidates_cover_roles_conflicts_and_self_references() {
     assert_eq!(queue_insertions("%q:"), ["1", "100", "1.5x", "3/4"]);
     assert_eq!(
         queue_insertions("%q(5, "),
-        ["p=", "priority=", "w=", "weight="]
+        ["p=", "priority=", "w=", "weight=", "role="]
     );
     assert_eq!(
         queue_insertions("%q(capacity=5, "),
-        ["p=", "priority=", "w=", "weight="]
+        ["p=", "priority=", "w=", "weight=", "role="]
     );
     assert_eq!(
         queue_insertions("%q(p=20, "),
-        ["capacity=", "w=", "weight=", "1", "100", "1.5x", "3/4"]
+        [
+            "capacity=",
+            "w=",
+            "weight=",
+            "role=",
+            "1",
+            "100",
+            "1.5x",
+            "3/4"
+        ]
     );
     assert_eq!(
         queue_insertions("%q(w=0.25, "),
-        ["capacity=", "p=", "priority=", "1", "100", "1.5x", "3/4"]
+        [
+            "capacity=",
+            "p=",
+            "priority=",
+            "role=",
+            "1",
+            "100",
+            "1.5x",
+            "3/4"
+        ]
     );
     assert_eq!(queue_insertions("%q(weight="), ["0", "0.25", "1.0", "2.0"]);
+    assert_eq!(
+        queue_insertions("%q(5, role="),
+        ["default", "planner", "researcher", "worker"]
+    );
+    assert_eq!(queue_insertions("%q(5, role=w"), ["worker"]);
     assert!(queue_insertions("%q(")
         .iter()
         .all(|value| value != "planner" && value != "builders"));

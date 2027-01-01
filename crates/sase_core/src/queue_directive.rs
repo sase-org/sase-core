@@ -7,6 +7,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::queue_roles::QueueRolesWire;
+use crate::runner_capacity::merge_agent_role;
+
 /// Legacy feature-flag key retained for older bindings. `%queue` is always enabled.
 pub const QUEUE_DIRECTIVE_FLAG: &str = "queue_directive";
 pub const QUEUE_CAPACITY_BUDGET_FLAG: &str = "queue_capacity_budget";
@@ -342,6 +345,14 @@ pub struct QueueFieldsWire {
     pub weight: Option<f64>,
 }
 
+impl QueueFieldsWire {
+    /// Units and a share of the machine are two spellings of one value.
+    pub fn has_capacity(&self) -> bool {
+        self.queue_capacity.is_some()
+            || self.queue_capacity_multiplier.is_some()
+    }
+}
+
 /// One authored capacity form: an integer budget or a multiplier.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -439,6 +450,10 @@ pub struct QueueParseErrorWire {
 pub struct QueueCollectResultWire {
     #[serde(default)]
     pub fields: Option<QueueFieldsWire>,
+    /// Fields from `role=` occurrences, which say nothing about this launch's
+    /// own turn unless it has that role.
+    #[serde(default, skip_serializing_if = "QueueRolesWire::is_empty")]
+    pub roles: QueueRolesWire,
     #[serde(default)]
     pub errors: Vec<QueueParseErrorWire>,
 }
@@ -452,7 +467,8 @@ enum QueueForm {
 }
 
 /// Parse and merge every queue occurrence. Disjoint fields compose; any
-/// duplicate canonical field is an error even when the values match.
+/// duplicate canonical field is an error even when the values match. Each role
+/// named with `role=` has fields of its own.
 pub fn collect_queue_fields(
     occurrences: &[QueueOccurrenceWire],
 ) -> QueueCollectResultWire {
@@ -464,27 +480,30 @@ pub fn collect_queue_fields_with_flags(
     _enabled_feature_flags: &[String],
 ) -> QueueCollectResultWire {
     let mut fields = QueueFieldsWire::default();
+    let mut roles = QueueRolesWire::new();
     let mut errors = Vec::new();
     for occurrence in occurrences {
-        match parse_queue_occurrence(occurrence) {
-            Ok(part) => {
-                if let Err(error) =
-                    merge_queue_part(&mut fields, part, occurrence.source_span)
-                {
-                    errors.push(error);
-                }
-            }
-            Err(error) => errors.push(error),
+        let merged = parse_queue_occurrence(occurrence).and_then(|parsed| {
+            let target = match &parsed.role {
+                Some(role) => roles.entry(role.clone()).or_default(),
+                None => &mut fields,
+            };
+            merge_queue_part(target, parsed, occurrence.source_span)
+        });
+        if let Err(error) = merged {
+            errors.push(error);
         }
     }
     if errors.is_empty() {
         QueueCollectResultWire {
             fields: Some(fields),
-            errors: Vec::new(),
+            roles,
+            errors,
         }
     } else {
         QueueCollectResultWire {
             fields: None,
+            roles: QueueRolesWire::new(),
             errors,
         }
     }
@@ -617,9 +636,15 @@ pub fn queue_directive_disabled_message() -> String {
     "%queue is enabled by default.".to_string()
 }
 
+/// The fields of one occurrence, and the role they are for.
+struct ParsedQueueOccurrence {
+    role: Option<String>,
+    fields: QueueFieldsWire,
+}
+
 fn parse_queue_occurrence(
     occurrence: &QueueOccurrenceWire,
-) -> Result<QueueFieldsWire, QueueParseErrorWire> {
+) -> Result<ParsedQueueOccurrence, QueueParseErrorWire> {
     let span = Some(occurrence.source_span);
     match queue_form(&occurrence.source, occurrence.has_plus_suffix) {
         QueueForm::Plus => Err(queue_error(
@@ -642,7 +667,7 @@ fn parse_queue_occurrence(
 
 fn parse_colon_occurrence(
     occurrence: &QueueOccurrenceWire,
-) -> Result<QueueFieldsWire, QueueParseErrorWire> {
+) -> Result<ParsedQueueOccurrence, QueueParseErrorWire> {
     let span = Some(occurrence.source_span);
     if occurrence.args.iter().any(|arg| arg.name.is_some()) {
         return Err(queue_error(
@@ -662,15 +687,14 @@ fn parse_colon_occurrence(
     if positionals.len() > 1 {
         return Err(extra_positional_error(span));
     }
-    Ok(capacity_kind_to_fields(parse_capacity(
-        &positionals[0].value,
-        span,
-    )?))
+    let mut fields = QueueFieldsWire::default();
+    assign_capacity(&mut fields, &positionals[0].value, span)?;
+    Ok(ParsedQueueOccurrence { role: None, fields })
 }
 
 fn parse_parenthesized_occurrence(
     occurrence: &QueueOccurrenceWire,
-) -> Result<QueueFieldsWire, QueueParseErrorWire> {
+) -> Result<ParsedQueueOccurrence, QueueParseErrorWire> {
     let span = Some(occurrence.source_span);
     if occurrence.args.is_empty()
         || occurrence
@@ -682,6 +706,7 @@ fn parse_parenthesized_occurrence(
     }
 
     let mut fields = QueueFieldsWire::default();
+    let mut role = None;
     let mut seen_literals = Vec::new();
     let mut positional_seen = false;
     for arg in &occurrence.args {
@@ -700,7 +725,7 @@ fn parse_parenthesized_occurrence(
                 if literal.is_empty() {
                     return Err(queue_error(
                         "unknown-queue-keyword",
-                        "Unsupported keyword on %queue: empty name. Use capacity=, priority=, p=, weight=, or w=.",
+                        "Unsupported keyword on %queue: empty name. Use capacity=, priority=, p=, weight=, w=, or role=.",
                         span,
                     ));
                 }
@@ -725,6 +750,7 @@ fn parse_parenthesized_occurrence(
                     "weight" => {
                         assign_weight(&mut fields, &arg.value, span)?;
                     }
+                    "role" => role = Some(parse_role(&arg.value, span)?),
                     "agent" | "bead" | "proc" | "unit" | "time" => {
                         return Err(queue_error(
                             "queue-wait-keyword",
@@ -738,7 +764,7 @@ fn parse_parenthesized_occurrence(
                         return Err(queue_error(
                             "unknown-queue-keyword",
                             &format!(
-                                "Unsupported keyword on %queue: {literal}=. Use capacity=, priority=, p=, weight=, or w=."
+                                "Unsupported keyword on %queue: {literal}=. Use capacity=, priority=, p=, weight=, w=, or role=."
                             ),
                             span,
                         ));
@@ -747,13 +773,26 @@ fn parse_parenthesized_occurrence(
             }
         }
     }
-    if !queue_fields_has_capacity(&fields)
-        && fields.priority.is_none()
-        && fields.weight.is_none()
-    {
-        return Err(empty_queue_error(span));
+    if fields == QueueFieldsWire::default() {
+        return Err(match role {
+            Some(role) => empty_role_error(&role, span),
+            None => empty_queue_error(span),
+        });
     }
-    Ok(fields)
+    Ok(ParsedQueueOccurrence { role, fields })
+}
+
+fn parse_role(
+    raw: &str,
+    span: Option<[usize; 2]>,
+) -> Result<String, QueueParseErrorWire> {
+    merge_agent_role(None, raw).map_err(|_| {
+        queue_error(
+            "invalid-queue-role",
+            "%queue(role=...) takes one role name, such as role=worker. A name starts with a lowercase letter and uses only lowercase letters, digits and underscores.",
+            span,
+        )
+    })
 }
 
 fn assign_capacity(
@@ -761,7 +800,7 @@ fn assign_capacity(
     raw: &str,
     span: Option<[usize; 2]>,
 ) -> Result<(), QueueParseErrorWire> {
-    if queue_fields_has_capacity(fields) {
+    if fields.has_capacity() {
         return Err(duplicate_field_error("capacity", span));
     }
     apply_capacity_kind(fields, parse_capacity(raw, span)?);
@@ -794,25 +833,33 @@ fn assign_weight(
 
 fn merge_queue_part(
     fields: &mut QueueFieldsWire,
-    part: QueueFieldsWire,
+    parsed: ParsedQueueOccurrence,
     span: [usize; 2],
 ) -> Result<(), QueueParseErrorWire> {
-    if queue_fields_has_capacity(&part) {
-        if queue_fields_has_capacity(fields) {
-            return Err(duplicate_field_error("capacity", Some(span)));
+    let ParsedQueueOccurrence { role, fields: part } = parsed;
+    let duplicate = |field: &str| {
+        let field = match &role {
+            Some(role) => format!("{field} for role={role}"),
+            None => field.to_string(),
+        };
+        Err(duplicate_field_error(&field, Some(span)))
+    };
+    if part.has_capacity() {
+        if fields.has_capacity() {
+            return duplicate("capacity");
         }
         fields.queue_capacity = part.queue_capacity;
         fields.queue_capacity_multiplier = part.queue_capacity_multiplier;
     }
     if let Some(priority) = part.priority {
         if fields.priority.is_some() {
-            return Err(duplicate_field_error("priority", Some(span)));
+            return duplicate("priority");
         }
         fields.priority = Some(priority);
     }
     if let Some(weight) = part.weight {
         if fields.weight.is_some() {
-            return Err(duplicate_field_error("weight", Some(span)));
+            return duplicate("weight");
         }
         fields.weight = Some(weight);
     }
@@ -1004,21 +1051,10 @@ fn format_multiplier_hundredths(hundredths: u32) -> String {
     }
 }
 
-fn queue_fields_has_capacity(fields: &QueueFieldsWire) -> bool {
-    fields.queue_capacity.is_some()
-        || fields.queue_capacity_multiplier.is_some()
-}
-
 fn apply_capacity_kind(fields: &mut QueueFieldsWire, kind: QueueCapacityKind) {
     let value = capacity_kind_to_wire(kind);
     fields.queue_capacity = value.queue_capacity;
     fields.queue_capacity_multiplier = value.queue_capacity_multiplier;
-}
-
-fn capacity_kind_to_fields(kind: QueueCapacityKind) -> QueueFieldsWire {
-    let mut fields = QueueFieldsWire::default();
-    apply_capacity_kind(&mut fields, kind);
-    fields
 }
 
 fn capacity_kind_to_wire(kind: QueueCapacityKind) -> QueueCapacityValueWire {
@@ -1136,6 +1172,19 @@ fn empty_queue_error(span: Option<[usize; 2]>) -> QueueParseErrorWire {
     queue_error(
         "empty-queue",
         "%queue requires capacity, priority, and/or weight; bare %q is not a previous-agent wait. Use %q:N, %queue(capacity=N), %queue(priority=P), and/or %queue(weight=W).",
+        span,
+    )
+}
+
+fn empty_role_error(
+    role: &str,
+    span: Option<[usize; 2]>,
+) -> QueueParseErrorWire {
+    queue_error(
+        "empty-queue-role",
+        &format!(
+            "%queue(role={role}) sets nothing. Add a capacity, priority= or weight=, as in %q(20, role={role}). To give this agent the role, use %role:{role}."
+        ),
         span,
     )
 }
@@ -2273,5 +2322,88 @@ mod tests {
             true,
         );
         assert_eq!(invalid_global.admission_limit, 0.0);
+    }
+
+    #[test]
+    fn role_lines_have_fields_of_their_own() {
+        let collected = collect_queue_fields(&[
+            occ("%q:10", vec![positional("10")]),
+            occ(
+                "%q(0.5x, role=worker)",
+                vec![positional("0.5x"), named("role", "worker")],
+            ),
+            occ(
+                "%q(p=20, role=worker)",
+                vec![named("p", "20"), named("role", "worker")],
+            ),
+            occ(
+                "%q(role=planner, w=2)",
+                vec![named("role", "planner"), named("w", "2")],
+            ),
+        ]);
+        assert_eq!(collected.errors, Vec::new());
+        assert_eq!(
+            serde_json::to_value(&collected).unwrap(),
+            serde_json::json!({
+                "fields": {"queue_capacity": 10},
+                "roles": {
+                    "worker": {
+                        "queue_capacity_multiplier": 0.5,
+                        "priority": 20
+                    },
+                    "planner": {"weight": 2.0}
+                },
+                "errors": []
+            })
+        );
+        let plain =
+            collect_queue_fields(&[occ("%q:10", vec![positional("10")])]);
+        assert!(serde_json::to_value(&plain).unwrap().get("roles").is_none());
+    }
+
+    #[test]
+    fn role_lines_refuse_repeats_and_lines_that_set_nothing() {
+        let error = |occurrences: &[QueueOccurrenceWire]| {
+            let collected = collect_queue_fields(occurrences);
+            assert!(collected.fields.is_none() && collected.roles.is_empty());
+            assert_eq!(collected.errors.len(), 1);
+            let error = collected.errors.into_iter().next().unwrap();
+            (error.code, error.message)
+        };
+        let twice = error(&[
+            occ(
+                "%q(20, role=worker)",
+                vec![positional("20"), named("role", "worker")],
+            ),
+            occ(
+                "%q(30, role=worker)",
+                vec![positional("30"), named("role", "worker")],
+            ),
+        ]);
+        assert_eq!(twice.0, "duplicate-queue-field");
+        assert!(twice.1.contains("capacity for role=worker"), "{}", twice.1);
+
+        let empty =
+            error(&[occ("%q(role=worker)", vec![named("role", "worker")])]);
+        assert_eq!(empty.0, "empty-queue-role");
+        assert!(empty.1.contains("%role:worker"), "{}", empty.1);
+
+        for name in ["", "Worker", "a b", "2nd"] {
+            let source = format!("%q(5, role={name})");
+            let invalid = error(&[occ(
+                &source,
+                vec![positional("5"), named("role", name)],
+            )]);
+            assert_eq!(invalid.0, "invalid-queue-role", "{name:?}");
+        }
+        let two_roles = error(&[occ(
+            "%q(5, role=worker, role=planner)",
+            vec![
+                positional("5"),
+                named("role", "worker"),
+                named("role", "planner"),
+            ],
+        )]);
+        assert_eq!(two_roles.0, "duplicate-queue-field");
     }
 }

@@ -435,7 +435,7 @@ pub(super) const QUEUE_DIRECTIVE_ON: DirectiveMetadata = DirectiveMetadata {
     alias: Some("q"),
     description:
         "Set this launch's capacity budget (units, <M>x multiplier, or fraction such as 3/4 of max_running_agents), priority, and capacity weight",
-    argument_hint: ":N or <M>x or A/B (3/4) or (N, <M>x, A/B, capacity=, priority=, p=, weight=, w=)",
+    argument_hint: ":N or <M>x or A/B (3/4) or (N, <M>x, A/B, capacity=, priority=, p=, weight=, w=, role=)",
     takes_argument: true,
     allows_multiple: true,
     syntax_forms: COLON_PAREN,
@@ -486,6 +486,14 @@ const QUEUE_BUDGET_KEYWORDS: &[DirectiveKeywordSpec] = &[
         repeatable: false,
         conflicts_with: &["w"],
         suggested_values: QUEUE_WEIGHT_SUGGESTIONS,
+    },
+    DirectiveKeywordSpec {
+        name: "role",
+        description: "Keep these settings for later turns of this role, such as the workers this launch starts",
+        value_role: DirectiveValueRole::FreeText,
+        repeatable: false,
+        conflicts_with: &[],
+        suggested_values: ROLE_SUGGESTIONS,
     },
 ];
 

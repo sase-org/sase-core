@@ -917,3 +917,42 @@ fn an_unusable_role_grant_never_costs_the_row() {
     .unwrap();
     assert_eq!((partial.reason, partial.requested_at), (None, None));
 }
+
+#[test]
+fn projection_ships_the_valid_queue_roles_and_omits_them_otherwise() {
+    let project = |saved: serde_json::Value| {
+        let mut record = record_running();
+        record.agent_meta.as_mut().unwrap().queue_roles =
+            saved.as_object().cloned();
+        project_resolved_agent_summary(&projection_request(
+            logical('a', "planner"),
+            Some(exact('a', "planner", "run-1")),
+            1,
+            record,
+        ))
+        .unwrap()
+    };
+    let summary = project(json!({
+        "worker": {"queue_capacity_multiplier": 0.5, "priority": 20},
+        "odd": {"queue_capacity": -4},
+        "Not A Role": {"queue_capacity": 4}
+    }));
+    let mut value = serde_json::to_value(&summary).unwrap();
+    assert_eq!(
+        value["queue_roles"],
+        json!({"worker": {"queue_capacity_multiplier": 0.5, "priority": 20}})
+    );
+    let decoded: ResolvedAgentSummaryWire =
+        serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(validate_resolved_agent_summary(&decoded).unwrap(), summary);
+
+    value["queue_roles"]["worker"]["weight"] = json!(-1.0);
+    let broken: ResolvedAgentSummaryWire =
+        serde_json::from_value(value).unwrap();
+    assert!(validate_resolved_agent_summary(&broken).is_err());
+
+    for saved in [json!(null), json!({}), json!({"worker": {}})] {
+        let value = serde_json::to_value(project(saved)).unwrap();
+        assert!(value.get("queue_roles").is_none());
+    }
+}

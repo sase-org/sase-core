@@ -766,6 +766,10 @@ async fn identity_and_static_value_roles_use_the_shared_contract() {
         labels_at(server, "%q(weight=").await,
         vec!["0", "0.25", "1.0", "2.0"]
     );
+    assert_eq!(
+        labels_at(server, "%q(5, role=").await,
+        vec!["default", "planner", "researcher", "worker"]
+    );
     assert_eq!(labels_at(server, "%repeat:").await, vec!["2", "3"]);
     assert_eq!(
         labels_at(server, "%xprompts_enabled:").await,
@@ -793,6 +797,7 @@ async fn identity_and_static_value_roles_use_the_shared_contract() {
             "priority=",
             "w=",
             "weight=",
+            "role=",
             "1",
             "100",
             "1.5x",
@@ -859,6 +864,7 @@ async fn queue_completion_avoids_agent_targets() {
             "priority=",
             "w=",
             "weight=",
+            "role=",
             "1",
             "100",
             "1.5x",
@@ -871,7 +877,7 @@ async fn queue_completion_avoids_agent_targets() {
     );
     assert_eq!(
         labels_at(server, "%q(5, ").await,
-        vec!["p=", "priority=", "w=", "weight="]
+        vec!["p=", "priority=", "w=", "weight=", "role="]
     );
     assert_eq!(labels_at(server, "%q(p=").await, vec!["10", "1"]);
     assert_eq!(

@@ -2662,6 +2662,7 @@ pub(super) fn agent_meta_from_object(
         model_pacing: coerce_object(data.get("model_pacing")),
         agent_role: coerce_str(data.get("agent_role")),
         role_grant: coerce_object(data.get("role_grant")),
+        queue_roles: coerce_object(data.get("queue_roles")),
     }
 }
 

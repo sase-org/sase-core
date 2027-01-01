@@ -31,6 +31,8 @@ use super::projection::reject_inconsistent_projection;
 use super::projection::status_for_record;
 use super::projection::terminal_lifecycle;
 use super::projection::validate_projection_request;
+use super::queue_roles::fleet_queue_roles;
+use super::queue_roles::validate_queue_roles;
 use super::role_grant::fleet_role_grant;
 use super::role_grant::FleetRoleGrantWire;
 use super::status::default_row_kind;
@@ -49,6 +51,7 @@ use super::validation::validate_schema;
 use super::validation::validate_timestamp;
 use crate::agent_scan::AgentArtifactRecordWire;
 use crate::fleet_owner_facts::OwnerPresentationFactsWire;
+use crate::queue_roles::QueueRolesWire;
 use serde::{Deserialize, Serialize};
 
 /// Owner facts produced outside this pure projection layer.
@@ -212,6 +215,10 @@ pub struct ResolvedAgentSummaryWire {
     /// row, so only a viewer older than this field rejects such a row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_grant: Option<FleetRoleGrantWire>,
+    /// Queue fields that the prompt gave to each role. Omitted when it gave
+    /// none, like `role_grant`.
+    #[serde(default, skip_serializing_if = "QueueRolesWire::is_empty")]
+    pub queue_roles: QueueRolesWire,
     pub current_instance: bool,
     pub dismissable: bool,
     pub needs_attention: bool,
@@ -347,6 +354,10 @@ pub fn project_resolved_agent_summary(
         role_grant: meta
             .and_then(|value| value.role_grant.as_ref())
             .and_then(fleet_role_grant),
+        queue_roles: meta
+            .and_then(|value| value.queue_roles.as_ref())
+            .map(fleet_queue_roles)
+            .unwrap_or_default(),
         current_instance: facts.current_instance,
         dismissable: facts.dismissable,
         needs_attention: facts.needs_attention
@@ -500,6 +511,7 @@ pub fn validate_resolved_agent_summary(
     if let Some(grant) = &summary.role_grant {
         grant.validate()?;
     }
+    validate_queue_roles(&summary.queue_roles)?;
     if summary.queue_capacity.is_none() && summary.queue_capacity_explicit {
         return Err(FleetContractError::Validation(
             "summary queue_capacity_explicit requires queue_capacity"

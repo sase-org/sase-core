@@ -11,6 +11,7 @@ use super::wires::{
 use crate::agent_hold::AgentHoldBlockWire;
 use crate::hold_directive::format_hold_directive;
 use crate::queue_directive::{format_queue_directive, QueueFieldsWire};
+use crate::queue_roles::format_queue_role_directive;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -540,6 +541,9 @@ pub fn agent_unit_dispatch_prompt_with_flags(
     }) {
         lines.push(directive);
     }
+    lines.extend(agent.queue_roles.iter().filter_map(|(role, fields)| {
+        format_queue_role_directive(role, fields)
+    }));
     if let Some(directive) = agent.hold.as_ref().and_then(format_hold_directive)
     {
         lines.push(directive);

@@ -182,6 +182,7 @@ fn project_meta(
         model_pacing: meta.model_pacing.clone(),
         agent_role: meta.agent_role.clone(),
         role_grant: meta.role_grant.clone(),
+        queue_roles: meta.queue_roles.clone(),
     }
 }
 

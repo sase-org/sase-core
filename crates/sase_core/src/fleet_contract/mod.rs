@@ -25,6 +25,7 @@ mod launch;
 mod locators;
 mod operations;
 mod projection;
+mod queue_roles;
 mod reads;
 mod resolution;
 mod role_grant;

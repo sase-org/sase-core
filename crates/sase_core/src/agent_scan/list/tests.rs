@@ -748,15 +748,25 @@ fn full_and_compact_scans_preserve_the_role_and_its_grant() {
         "granted_at": "2026-12-31T19:02:00+00:00",
         "ended_at": null
     });
+    let queue_roles = json!({"worker": {"queue_capacity": 6, "later": true}});
     for (ts, meta) in [
         ("20261212130000", json!({"name": "plain"})),
         (
             "20261212130001",
-            json!({"name": "odd", "agent_role": 4, "role_grant": "worker"}),
+            json!({
+                "name": "odd",
+                "agent_role": 4,
+                "role_grant": "worker",
+                "queue_roles": "worker"
+            }),
         ),
         (
             "20261212130002",
-            json!({"agent_role": "worker", "role_grant": grant}),
+            json!({
+                "agent_role": "worker",
+                "role_grant": grant,
+                "queue_roles": queue_roles
+            }),
         ),
     ] {
         write_json(&artifact(&projects, ts).join("agent_meta.json"), meta);
@@ -775,9 +785,11 @@ fn full_and_compact_scans_preserve_the_role_and_its_grant() {
             if record.timestamp == "20261212130002" {
                 assert_eq!(wire["agent_role"], "worker");
                 assert_eq!(wire["role_grant"], grant);
+                assert_eq!(wire["queue_roles"], queue_roles);
             } else {
                 assert!(wire.get("agent_role").is_none());
                 assert!(wire.get("role_grant").is_none());
+                assert!(wire.get("queue_roles").is_none());
             }
         }
     }

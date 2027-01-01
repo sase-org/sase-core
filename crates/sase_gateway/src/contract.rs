@@ -1775,6 +1775,7 @@ pub fn fleet_api_v1_contract_snapshot() -> Value {
                     "queue_capacity": "u32|null; canonical owner-projected queue capacity, normalized from queue_capacity or legacy wait_runners",
                     "queue_capacity_explicit": "bool; true when queue_capacity was explicitly authored",
                     "queue_capacity_multiplier": "f64|null; authored multiplier of the machine's effective runner-capacity budget",
+                    "queue_roles": "object|absent; queue fields that the prompt gave to each role, by role name: queue_capacity or queue_capacity_multiplier, priority, weight",
                     "role_grant": "FleetRoleGrantWire|absent; role this turn asked for while it ran: role, weight, how (at_once/handed_on/queued), bounded reason, and RFC 3339 requested_at/granted_at/ended_at"
                 },
                 "state": "lifecycle, liveness, connection health, freshness, status bucket, labels, lifecycle timestamps, workspace number, clan/tribe/tab identity, queue capacity and multiplier, capabilities, content metadata",

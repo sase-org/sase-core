@@ -1676,3 +1676,45 @@ fn typed_launch_refuses_a_role_on_a_proc() {
         item.code == "agent-directive-on-proc" && item.message.contains("%role")
     }));
 }
+
+#[test]
+fn typed_launch_keeps_role_lines_apart_and_rebuilds_them() {
+    let plan = plan_typed_launch_units(
+        "%q:10 %q(20, role=worker)\n%q(p=5, w=2, role=worker)\nDo work",
+        Some("auto"),
+        Some("sase"),
+    )
+    .unwrap();
+    let LaunchUnitPayloadWire::Agent(agent) = &plan.units[0].payload else {
+        panic!("expected agent payload");
+    };
+    assert_eq!(agent.queue_capacity, Some(10));
+    assert_eq!((agent.wait_priority, agent.queue_weight), (None, None));
+    assert_eq!(
+        serde_json::to_value(&agent.queue_roles).unwrap(),
+        serde_json::json!({
+            "worker": {"queue_capacity": 20, "priority": 5, "weight": 2.0}
+        })
+    );
+    assert_eq!(agent.prompt, "Do work");
+    let rebuilt = agent_unit_dispatch_prompt(agent);
+    for line in [
+        "%queue(capacity=10)",
+        "%queue(capacity=20, priority=5, weight=2, role=worker)",
+    ] {
+        assert!(rebuilt.lines().any(|item| item == line), "{rebuilt}");
+    }
+}
+
+#[test]
+fn typed_launch_refuses_a_role_line_on_a_proc() {
+    let diagnostics =
+        role_diagnostics("%q(5, role=worker)\n%proc(\"just check\")");
+    assert!(
+        diagnostics.iter().any(|item| {
+            item.code == "agent-directive-on-proc"
+                && item.message.contains("%queue(role=...)")
+        }),
+        "{diagnostics:?}"
+    );
+}

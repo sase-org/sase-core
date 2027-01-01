@@ -4,7 +4,7 @@ use crate::prelude::*;
 
 use crate::agent_holds::agent_hold_error_to_pyerr;
 
-use crate::json_bridge::{json_value_to_py, py_to_json_value};
+use crate::json_bridge::{json_value_to_py, py_to_json_value, serialize_to_py};
 
 use pyo3::wrap_pyfunction;
 use sase_core::agent_launch::{
@@ -471,15 +471,44 @@ pub(crate) fn py_collect_queue_fields<'py>(
 }
 
 #[pyfunction]
-#[pyo3(name = "format_queue_directive")]
+#[pyo3(name = "format_queue_directive", signature = (fields, role = None))]
 pub(crate) fn py_format_queue_directive(
     fields: &Bound<'_, PyAny>,
+    role: Option<&str>,
 ) -> PyResult<Option<String>> {
     let fields: QueueFieldsWire =
         serde_json::from_value(py_to_json_value(fields)?).map_err(|err| {
             PyValueError::new_err(format!("invalid queue fields: {err}"))
         })?;
-    Ok(core_format_queue_directive(&fields))
+    Ok(match role {
+        Some(role) => {
+            sase_core::queue_roles::format_queue_role_directive(role, &fields)
+        }
+        None => core_format_queue_directive(&fields),
+    })
+}
+
+/// Lay one turn's queue fields by role over those of the turn before it.
+///
+/// Both sides come from saved records, so a value that no launch could have
+/// written reads as omitted.
+#[pyfunction]
+#[pyo3(name = "merge_queue_roles")]
+pub(crate) fn py_merge_queue_roles(
+    py: Python<'_>,
+    inherited: &Bound<'_, PyAny>,
+    own: &Bound<'_, PyAny>,
+) -> PyResult<PyObject> {
+    let read = |roles: &Bound<'_, PyAny>| -> PyResult<_> {
+        Ok(sase_core::queue_roles::queue_roles_from_value(
+            &py_to_json_value(roles)?,
+        ))
+    };
+    let merged = sase_core::queue_roles::merge_queue_roles(
+        &read(inherited)?,
+        &read(own)?,
+    );
+    serialize_to_py(py, &merged)
 }
 
 #[pyfunction]
@@ -1247,6 +1276,7 @@ pub(crate) fn register_agent_launch(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(py_collect_queue_fields, m)?)?;
     m.add_function(wrap_pyfunction!(py_format_queue_directive, m)?)?;
+    m.add_function(wrap_pyfunction!(py_merge_queue_roles, m)?)?;
     m.add_function(wrap_pyfunction!(py_collect_hold_fields, m)?)?;
     m.add_function(wrap_pyfunction!(py_format_hold_directive, m)?)?;
     m.add_function(wrap_pyfunction!(py_hold_fields_to_selectors, m)?)?;
