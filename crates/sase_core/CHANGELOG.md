@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.1](https://github.com/sase-org/sase-core/compare/v0.50.0...v0.50.1) - 2027-01-02
+
+### Added
+
+- *(fleet)* send an agent's urgency level to other machines
+- *(config)* add the inherited layer and its approved list
+- *(project-tree)* build the project tree and its problems
+- *(editor)* read recipe steps like the planner and flag three mistakes
+- *(agent-scan)* carry a waiter's urgency level
+- *(onboarding)* name repo_type in the management step
+- *(status)* teach sase-core the CANCELED status and carry stop_reason
+- *(queue)* add urgency levels and profiles
+- *(bead)* add one log of a standing task's runs
+- *(bead)* store causes and the verdicts of reviewed runs
+- *(agent-scan)* carry a turn's role capacity to lists and fleet rows
+
+### Fixed
+
+- *(editor)* keep completion inside its alternation branch
+
 ## [0.50.0](https://github.com/sase-org/sase-core/compare/v0.49.0...v0.50.0) - 2027-01-01
 
 ### Added
