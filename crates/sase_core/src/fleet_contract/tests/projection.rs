@@ -1216,3 +1216,90 @@ fn projection_ignores_an_unusable_role_limit() {
         );
     }
 }
+
+#[test]
+fn projection_ships_the_urgency_level_and_omits_it_otherwise() {
+    let project = |meta: serde_json::Value, waiting: serde_json::Value| {
+        let mut record = record_running();
+        let saved = record.agent_meta.as_mut().unwrap();
+        saved.urgency_level = meta["level"].as_u64().map(|level| level as u32);
+        saved.urgency_source = meta["source"].as_str().map(str::to_string);
+        saved.agent_role = meta["role"].as_str().map(str::to_string);
+        saved.role_grant = meta["grant"].as_object().cloned();
+        record.waiting = (!waiting.is_null())
+            .then(|| serde_json::from_value(waiting).unwrap());
+        let summary = project_resolved_agent_summary(&projection_request(
+            logical('a', "worker"),
+            Some(exact('a', "worker", "run-1")),
+            1,
+            record,
+        ))
+        .unwrap();
+        let value = serde_json::to_value(&summary).unwrap();
+        let decoded: ResolvedAgentSummaryWire =
+            serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(decoded, summary);
+        value.get("urgency").cloned()
+    };
+    let shipped = |level: u32, typed: bool, sets_limit: bool, later: bool| {
+        Some(json!({
+            "level": level,
+            "typed": typed,
+            "sets_limit": sets_limit,
+            "later_turns": later,
+        }))
+    };
+    let none = json!(null);
+    assert_eq!(project(json!({"role": "worker"}), none.clone()), None);
+
+    let typed =
+        |role: &str| json!({"level": 2, "source": "typed", "role": role});
+    assert_eq!(
+        project(typed("worker"), none.clone()),
+        shipped(2, true, false, false)
+    );
+    assert_eq!(
+        project(json!({"level": 2}), none.clone()),
+        shipped(2, true, false, false)
+    );
+    assert_eq!(
+        project(typed("planner"), none.clone()),
+        shipped(2, true, false, true)
+    );
+    // A planner that borrows the worker role is still a planner.
+    for (ended_at, later) in
+        [(json!(null), true), (json!("2027-01-01T10:00:00Z"), false)]
+    {
+        let meta = json!({
+            "level": 2,
+            "role": "worker",
+            "grant": {
+                "role": "worker",
+                "how": "at_once",
+                "base_role": "planner",
+                "ended_at": ended_at,
+            },
+        });
+        assert_eq!(project(meta, none.clone()), shipped(2, true, false, later));
+    }
+    assert_eq!(
+        project(
+            json!({"level": 5, "source": "job", "role": "planner"}),
+            none.clone()
+        ),
+        shipped(5, false, false, false)
+    );
+    // The default level is known only from the queue marker.
+    let marker = json!({
+        "waiting_for": [],
+        "queue_capacity": 24,
+        "queue_capacity_explicit": true,
+        "urgency_level": 3,
+        "urgency_capacity": true,
+        "urgency_priority": true,
+    });
+    assert_eq!(
+        project(json!({"role": "worker"}), marker),
+        shipped(3, false, true, false)
+    );
+}

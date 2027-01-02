@@ -855,7 +855,7 @@ fn full_and_compact_scans_preserve_a_role_capacity_and_its_waiting_flag() {
 }
 
 #[test]
-fn full_and_compact_scans_preserve_a_waiters_urgency_level() {
+fn full_and_compact_scans_preserve_an_urgency_level() {
     let tmp = tempdir().unwrap();
     let projects = tmp.path().join("projects");
     for (ts, waiting) in [
@@ -874,7 +874,12 @@ fn full_and_compact_scans_preserve_a_waiters_urgency_level() {
         ),
     ] {
         let dir = artifact(&projects, ts);
-        write_json(&dir.join("agent_meta.json"), json!({"name": "a"}));
+        let meta = if waiting["urgency_level"] == 0 {
+            json!({"urgency_level": 2, "urgency_source": "job"})
+        } else {
+            json!({"urgency_level": "2", "urgency_source": 4})
+        };
+        write_json(&dir.join("agent_meta.json"), meta);
         write_json(&dir.join("waiting.json"), waiting);
     }
     let scan = scan_agent_artifacts(
@@ -884,6 +889,18 @@ fn full_and_compact_scans_preserve_a_waiters_urgency_level() {
     assert_eq!(scan.records.len(), 3);
     for record in &scan.records {
         let list = project_record_for_list_compact(record);
+        for meta in [
+            serde_json::to_value(&record.agent_meta).unwrap(),
+            serde_json::to_value(&list.meta).unwrap(),
+        ] {
+            if record.timestamp == "20270101130002" {
+                assert_eq!(meta["urgency_level"], 2);
+                assert_eq!(meta["urgency_source"], "job");
+            } else {
+                assert!(meta.get("urgency_level").is_none());
+                assert!(meta.get("urgency_source").is_none());
+            }
+        }
         for waiting in [
             serde_json::to_value(&record.waiting).unwrap(),
             serde_json::to_value(&list.waiting).unwrap(),

@@ -41,6 +41,7 @@ pub use preview::{
     preview_urgency_profile, UrgencyPreviewError, UrgencyPreviewRequestWire,
     UrgencyPreviewWire,
 };
+pub(crate) use role_weight::typed_level_covers_role;
 pub use role_weight::{
     merge_agent_role, resolve_turn_queue_weight, AgentRoleNameError,
     AgentRoleWire, TurnClaimActionWire, TurnQueueWeightError,

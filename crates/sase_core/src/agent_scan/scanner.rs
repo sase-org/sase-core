@@ -2663,8 +2663,16 @@ pub(super) fn agent_meta_from_object(
         agent_role: coerce_str(data.get("agent_role")),
         role_grant: coerce_object(data.get("role_grant")),
         queue_roles: coerce_object(data.get("queue_roles")),
+        urgency_level: coerce_urgency_level(data.get("urgency_level")),
+        urgency_source: coerce_str(data.get("urgency_source")),
         role_capacity: coerce_object(data.get("role_capacity")),
     }
+}
+
+fn coerce_urgency_level(value: Option<&Value>) -> Option<u32> {
+    value
+        .and_then(Value::as_u64)
+        .and_then(|level| u32::try_from(level).ok())
 }
 
 /// Read the core-owned autonomy record, tolerantly: a malformed record
@@ -3025,10 +3033,7 @@ fn waiting_marker_from_object(data: &Map<String, Value>) -> WaitingMarkerWire {
             .get("queue_capacity_from_role")
             .and_then(Value::as_bool)
             .unwrap_or_default(),
-        urgency_level: data
-            .get("urgency_level")
-            .and_then(Value::as_u64)
-            .and_then(|level| u32::try_from(level).ok()),
+        urgency_level: coerce_urgency_level(data.get("urgency_level")),
         urgency_capacity: data
             .get("urgency_capacity")
             .and_then(Value::as_bool)

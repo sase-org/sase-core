@@ -792,6 +792,7 @@ mod tests {
             queue_weight_error: None,
             role_grant: None,
             queue_roles: Default::default(),
+            urgency: None,
             current_instance: true,
             dismissable: false,
             needs_attention: false,

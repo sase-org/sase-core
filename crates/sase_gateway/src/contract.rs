@@ -1776,6 +1776,7 @@ pub fn fleet_api_v1_contract_snapshot() -> Value {
                     "queue_capacity_explicit": "bool; true when queue_capacity was explicitly authored",
                     "queue_capacity_multiplier": "f64|null; authored multiplier of the machine's effective runner-capacity budget",
                     "queue_roles": "object|absent; queue fields that the prompt gave to each role, by role name: queue_capacity or queue_capacity_multiplier, priority, weight",
+                    "urgency": "FleetUrgencyWire|absent; urgency level that the agent saved or waits under: level, typed (someone typed or picked it), sets_limit (it supplied the waiting turn's limit above), later_turns (this turn's own role is not covered)",
                     "role_grant": "FleetRoleGrantWire|absent; role this turn asked for while it ran: role, weight, how (at_once/handed_on/queued), bounded reason, and RFC 3339 requested_at/granted_at/ended_at"
                 },
                 "state": "lifecycle, liveness, connection health, freshness, status bucket, labels, lifecycle timestamps, workspace number, clan/tribe/tab identity, queue capacity and multiplier, capabilities, content metadata",

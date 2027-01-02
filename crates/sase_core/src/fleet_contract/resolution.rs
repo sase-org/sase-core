@@ -43,6 +43,7 @@ use super::status::FleetRowKindWire;
 use super::status::FleetStatusBucketWire;
 use super::status::ObservationFreshnessWire;
 use super::status::OwnerLivenessWire;
+use super::urgency::{fleet_urgency, FleetUrgencyWire};
 use super::validation::reject_secretish;
 use super::validation::trim_to_limit;
 use super::validation::validate_identifier;
@@ -219,6 +220,10 @@ pub struct ResolvedAgentSummaryWire {
     /// none, like `role_grant`.
     #[serde(default, skip_serializing_if = "QueueRolesWire::is_empty")]
     pub queue_roles: QueueRolesWire,
+    /// Urgency level that the agent saved or waits under. Omitted without one,
+    /// like `role_grant`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency: Option<FleetUrgencyWire>,
     pub current_instance: bool,
     pub dismissable: bool,
     pub needs_attention: bool,
@@ -358,6 +363,7 @@ pub fn project_resolved_agent_summary(
             .and_then(|value| value.queue_roles.as_ref())
             .map(fleet_queue_roles)
             .unwrap_or_default(),
+        urgency: fleet_urgency(&request.record),
         current_instance: facts.current_instance,
         dismissable: facts.dismissable,
         needs_attention: facts.needs_attention

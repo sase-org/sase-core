@@ -334,6 +334,10 @@ pub struct AgentArtifactListMetaWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_roles: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_level: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_capacity: Option<Map<String, Value>>,
 }
 

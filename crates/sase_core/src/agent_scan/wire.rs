@@ -846,6 +846,13 @@ pub struct AgentMetaWire {
     /// (`agent_meta.queue_roles`). Additive like `agent_role`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_roles: Option<Map<String, Value>>,
+    /// Urgency level saved for this agent's session
+    /// (`agent_meta.urgency_level`). Additive like `agent_role`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_level: Option<u32>,
+    /// Who set that level: `typed` or `job`. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_source: Option<String>,
     /// Capacity setting this turn took from its role
     /// (`agent_meta.role_capacity`): `role` plus `queue_capacity` or
     /// `queue_capacity_multiplier`. Kept apart from the `queue_capacity*`

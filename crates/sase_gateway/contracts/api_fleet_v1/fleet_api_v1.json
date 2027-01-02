@@ -652,6 +652,7 @@
         "started_at_unix": "f64|null; owner lifecycle start time, distinct from observation freshness",
         "stopped_at_unix": "f64|null; owner lifecycle stop time",
         "tribe": "string|null; owner-resolved agent tribe label",
+        "urgency": "FleetUrgencyWire|absent; urgency level that the agent saved or waits under: level, typed (someone typed or picked it), sets_limit (it supplied the waiting turn's limit above), later_turns (this turn's own role is not covered)",
         "workspace_num": "u32|null; owner workspace number"
       },
       "session": "normalized agent_session_role (root/member/monitor/gate/proc/historical_turn) plus optional parent_timestamp lineage, for viewer folding",

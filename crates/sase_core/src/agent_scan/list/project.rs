@@ -183,6 +183,8 @@ fn project_meta(
         agent_role: meta.agent_role.clone(),
         role_grant: meta.role_grant.clone(),
         queue_roles: meta.queue_roles.clone(),
+        urgency_level: meta.urgency_level,
+        urgency_source: meta.urgency_source.clone(),
         role_capacity: meta.role_capacity.clone(),
     }
 }

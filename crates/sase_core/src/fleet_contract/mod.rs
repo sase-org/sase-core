@@ -31,6 +31,7 @@ mod resolution;
 mod role_grant;
 mod snapshot;
 mod status;
+mod urgency;
 mod validation;
 
 #[cfg(test)]
@@ -160,6 +161,7 @@ pub use resolution::{
 };
 
 pub use role_grant::FleetRoleGrantWire;
+pub use urgency::FleetUrgencyWire;
 
 pub use snapshot::{
     fleet_count_revision, validate_fleet_authoritative_snapshot,

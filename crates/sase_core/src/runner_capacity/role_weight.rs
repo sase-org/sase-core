@@ -89,6 +89,12 @@ const WORKER_ROLE: &str = "worker";
 /// An agent with no role of its own.
 const DEFAULT_ROLE: &str = "default";
 
+/// Whether a typed level covers a turn of this role without saying that it
+/// applies to everyone. An absent role is an agent with no role of its own.
+pub(crate) fn typed_level_covers_role(role: Option<&str>) -> bool {
+    matches!(role.unwrap_or(DEFAULT_ROLE), WORKER_ROLE | DEFAULT_ROLE)
+}
+
 /// Who set the urgency level that covers a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,13 +150,13 @@ impl TurnUrgencyWire {
         };
         let source = self.source.unwrap_or(Typed);
         let own_role = if borrowed {
-            self.base_role.as_deref().unwrap_or(DEFAULT_ROLE)
+            self.base_role.as_deref()
         } else {
-            role
+            Some(role)
         };
         let covers = source == Job
             || level.applies_to == UrgencyAppliesToWire::Everyone
-            || matches!(own_role, WORKER_ROLE | DEFAULT_ROLE);
+            || typed_level_covers_role(own_role);
         covers.then_some((level, source))
     }
 }
