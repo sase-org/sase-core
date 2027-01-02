@@ -114,8 +114,13 @@ pub(crate) fn layer_label(layer: &ConfigLayerInputWire) -> String {
 }
 
 /// Layer kinds that may declare entities. Shared with AXE inventory origins.
-pub(crate) const ALLOWED_LAYER_KINDS: [&str; 5] =
-    ["builtin", "plugin", "user", "overlay", "local"];
+pub(crate) const ALLOWED_LAYER_KINDS: [&str; 6] =
+    ["builtin", "plugin", "user", "overlay", "inherited", "local"];
+
+/// A project's own layers. The service host never takes settings from them.
+fn is_project_layer(layer: &ConfigLayerInputWire) -> bool {
+    matches!(layer.kind.as_str(), "inherited" | "local")
+}
 
 /// Classify a layer kind into a declaring source. Shared with AXE inventory
 /// origins so service procs, routines, and jobs never diverge on origin
@@ -124,7 +129,7 @@ pub(crate) fn classify_source(layer_kind: &str) -> &'static str {
     match layer_kind {
         "builtin" => "builtin",
         "plugin" => "plugin",
-        "user" | "overlay" | "local" => "user",
+        "user" | "overlay" | "inherited" | "local" => "user",
         // Unknown kinds are rejected before composition reaches this point,
         // so this arm is unreachable in practice.
         _ => "user",
@@ -180,7 +185,7 @@ pub fn compose_service_config(
         let label = layer_label(layer);
 
         if let Some(error) = layer.error.as_deref() {
-            if layer.kind == "local" {
+            if is_project_layer(layer) {
                 diagnostics.push(ConfigDiagnosticWire {
                     severity: "warning".to_string(),
                     code: "service_config_layer_error".to_string(),
@@ -239,7 +244,7 @@ pub fn compose_service_config(
             continue;
         };
 
-        if layer.kind == "local" {
+        if is_project_layer(layer) {
             diagnostics.push(ConfigDiagnosticWire {
                 severity: "warning".to_string(),
                 code: "service_config_ignored_in_project_layer".to_string(),
@@ -1114,6 +1119,21 @@ mod tests {
         );
         assert_eq!(composition.diagnostics[0].severity, "warning");
         assert!(!composition.fatal);
+    }
+
+    #[test]
+    fn a_broken_inherited_layer_does_not_stop_the_host() {
+        let mut inherited = layer(
+            "inherited",
+            "inherited",
+            Some("/proj/sase/inherited.yml"),
+            serde_json::json!({}),
+        );
+        assert!(!compose(vec![inherited.clone()]).fatal);
+        inherited.error = Some("bad YAML".to_string());
+        let composition = compose(vec![inherited]);
+        assert!(!composition.fatal);
+        assert_eq!(composition.diagnostics[0].severity, "warning");
     }
 
     #[test]

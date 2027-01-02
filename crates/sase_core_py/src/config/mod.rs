@@ -680,6 +680,28 @@ fn py_normalize_macro_config_layer<'py>(
     json_value_to_py(py, &json)
 }
 
+/// Keep the settings of a decoded `sase/inherited.yml` that a repo may inherit.
+///
+/// *request* is an `InheritedConfigRequestWire`-shape dict: `document`.
+#[pyfunction]
+#[pyo3(name = "read_inherited_config")]
+fn py_read_inherited_config<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyDict>,
+) -> PyResult<PyObject> {
+    let value = py_to_json_value(request.as_any())?;
+    let req: sase_core::config::inherited::InheritedConfigRequestWire =
+        serde_json::from_value(value).map_err(|e| {
+            PyValueError::new_err(format!(
+                "request is not a valid inherited config request: {e}"
+            ))
+        })?;
+    serialize_to_py(
+        py,
+        &sase_core::config::inherited::read_inherited_config(&req),
+    )
+}
+
 /// Wire schema version for the local-command trust contract.
 #[pyfunction]
 #[pyo3(name = "local_command_trust_wire_schema_version")]
@@ -992,6 +1014,7 @@ pub(crate) fn register_config(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_config_plan_edit, m)?)?;
     m.add_function(wrap_pyfunction!(py_config_validate, m)?)?;
     m.add_function(wrap_pyfunction!(py_normalize_macro_config_layer, m)?)?;
+    m.add_function(wrap_pyfunction!(py_read_inherited_config, m)?)?;
     m.add_function(wrap_pyfunction!(
         py_local_command_trust_wire_schema_version,
         m

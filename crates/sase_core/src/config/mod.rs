@@ -16,6 +16,7 @@
 //! never silently diverge (see the parity tests).
 
 pub mod axe;
+pub mod inherited;
 pub mod macro_syntax;
 pub mod merge;
 pub mod plan;

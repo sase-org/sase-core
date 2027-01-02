@@ -8,6 +8,7 @@
 
 use serde_json::{Map, Value};
 
+use super::inherited::INHERITED_LAYER_KIND;
 use super::wire::{ConfigError, ConfigLayerInputWire, ListStrategy};
 
 /// Recursively merge `over` into `base`, returning a new map. Neither input
@@ -74,12 +75,13 @@ pub fn merge_layers(layers: &[ConfigLayerInputWire]) -> Value {
     canonicalize_value(&Value::Object(result))
 }
 
-/// Only roles put local settings below the user's base and machine overlays.
+/// Only roles put a project's settings, inherited or its own, below the user's
+/// base and machine overlays.
 /// The ordinary layer order still decides between layers of the same priority.
 pub(super) fn role_priority(layer: &ConfigLayerInputWire) -> u8 {
     match layer.kind.as_str() {
         "user" | "overlay" => 2,
-        "local" => 1,
+        "local" | INHERITED_LAYER_KIND => 1,
         _ => 0,
     }
 }
@@ -89,7 +91,7 @@ pub(super) fn apply_role_precedence(
     layers: &[ConfigLayerInputWire],
 ) {
     if !layers.iter().any(|layer| {
-        layer.kind == "local" && layer.value.get("roles").is_some()
+        role_priority(layer) == 1 && layer.value.get("roles").is_some()
     }) {
         return;
     }
@@ -210,6 +212,50 @@ mod tests {
                 "timezone":"Europe/London",
                 "roles":{"default":{"weight":1},"worker":{"capacity":"0.75x","weight":4,"description":null}}
             })
+        );
+    }
+
+    /// Merge `worker` settings from a built-in weight of 2 and these layers.
+    fn worker(layers: &[(&str, Value)]) -> Value {
+        let mut stack = vec![("builtin", json!({"weight": 2}))];
+        stack.extend(layers.iter().cloned());
+        let layers: Vec<ConfigLayerInputWire> = stack
+            .into_iter()
+            .map(|(kind, worker)| {
+                serde_json::from_value(json!({
+                    "name": kind, "kind": kind,
+                    "value": {"roles": {"worker": worker}},
+                }))
+                .unwrap()
+            })
+            .collect();
+        merge_layers(&layers)["roles"]["worker"].clone()
+    }
+
+    #[test]
+    fn inherited_roles_sit_between_the_defaults_and_the_repo() {
+        let inherited = ("inherited", json!({"weight": 4}));
+        assert_eq!(
+            worker(std::slice::from_ref(&inherited)),
+            json!({"weight": 4})
+        );
+        assert_eq!(
+            worker(&[inherited.clone(), ("local", json!({"weight": 3}))]),
+            json!({"weight": 3})
+        );
+        // The repo's own file has no `roles`, yet the user still wins.
+        assert_eq!(
+            worker(&[("user", json!({"weight": 1})), inherited.clone()]),
+            json!({"weight": 1})
+        );
+        assert_eq!(
+            worker(&[
+                ("user", json!({"weight": 1})),
+                ("overlay", json!({"weight": null})),
+                inherited,
+                ("local", json!({"weight": 3})),
+            ]),
+            json!({"weight": null})
         );
     }
 }

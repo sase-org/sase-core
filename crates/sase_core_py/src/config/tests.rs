@@ -1313,6 +1313,41 @@ fn macro_layer_normalize_binding_round_trips_python_dicts() {
 }
 
 #[test]
+fn read_inherited_config_binding_round_trips_wire_shapes() {
+    pyo3::prepare_freethreaded_python();
+    Python::with_gil(|py| {
+        let module = PyModule::new_bound(py, "sase_core_rs").unwrap();
+        sase_core_rs(py, &module).unwrap();
+        let request = json_value_to_py(
+            py,
+            &json!({"document": {
+                "parent": "gh:bugyi-life/dev",
+                "settings": {
+                    "roles": {"worker": {"weight": 4}},
+                    "commit_hooks": {"before": "sh"},
+                },
+            }}),
+        )
+        .unwrap();
+        let out = module
+            .getattr("read_inherited_config")
+            .unwrap()
+            .call1((request,))
+            .unwrap();
+        assert_eq!(
+            py_to_json_value(&out).unwrap(),
+            json!({
+                "settings": {"roles": {"worker": {"weight": 4}}},
+                "sources": {"roles.worker.weight": "dev"},
+                "ignored": [
+                    {"path": "commit_hooks", "reason": "not_inheritable"}
+                ],
+            })
+        );
+    });
+}
+
+#[test]
 fn local_command_trust_bindings_round_trip_wire_shapes() {
     pyo3::prepare_freethreaded_python();
     Python::with_gil(|py| {
