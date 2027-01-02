@@ -856,7 +856,8 @@ fn manage_step(
     } else if management_incomplete {
         "resume the recorded marker commit and push".to_string()
     } else {
-        "commit and push sase/sase.yml is_sase_managed".to_string()
+        "commit and push sase/sase.yml repo_type and is_sase_managed"
+            .to_string()
     };
     step(
         STEP_MANAGE,
