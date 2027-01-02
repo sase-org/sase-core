@@ -1275,6 +1275,14 @@ pub struct WaitingMarkerWire {
     pub queue_capacity_multiplier: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queue_capacity_from_role: bool,
+    /// The urgency level that this agent follows. Its limit and priority above
+    /// are then only the last ones, where the two flags say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_level: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgency_capacity: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgency_priority: bool,
     #[serde(default)]
     pub wait_priority: Option<i64>,
     #[serde(default)]

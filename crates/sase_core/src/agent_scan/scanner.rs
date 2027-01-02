@@ -3025,6 +3025,18 @@ fn waiting_marker_from_object(data: &Map<String, Value>) -> WaitingMarkerWire {
             .get("queue_capacity_from_role")
             .and_then(Value::as_bool)
             .unwrap_or_default(),
+        urgency_level: data
+            .get("urgency_level")
+            .and_then(Value::as_u64)
+            .and_then(|level| u32::try_from(level).ok()),
+        urgency_capacity: data
+            .get("urgency_capacity")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
+        urgency_priority: data
+            .get("urgency_priority")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
         wait_priority: coerce_int(data.get("wait_priority")),
         queue_weight,
         queue_weight_explicit: coerce_bool_truthy(

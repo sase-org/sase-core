@@ -855,6 +855,56 @@ fn full_and_compact_scans_preserve_a_role_capacity_and_its_waiting_flag() {
 }
 
 #[test]
+fn full_and_compact_scans_preserve_a_waiters_urgency_level() {
+    let tmp = tempdir().unwrap();
+    let projects = tmp.path().join("projects");
+    for (ts, waiting) in [
+        ("20270101130000", json!({"queue_capacity": 4})),
+        (
+            "20270101130001",
+            json!({"urgency_level": "2", "urgency_capacity": 1}),
+        ),
+        (
+            "20270101130002",
+            json!({
+                "urgency_level": 0,
+                "urgency_capacity": true,
+                "urgency_priority": true
+            }),
+        ),
+    ] {
+        let dir = artifact(&projects, ts);
+        write_json(&dir.join("agent_meta.json"), json!({"name": "a"}));
+        write_json(&dir.join("waiting.json"), waiting);
+    }
+    let scan = scan_agent_artifacts(
+        &projects,
+        AgentArtifactScanOptionsWire::default(),
+    );
+    assert_eq!(scan.records.len(), 3);
+    for record in &scan.records {
+        let list = project_record_for_list_compact(record);
+        for waiting in [
+            serde_json::to_value(&record.waiting).unwrap(),
+            serde_json::to_value(&list.waiting).unwrap(),
+        ] {
+            if record.timestamp == "20270101130002" {
+                assert_eq!(waiting["urgency_level"], 0);
+                assert_eq!(waiting["urgency_capacity"], true);
+                assert_eq!(waiting["urgency_priority"], true);
+            } else {
+                // Without a level, a record looks as it did before levels.
+                for key in
+                    ["urgency_level", "urgency_capacity", "urgency_priority"]
+                {
+                    assert!(waiting.get(key).is_none(), "{key}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn compact_projection_copies_escalation_lineage_from_agent_meta() {
     let tmp = tempdir().unwrap();
     let projects = tmp.path().join("projects");
