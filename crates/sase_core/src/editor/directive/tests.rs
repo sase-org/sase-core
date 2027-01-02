@@ -1425,3 +1425,137 @@ fn urgency_directive_takes_a_level_and_has_the_alias_u() {
         Some(DirectiveValueRole::NonNegativeInt)
     );
 }
+
+/// Split a case such as `%{«%m:op▮»|b}` into its text, the caret, and the
+/// byte range a completion replaces.
+fn marked_case(marked: &str) -> (String, usize, (usize, usize)) {
+    let marks = ['«', '»', '▮'];
+    let offset = |mark: char| {
+        marked[..marked.find(mark).unwrap()]
+            .replace(marks, "")
+            .len()
+    };
+    (
+        marked.replace(marks, ""),
+        offset('▮'),
+        (offset('«'), offset('»')),
+    )
+}
+
+fn context_at(text: &str, caret: usize) -> Option<CompletionContext> {
+    let document = DocumentSnapshot::new(text);
+    let position = document.byte_offset_to_position(caret).unwrap();
+    detect_directive_context_at_position(&document, position)
+}
+
+#[test]
+fn values_end_at_the_edge_of_their_branch() {
+    for (marked, directive) in [
+        ("%{%m:«op▮»|%m:sonnet}", "model"),
+        ("%{%m:«▮op»|%m:sonnet}", "model"),
+        ("%{%m:opus | %m:«so▮»}", "model"),
+        ("%{%m:opus|%m:«s▮o»} tail", "model"),
+        ("%{%m:«op▮»|%m:sonnet", "model"),
+        ("%{%m:opus|%m:«so▮»", "model"),
+        ("%(%m:«op▮»,%m:sonnet)", "model"),
+        ("%alt(%m:opus,%e:«hi▮»)", "effort"),
+        ("%{%m:opus@«hi▮»|b}", "effort"),
+        ("%{%m(«op▮»)|b}", "model"),
+        ("%{%m(«op▮»|%m:sonnet}", "model"),
+        ("%{%wait:a,«b▮»|c}", "wait"),
+        ("%{%m:«\"o▮p\"»|b}", "model"),
+        ("%{%m:«\"op▮»|%m:sonnet}", "model"),
+        ("%{%m:«'op▮» fix it | b}", "model"),
+        ("%{é🙂 %m:«op▮»|ü}", "model"),
+        ("%{a|%{%m:«op▮»|b}|c}", "model"),
+        ("%{%m:opus\n|%m:«so▮»}", "model"),
+        // A label stands before the directive.
+        ("%{fast=%m:«op▮» | b}", "model"),
+        ("%{a|fast=%m:«op▮»|b}", "model"),
+        ("%{fast = %e:«hi▮»}", "effort"),
+        // An alternation behind the caret keeps its text.
+        ("%m:«op▮»%{x | y}", "model"),
+        ("%m:«▮»%{opus | sonnet}", "model"),
+    ] {
+        let (text, caret, expected) = marked_case(marked);
+        let context = context_at(&text, caret)
+            .unwrap_or_else(|| panic!("no context for {marked}"));
+        let document = DocumentSnapshot::new(text.as_str());
+        assert_eq!(
+            context.directive_name.as_deref(),
+            Some(directive),
+            "{marked}"
+        );
+        assert_eq!(
+            Some(context.replacement_range),
+            document.byte_range_to_range(expected.0, expected.1),
+            "{marked}"
+        );
+    }
+}
+
+#[test]
+fn a_branch_of_a_directive_value_completes_that_value() {
+    for (marked, directive) in [
+        ("%m:%{opus | «▮»}", "model"),
+        ("%m:%{opus |«▮» }", "model"),
+        ("%m:%{«▮»}", "model"),
+        ("%m:%{«▮»", "model"),
+        ("%m:%{opus | «▮»", "model"),
+        ("%m:%{opus|«so▮»}", "model"),
+        ("%m:%{«o▮pus» | sonnet} Fix", "model"),
+        ("%m:%{opus|«@la▮»}", "model"),
+        ("%m:%(opus,«so▮»)", "model"),
+        ("%m:%alt(opus, «so▮»)", "model"),
+        ("%m(%{opus | «so▮»})", "model"),
+        ("%model:%{opus\n | «so▮»\n}", "model"),
+        ("%m:%{fast=«op▮» | b}", "model"),
+        ("%m:%{opus | %{«so▮» | c}}", "model"),
+        ("%{%m:%{opus|«so▮»}|b}", "model"),
+        ("%{fast=%m:%{opus|«so▮»}|b}", "model"),
+        ("%m:%{opus@«hi▮» | b}", "effort"),
+        ("%e:%{low | «▮»}", "effort"),
+        ("%effort:%{«hi▮»|low}", "effort"),
+    ] {
+        let (text, caret, expected) = marked_case(marked);
+        let context = context_at(&text, caret)
+            .unwrap_or_else(|| panic!("no context for {marked}"));
+        let document = DocumentSnapshot::new(text.as_str());
+        assert_eq!(
+            context.directive_name.as_deref(),
+            Some(directive),
+            "{marked}"
+        );
+        assert_eq!(
+            context.kind,
+            CompletionContextKind::DirectiveArgument,
+            "{marked}"
+        );
+        assert_eq!(
+            Some(context.replacement_range),
+            document.byte_range_to_range(expected.0, expected.1),
+            "{marked}"
+        );
+    }
+    for marked in [
+        "%{opus | ▮}",
+        "x%m:%{opus | ▮}",
+        "%m: %{opus | ▮}",
+        "%m:%{opus | sonnet}▮",
+        "%m:%{opus ▮| sonnet}",
+        "%m:%{opus fix▮ it}",
+        "%m:%{fa▮st=opus | b}",
+        "%m:%{opus | =la▮}",
+        "%m:claude/%{opus | ▮}",
+        "%wait:%{a | ▮}",
+        "%{%wait:a|b▮}",
+    ] {
+        let caret = marked.find('▮').unwrap();
+        let text = marked.replace('▮', "");
+        assert_eq!(context_at(&text, caret), None, "{marked}");
+    }
+    assert_eq!(
+        context_at("%m:%{%m:op|b}", 10).unwrap().directive_name,
+        Some("model".to_string())
+    );
+}

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::alternation::completion_window;
 use super::token::DocumentSnapshot;
 use super::wire::{
     CompletionCandidate, CompletionList, EditorPosition, EditorRange,
@@ -222,12 +223,19 @@ pub fn detect_placeholder_context_at_position(
     if prefix.contains('>') {
         return None;
     }
+    // A `<` in another branch of an alternation is not open here, and a `>`
+    // behind this branch does not close this one.
+    let window = completion_window(document.text(), cursor_byte);
+    if line_start + opening_in_line < window.start() {
+        return None;
+    }
 
     let after = line.get(cursor_in_line..)?;
     let closing_in_after = after
         .char_indices()
         .find(|(_, ch)| matches!(ch, '<' | '>'))
-        .and_then(|(index, ch)| (ch == '>').then_some(index));
+        .and_then(|(index, ch)| (ch == '>').then_some(index))
+        .filter(|index| cursor_byte + index <= window.end);
     let replacement_end = closing_in_after
         .map(|index| cursor_byte + index)
         .unwrap_or(cursor_byte);
@@ -681,6 +689,27 @@ mod tests {
             detect_placeholder_context_at_position(&document, cursor).unwrap();
         assert_eq!(context.replacement_range.end, cursor);
         assert!(context.append_closing_bracket);
+    }
+
+    #[test]
+    fn a_placeholder_stays_inside_its_alternation_branch() {
+        let (document, cursor) = marked_document("%{<al<CURSOR>pha>|b}");
+        let context =
+            detect_placeholder_context_at_position(&document, cursor).unwrap();
+        assert_eq!(context.replacement_range.end.character, 8);
+
+        // The `>` belongs to the next branch.
+        let (document, cursor) = marked_document("%{ a<b<CURSOR> | c>d }");
+        let context =
+            detect_placeholder_context_at_position(&document, cursor).unwrap();
+        assert_eq!(context.replacement_range.end, cursor);
+        assert!(context.append_closing_bracket);
+
+        // So does this `<`.
+        let (document, cursor) = marked_document("%{ x<y | %m:op<CURSOR> }");
+        assert!(
+            detect_placeholder_context_at_position(&document, cursor).is_none()
+        );
     }
 
     #[test]

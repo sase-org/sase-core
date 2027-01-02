@@ -1,4 +1,7 @@
-use super::super::alternation::{scan_alternations, AlternationFormWire};
+use super::super::alternation::{
+    alternation_branch_at, completion_window, AlternationBranch,
+    CompletionWindow,
+};
 use super::super::token::DocumentSnapshot;
 use super::super::wire::{
     CompletionContext, CompletionContextKind, DirectiveClauseContext,
@@ -28,8 +31,25 @@ pub fn detect_directive_context_at_position(
     })?;
     let cursor_in_line = cursor.checked_sub(line_start)?;
     let before = line.get(..cursor_in_line)?;
+    let window = completion_window(document.text(), cursor);
+    let fork_value = window.branch.and_then(|branch| {
+        fork_value_context(
+            document.text(),
+            line_start,
+            line_start + line.len(),
+            cursor,
+            branch,
+        )
+    });
+    let percent = directive_percent(document.text(), line_start, before)
+        .filter(|percent| {
+            !percent_is_outside_branch(line_start + percent, &window)
+        });
 
-    if let Some((start, token)) = directive_name_token(before) {
+    if let Some((start, token)) = percent
+        .filter(|_| fork_value.is_none())
+        .and_then(|percent| directive_name_token(before, percent))
+    {
         let byte_start = line_start + start;
         let range = document.byte_range_to_range(byte_start, cursor)?;
         return Some(CompletionContext {
@@ -52,7 +72,29 @@ pub fn detect_directive_context_at_position(
         });
     }
 
-    let target = directive_arg_context(line, cursor_in_line)?;
+    let target = match fork_value {
+        Some(target) => target,
+        None => {
+            let percent = percent?;
+            // The arguments of `%alt(` itself span every branch.
+            let is_own_marker = window.branch.is_some_and(|branch| {
+                branch.marker_start == line_start + percent
+            });
+            let line_end = if is_own_marker {
+                line.len()
+            } else {
+                window
+                    .branch_end(document.text())
+                    .saturating_sub(line_start)
+                    .min(line.len())
+            };
+            directive_arg_context(
+                line.get(..line_end)?,
+                cursor_in_line,
+                percent,
+            )?
+        }
+    };
     let mut directive_name = target.directive_name;
     let mut arg_start = target.arg_start;
     if directive_name == "model" {
@@ -68,7 +110,18 @@ pub fn detect_directive_context_at_position(
         }
     }
     let byte_start = line_start + arg_start;
-    let byte_end = line_start + target.arg_end;
+    // An alternation opening behind the caret is not part of the value that
+    // gets replaced, so completing `%m:op%{x | y}` keeps its branches.
+    let byte_end = (line_start + target.arg_end)
+        .min(window.end.max(cursor))
+        .max(byte_start);
+    // With the caret in the space before a value, as in `%m(▮ opus)`, a row
+    // goes in at the caret and that value stays.
+    let (byte_start, byte_end) = if byte_start > cursor {
+        (cursor, cursor)
+    } else {
+        (byte_start, byte_end)
+    };
     let range = document.byte_range_to_range(byte_start, byte_end)?;
     let token_range = document.byte_range_to_range(byte_start, cursor)?;
     let mut clause = target.clause;
@@ -98,32 +151,114 @@ pub fn detect_directive_context_at_position(
     })
 }
 
-/// Byte offset of the last `%` before the cursor when it can open a
-/// directive, so prose such as `50%` or `x%m:` never does.
-fn directive_percent(before: &str) -> Option<usize> {
+/// Byte offset in `before` of the last `%` before the cursor when it can open
+/// a directive, so prose such as `50%` or `x%m:` never does.
+///
+/// Launch trims each branch and spaces a leading directive, so a branch may
+/// open one right behind its separator or label (`%{%m:a|%m:b}`,
+/// `%(a,%m:b)`, `%{fast=%m:a}`).
+fn directive_percent(
+    text: &str,
+    line_start: usize,
+    before: &str,
+) -> Option<usize> {
     let percent = before.rfind('%')?;
     (directive_left_boundary(before, percent)
-        || starts_alternation_branch(&before[..percent]))
+        || opens_alternation_branch(text, line_start + percent))
     .then_some(percent)
 }
 
-/// Whether `head` ends at the separator of an alternation still open there.
-///
-/// Launch trims each branch and spaces a leading directive, so an unspaced
-/// branch (`%{%m:a|%m:b}`, `%(a,%m:b)`) is as valid as a spaced one.
-fn starts_alternation_branch(head: &str) -> bool {
-    let form = match head.as_bytes().last() {
-        Some(b'|') => AlternationFormWire::Brace,
-        Some(b',') => AlternationFormWire::Paren,
-        _ => return false,
-    };
-    scan_alternations(head)
-        .iter()
-        .any(|record| record.close.is_none() && record.form == form)
+fn opens_alternation_branch(text: &str, pos: usize) -> bool {
+    alternation_branch_at(text, pos)
+        .is_some_and(|branch| branch.value_start == pos)
 }
 
-fn directive_name_token(before: &str) -> Option<(usize, &str)> {
-    let start = directive_percent(before)?;
+/// Whether the directive at `percent` belongs to other text than the branch
+/// the caret is in, as `%wait:a` does in `%{%wait:a|b▮}`. The marker of the
+/// caret's own alternation does not count.
+fn percent_is_outside_branch(
+    percent: usize,
+    window: &CompletionWindow,
+) -> bool {
+    window.branch.is_some_and(|branch| {
+        percent < branch.start && percent != branch.marker_start
+    })
+}
+
+/// Completion target for a branch that is a whole `%model` or `%effort`
+/// value, as in `%m:%{opus | so▮}`.
+///
+/// Offsets in the result are relative to `line_start`.
+fn fork_value_context(
+    text: &str,
+    line_start: usize,
+    line_end: usize,
+    cursor: usize,
+    branch: AlternationBranch,
+) -> Option<DirectiveArgCompletionTarget> {
+    let metadata = fork_value_directive(text, branch.marker_start)?;
+    let (arg_start, arg_end) = if cursor < branch.value_start {
+        // Only whitespace may separate the caret from the value; otherwise it
+        // is in the branch's `name=` label.
+        if !text[cursor..branch.value_start].trim().is_empty() {
+            return None;
+        }
+        (cursor, cursor)
+    } else {
+        let value = text.get(branch.value_start..branch.end)?;
+        // A branch can also hold its own directive or a `=` model shortcut.
+        if value.starts_with(['%', '=']) {
+            return None;
+        }
+        let body = text.get(..branch.end.min(line_end))?;
+        let end = unterminated_body_end(body, branch.value_start, cursor);
+        if cursor > end {
+            return None;
+        }
+        (branch.value_start, end)
+    };
+    Some(DirectiveArgCompletionTarget {
+        directive_name: metadata.name,
+        arg_start: arg_start.checked_sub(line_start)?,
+        arg_end: arg_end.checked_sub(line_start)?,
+        kind: CompletionContextKind::DirectiveArgument,
+        selected_values: Vec::new(),
+        clause: DirectiveClauseContext {
+            syntax_form: DirectiveSyntaxForm::Colon,
+            clause_kind: DirectiveClauseKind::Positional,
+            active_keyword: None,
+            value_role: metadata.positional_role,
+            selected_keywords: Vec::new(),
+            clause_range: None,
+        },
+    })
+}
+
+/// The `%model` or `%effort` directive whose value starts at the alternation
+/// marker `marker`, looking through alternations nested directly in it.
+fn fork_value_directive(
+    text: &str,
+    mut marker: usize,
+) -> Option<&'static DirectiveMetadata> {
+    loop {
+        let head = &text[..marker];
+        if let Some(head) = head.strip_suffix([':', '(']) {
+            let name_start = head
+                .rfind(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')?;
+            let name = head[name_start..].strip_prefix('%')?;
+            let metadata = directive_metadata(name)?;
+            return (matches!(metadata.name, "model" | "effort")
+                && (directive_left_boundary(text, name_start)
+                    || opens_alternation_branch(text, name_start)))
+            .then_some(metadata);
+        }
+        let outer = alternation_branch_at(text, marker)
+            .filter(|outer| outer.value_start == marker)?;
+        marker = outer.marker_start;
+    }
+}
+
+fn directive_name_token(before: &str, start: usize) -> Option<(usize, &str)> {
     let token = &before[start..];
     if token == "%("
         || token == "%{"
@@ -148,9 +283,9 @@ struct DirectiveArgCompletionTarget {
 fn directive_arg_context(
     line: &str,
     cursor: usize,
+    percent: usize,
 ) -> Option<DirectiveArgCompletionTarget> {
     let before = line.get(..cursor)?;
-    let percent = directive_percent(before)?;
     let rest = &before[percent + 1..];
     let split = rest.find([':', '(', '{'])?;
     let name = &rest[..split];
@@ -181,7 +316,7 @@ fn colon_arg_context(
     if cursor < body_start {
         return None;
     }
-    let body_end = unterminated_body_end(line, body_start);
+    let body_end = unterminated_body_end(line, body_start, cursor);
     // Past the value, the caret belongs to whatever follows the directive.
     if cursor > body_end {
         return None;
@@ -228,8 +363,8 @@ fn parenthesized_arg_context(
         return None;
     }
     let body_start = open_idx + 1;
-    let body_end =
-        close.unwrap_or_else(|| unterminated_body_end(line, body_start));
+    let body_end = close
+        .unwrap_or_else(|| unterminated_body_end(line, body_start, cursor));
     comma_clause_context(
         line,
         cursor,
@@ -415,10 +550,19 @@ fn split_top_level_clauses(body: &str) -> Vec<(usize, usize)> {
 }
 
 /// Byte offset where an unterminated directive argument body ends.
-fn unterminated_body_end(line: &str, body_start: usize) -> usize {
+///
+/// `line` must already stop at the edge of the caret's alternation branch. A
+/// quote or text block with no end keeps the text typed so far as the value,
+/// and gives the rest of the line back at the next space after `cursor`.
+fn unterminated_body_end(
+    line: &str,
+    body_start: usize,
+    cursor: usize,
+) -> usize {
     let bytes = line.as_bytes();
     let mut index = body_start;
     let mut state = QuoteState::default();
+    let mut is_open = false;
     while index < bytes.len() {
         let consumed = state.consume(bytes, index);
         if consumed == 1
@@ -428,7 +572,17 @@ fn unterminated_body_end(line: &str, body_start: usize) -> usize {
         {
             return index;
         }
+        is_open = state.in_quotes()
+            || (consumed > 1
+                && index + consumed == bytes.len()
+                && !line.ends_with("]]"));
         index += consumed;
+    }
+    if is_open {
+        let from = cursor.max(body_start);
+        return line[from..]
+            .find(|ch: char| ch.is_ascii_whitespace())
+            .map_or(line.len(), |offset| from + offset);
     }
     bytes.len()
 }

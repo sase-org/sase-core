@@ -23,6 +23,7 @@ use crate::agent_launch::{
     alt_directive_starts, find_matching_delimiter, split_top_level_arg_ranges,
     top_level_eq_offset, AltDelimiter,
 };
+use crate::macro_text_block::find_text_block_close_for_args_bytes;
 
 use super::exclusion::{
     excluded_literal_and_definition_ranges, position_in_ranges,
@@ -201,6 +202,177 @@ pub(crate) fn alternation_branch_values(
         .collect()
 }
 
+/// One branch of an alternation, as a completion inside it sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AlternationBranch {
+    /// Byte offset of the alternation's `%` marker.
+    pub(crate) marker_start: usize,
+    /// Byte offset just past the opener or separator before the branch.
+    pub(crate) start: usize,
+    /// Byte offset of the separator or close delimiter after the branch.
+    pub(crate) end: usize,
+    /// First byte of the branch's value, past any `name=` label and the
+    /// whitespace around it; `end` when the value is blank.
+    pub(crate) value_start: usize,
+}
+
+/// The text a completion at one caret may replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompletionWindow {
+    /// The innermost branch around the caret.
+    pub(crate) branch: Option<AlternationBranch>,
+    /// The end of that branch, or the next alternation opener at or after
+    /// the caret when it comes first. The end of the text without either.
+    pub(crate) end: usize,
+}
+
+impl CompletionWindow {
+    /// Start of the branch, or of the text outside every alternation.
+    pub(crate) fn start(&self) -> usize {
+        self.branch.map_or(0, |branch| branch.start)
+    }
+
+    /// End of the branch, or of `text` outside every alternation.
+    pub(crate) fn branch_end(&self, text: &str) -> usize {
+        self.branch.map_or(text.len(), |branch| branch.end)
+    }
+}
+
+/// Find the window for a completion with its caret at byte offset `pos`.
+pub(crate) fn completion_window(text: &str, pos: usize) -> CompletionWindow {
+    let records = scan_if_present(text);
+    let branch = innermost_branch(text, &records, pos);
+    let end = records
+        .iter()
+        .map(|record| record.marker_start)
+        .filter(|marker| *marker >= pos)
+        .chain(branch.map(|branch| branch.end))
+        .min()
+        .unwrap_or(text.len());
+    CompletionWindow { branch, end }
+}
+
+/// The innermost alternation branch that holds byte offset `pos`.
+///
+/// Both edges count as inside. An unclosed alternation reaches to the end of
+/// its opener's line, because that is what one looks like while it is typed.
+pub(crate) fn alternation_branch_at(
+    text: &str,
+    pos: usize,
+) -> Option<AlternationBranch> {
+    innermost_branch(text, &scan_if_present(text), pos)
+}
+
+/// [`scan_alternations`], skipping its zone scan when `text` has no opener.
+fn scan_if_present(text: &str) -> Vec<AlternationScanWire> {
+    if alt_directive_starts(text).is_empty() {
+        return Vec::new();
+    }
+    scan_alternations(text)
+}
+
+fn innermost_branch(
+    text: &str,
+    records: &[AlternationScanWire],
+    pos: usize,
+) -> Option<AlternationBranch> {
+    records
+        .iter()
+        .rev()
+        .find_map(|record| branch_of_record(text, record, pos))
+}
+
+/// The branch of `record` that holds `pos`.
+///
+/// For finished text this splits exactly like launch. Text still being typed
+/// may hold a quote or bracket with no partner; launch lets one hide every
+/// later separator, but here it hides nothing, so that completing the value
+/// it sits in cannot swallow the branches behind it.
+fn branch_of_record(
+    text: &str,
+    record: &AlternationScanWire,
+    pos: usize,
+) -> Option<AlternationBranch> {
+    let limit = record.close.unwrap_or_else(|| {
+        text[record.opener_end..]
+            .find('\n')
+            .map_or(text.len(), |offset| record.opener_end + offset)
+    });
+    if pos < record.opener_end || pos > limit {
+        return None;
+    }
+    let (separator, close) = match record.form {
+        AlternationFormWire::Brace => ('|', '}'),
+        AlternationFormWire::Paren => (',', ')'),
+    };
+    let scanned = &text[..limit];
+    let mut start = record.opener_end;
+    let mut end = limit;
+    let mut idx = record.opener_end;
+    while let Some(ch) = scanned[idx..].chars().next() {
+        if let Some(hidden_end) = hidden_span_end(scanned, idx, ch) {
+            idx = hidden_end;
+            continue;
+        }
+        if ch == separator || ch == close {
+            if idx >= pos {
+                end = idx;
+                break;
+            }
+            if ch == close {
+                // Only an unclosed record gets here: an unpaired quote hid
+                // this delimiter from launch, but the fork ends at it.
+                return None;
+            }
+            start = idx + ch.len_utf8();
+        }
+        idx += ch.len_utf8();
+    }
+    Some(AlternationBranch {
+        marker_start: record.marker_start,
+        start,
+        end,
+        value_start: branch_value_start(text, start, end),
+    })
+}
+
+/// One past the quoted, bracketed, or `[[...]]` span opening at `idx`, or
+/// `None` when nothing opens there or its partner is missing.
+fn hidden_span_end(text: &str, idx: usize, ch: char) -> Option<usize> {
+    if text[idx..].starts_with("[[") {
+        return find_text_block_close_for_args_bytes(
+            text.as_bytes(),
+            idx,
+            text.len(),
+        )
+        .map(|close| close + 2);
+    }
+    let closer = match ch {
+        '`' | '"' => {
+            return text[idx + 1..].find(ch).map(|offset| idx + offset + 2)
+        }
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        _ => return None,
+    };
+    find_matching_delimiter(text, idx, ch, closer).map(|close| close + 1)
+}
+
+fn branch_value_start(text: &str, start: usize, end: usize) -> usize {
+    let skip_whitespace = |from: usize| {
+        let rest = &text[from..end];
+        from + rest.len() - rest.trim_start().len()
+    };
+    let content = skip_whitespace(start);
+    match top_level_eq_offset(&text[content..end]) {
+        Some(eq) if !text[content..content + eq].trim().is_empty() => {
+            skip_whitespace(content + eq + 1)
+        }
+        _ => content,
+    }
+}
+
 /// Byte ranges covering each closed alternation directive in `text`.
 ///
 /// A range starts at the `%` marker and ends one past the matching close
@@ -291,6 +463,80 @@ mod tests {
         let text = "%{%m:opus | %m:sonnet} Use =la";
         assert!(position_in_alternation(text, 3));
         assert!(!position_in_alternation(text, 24));
+    }
+
+    #[test]
+    fn finds_the_innermost_branch_around_a_caret() {
+        // `«` and `»` mark the expected branch, `▮` the caret.
+        for marked in [
+            "%{«%m:op▮»|%m:sonnet}",
+            "%{%m:opus|«▮%m:sonnet»}",
+            "%{%m:opus|«%m:sonnet▮»} x",
+            "%(«a▮», b)",
+            "%alt(a,« b▮»)",
+            "%{a | %{b |« c▮ »} | d}",
+            "%{«a %{b | c} d▮ »| e}",
+            "%{« \"x▮ | y\" »| c}",
+            "%{« foo(a | ▮b) »| c}",
+            "%{« don't▮ »| c}",
+            "%{« é🙂▮ »| c}",
+            "%{« a\n b▮\n»| c\n}",
+            // Unclosed: the next separator or the end of the line.
+            "%{«a▮ »| b",
+            "%{a |« b▮»\nnext | line",
+            "%{a | %{b |« c▮»\n",
+            // A quote or bracket with no partner hides nothing.
+            "%{«%m:\"op▮»|%m:sonnet}",
+            "%{«%m(op▮ »| %m:sonnet}",
+            "%{5\" tall |« b▮»} now",
+        ] {
+            let text = marked.replace(['«', '»', '▮'], "");
+            let offset = |mark: char| {
+                marked[..marked.find(mark).unwrap()]
+                    .replace(['«', '»', '▮'], "")
+                    .len()
+            };
+            let branch = alternation_branch_at(&text, offset('▮'))
+                .unwrap_or_else(|| panic!("no branch in {marked}"));
+            assert_eq!(
+                (branch.start, branch.end),
+                (offset('«'), offset('»')),
+                "{marked}"
+            );
+        }
+        for marked in [
+            "▮%{a | b}",
+            "%▮{a | b}",
+            "%{a | b}▮",
+            "`%{a▮ | b}`",
+            "%{a\n▮b",
+            "%{5\" tall} and ▮",
+            "no fork▮",
+        ] {
+            let text = marked.replace('▮', "");
+            let caret = marked.find('▮').unwrap();
+            assert_eq!(alternation_branch_at(&text, caret), None, "{marked}");
+        }
+    }
+
+    #[test]
+    fn a_branch_value_starts_past_its_label() {
+        for (text, value) in [
+            ("%{fast=%m:opus | b}", "%m:opus"),
+            ("%{ fast = %m:opus | b}", "%m:opus"),
+            ("%{fast==la | b}", "=la"),
+            ("%{==gpt | b}", "==gpt"),
+            ("%{ f(a=b) | b}", "f(a=b)"),
+        ] {
+            let branch = alternation_branch_at(text, 2).unwrap();
+            assert_eq!(
+                text[branch.value_start..branch.end].trim_end(),
+                value,
+                "{text}"
+            );
+        }
+        let blank = alternation_branch_at("%{a |  }", 6).unwrap();
+        assert_eq!((blank.start, blank.value_start, blank.end), (5, 7, 7));
     }
 
     #[test]

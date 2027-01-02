@@ -1110,3 +1110,35 @@ fn vcs_project_edits_never_overlap() {
         accept_sase_via_builder(marked);
     }
 }
+
+#[test]
+fn a_vcs_ref_ends_at_the_edge_of_its_alternation_branch() {
+    let names = ["gh".to_string()];
+    for (marked, replaced) in [
+        ("%{ #gh:sa▮|b }", "sa"),
+        ("%{#gh:sa▮|b}", "sa"),
+        ("%{a|#gh:sa▮}", "sa"),
+        ("%{ #gh:sase-org/co▮|b }", "sase-org/co"),
+        ("%{a|#gh:sase-org/co▮} now", "sase-org/co"),
+        ("#gh:sase-org/co▮%{x | y}", "sase-org/co"),
+    ] {
+        let caret = marked.find('▮').unwrap();
+        let text = marked.replace('▮', "");
+        let document = DocumentSnapshot::new(text.as_str());
+        let position = document.byte_offset_to_position(caret).unwrap();
+        let context =
+            detect_vcs_repo_context_at_position(&document, position, &names)
+                .or_else(|| {
+                    detect_vcs_ref_context_at_position(
+                        &document, position, &names,
+                    )
+                })
+                .unwrap_or_else(|| panic!("no context for {marked}"));
+        let start = text.rfind(replaced).unwrap();
+        assert_eq!(
+            Some(context.replacement_range),
+            document.byte_range_to_range(start, start + replaced.len()),
+            "{marked}"
+        );
+    }
+}

@@ -13,7 +13,9 @@ use crate::project_tag::{
 use super::accept_mode::{
     CompletionAcceptModeWire, CompletionAcceptStatusWire,
 };
-use super::alternation::{position_in_alternation, scan_alternations};
+use super::alternation::{
+    alternation_branch_at, completion_window, CompletionWindow,
+};
 use super::directive::detect_directive_context_at_position;
 use super::exclusion::{
     excluded_literal_and_definition_ranges, position_in_ranges,
@@ -247,71 +249,69 @@ pub fn model_shortcut_edit_with_mode(
     } else {
         model_directive_replacement(&value)
     };
-    let trigger = (
-        detected.start,
-        clamp_trigger_end(text, detected.start, detected.end),
-    );
-    let planned =
-        if in_model_value || position_in_alternation(text, detected.start) {
-            None
-        } else {
-            let segment = segment_containing(text, detected.start);
-            let addition = match mode {
-                CompletionAcceptModeWire::Replace => ModelAddition::NoModel,
-                CompletionAcceptModeWire::Add => plan_model_addition(
-                    text,
-                    segment,
-                    (detected.start, detected.end),
-                    &value,
-                    |left, right| names_same_model(entries, left, right),
-                ),
-            };
-            match addition {
-                ModelAddition::NoModel => plan_segment_model_accept(
-                    text,
-                    &document,
-                    &detected,
-                    trigger,
-                    segment,
-                    &replacement,
-                ),
-                ModelAddition::Rewrite {
-                    start,
-                    end,
-                    new_text,
-                } => Some(plan_destination_accept(
-                    text,
-                    &document,
-                    trigger,
-                    (start, end),
-                    &new_text,
-                    &[],
-                )?),
-                ModelAddition::AlreadyPresent => {
-                    let (start, end) =
-                        trigger_strip_region(text, trigger.0, trigger.1);
-                    return Some(unapplied_edit(
-                        detected.wire.kind,
-                        CompletionAcceptStatusWire::AlreadyPresent,
-                        format!("{value} is already included"),
-                        value,
-                        document.byte_range_to_range(start, end)?,
-                    ));
-                }
-                ModelAddition::Refused { reason } => {
-                    return Some(unapplied_edit(
-                        detected.wire.kind,
-                        CompletionAcceptStatusWire::Refused,
-                        reason,
-                        value,
-                        EditorRange {
-                            start: position,
-                            end: position,
-                        },
-                    ));
-                }
-            }
+    let trigger = (detected.start, detected.end);
+    let planned = if in_model_value
+        || alternation_branch_at(text, detected.start).is_some()
+    {
+        None
+    } else {
+        let segment = segment_containing(text, detected.start);
+        let addition = match mode {
+            CompletionAcceptModeWire::Replace => ModelAddition::NoModel,
+            CompletionAcceptModeWire::Add => plan_model_addition(
+                text,
+                segment,
+                (detected.start, detected.end),
+                &value,
+                |left, right| names_same_model(entries, left, right),
+            ),
         };
+        match addition {
+            ModelAddition::NoModel => plan_segment_model_accept(
+                text,
+                &document,
+                &detected,
+                trigger,
+                segment,
+                &replacement,
+            ),
+            ModelAddition::Rewrite {
+                start,
+                end,
+                new_text,
+            } => Some(plan_destination_accept(
+                text,
+                &document,
+                trigger,
+                (start, end),
+                &new_text,
+                &[],
+            )?),
+            ModelAddition::AlreadyPresent => {
+                let (start, end) =
+                    trigger_strip_region(text, trigger.0, trigger.1);
+                return Some(unapplied_edit(
+                    detected.wire.kind,
+                    CompletionAcceptStatusWire::AlreadyPresent,
+                    format!("{value} is already included"),
+                    value,
+                    document.byte_range_to_range(start, end)?,
+                ));
+            }
+            ModelAddition::Refused { reason } => {
+                return Some(unapplied_edit(
+                    detected.wire.kind,
+                    CompletionAcceptStatusWire::Refused,
+                    reason,
+                    value,
+                    EditorRange {
+                        start: position,
+                        end: position,
+                    },
+                ));
+            }
+        }
+    };
     if let Some(planned) = planned {
         return Some(ModelShortcutEditWire {
             schema_version: MODEL_SHORTCUT_WIRE_SCHEMA_VERSION,
@@ -462,28 +462,6 @@ struct PlannedSegmentAccept {
     additional: Vec<EditorTextEdit>,
     destination_text: String,
     caret: EditorPosition,
-}
-
-/// Clamp the trigger token's edit end so a token glued to alternation syntax
-/// never deletes it: neither the body it opens (`=la%{x | y}`) nor the
-/// separator or close of the branch it sits in (`%{opus | =la}`). Those are
-/// all ASCII, so the clamped offset stays a character boundary.
-fn clamp_trigger_end(text: &str, start: usize, end: usize) -> usize {
-    scan_alternations(text)
-        .into_iter()
-        .filter_map(|record| record.close.map(|close| (record, close)))
-        .flat_map(|(record, close)| {
-            let encloses = record.opener_end <= start && start < close;
-            let branch_ends = record
-                .separators
-                .into_iter()
-                .chain([close])
-                .filter(move |_| encloses);
-            branch_ends.chain([record.marker_start]).collect::<Vec<_>>()
-        })
-        .filter(|boundary| start < *boundary && *boundary < end)
-        .min()
-        .unwrap_or(end)
 }
 
 /// Plan the segment-scoped acceptance for a validated shortcut value.
@@ -702,13 +680,15 @@ fn detect_model_shortcut_in_document(
     if cursor > text.len() || !text.is_char_boundary(cursor) {
         return None;
     }
-    let (start, end) = whitespace_token_bounds(text, cursor)?;
+    let window = completion_window(text, cursor);
+    let (start, end) = shortcut_token_bounds(text, cursor, &window)?;
     let token = text.get(start..end)?;
     let leading_markers =
         leading_ascii_marker_count(token, MODEL_SHORTCUT_MARKER);
     if leading_markers == 0
-        || !shortcut_left_boundary(text, start)
-        || excluded_position(document, position, start)
+        || !(shortcut_left_boundary(text, start)
+            || opens_branch(&window, start))
+        || excluded_position(document, position, start, &window)
     {
         return None;
     }
@@ -870,6 +850,35 @@ fn apply_replacement_preview(
     Some((preview, edit_text, edit_end, caret_after_edit))
 }
 
+/// Bounds of the whitespace-separated token at `cursor`, kept inside its
+/// alternation branch: `=la` in `%{opus|=la}`, `%{fast==la | b}`, and
+/// `=la%{x | y}`.
+fn shortcut_token_bounds(
+    text: &str,
+    cursor: usize,
+    window: &CompletionWindow,
+) -> Option<(usize, usize)> {
+    let (mut start, end) = whitespace_token_bounds(text, cursor)?;
+    if let Some(branch) = window.branch {
+        let starts_shortcut = start >= branch.start
+            && text[start..].starts_with(char::from(MODEL_SHORTCUT_MARKER));
+        if !starts_shortcut
+            && start < branch.value_start
+            && branch.value_start <= cursor
+        {
+            start = branch.value_start;
+        }
+    }
+    Some((start, end.min(window.end)))
+}
+
+/// Whether `start` is the front of the value of the caret's own branch.
+fn opens_branch(window: &CompletionWindow, start: usize) -> bool {
+    window
+        .branch
+        .is_some_and(|branch| branch.value_start == start)
+}
+
 fn whitespace_token_bounds(
     text: &str,
     cursor: usize,
@@ -904,6 +913,7 @@ fn excluded_position(
     document: &DocumentSnapshot,
     position: EditorPosition,
     trigger_start: usize,
+    window: &CompletionWindow,
 ) -> bool {
     if position_in_ranges(
         trigger_start,
@@ -912,7 +922,8 @@ fn excluded_position(
         return true;
     }
     detect_placeholder_context_at_position(document, position).is_some()
-        || directive_value_covers_trigger(document, position)
+        || (!opens_branch(window, trigger_start)
+            && directive_value_covers_trigger(document, position))
 }
 
 /// Whether the cursor sits inside a directive value token.
@@ -2075,5 +2086,46 @@ mod tests {
             apply_all("Use =la(%{x | y})", &planned),
             "Use %m:@large %{x | y})"
         );
+    }
+
+    #[test]
+    fn shortcuts_complete_in_every_kind_of_branch() {
+        for (marked, selected, expected) in [
+            ("%{opus|=la▮|x}", "@large", "%{opus|%m:@large|x}"),
+            ("%{=la▮|%m:opus}", "@large", "%{%m:@large|%m:opus}"),
+            ("%{=▮la|%m:opus}", "@large", "%{%m:@large|%m:opus}"),
+            ("%{fast==la▮|b}", "@large", "%{fast=%m:@large|b}"),
+            ("%{ fast==la▮ | b}", "@large", "%{ fast=%m:@large | b}"),
+            ("%{fast===gp▮|b}", "gpt-5.6-sol", "%{fast=%m:gpt-5.6-sol|b}"),
+            (
+                "%{fast ==gp▮ | b}",
+                "gpt-5.6-sol",
+                "%{fast %m:gpt-5.6-sol | b}",
+            ),
+            ("%m:%{opus|=la▮}", "@large", "%m:%{opus|@large}"),
+            ("%m:%{=la▮|opus} Fix", "@large", "%m:%{@large|opus} Fix"),
+            (
+                "%m:%{fast==la▮ | opus}",
+                "@large",
+                "%m:%{fast=@large | opus}",
+            ),
+            ("%(%m:a,=la▮,b)", "@large", "%(%m:a,%m:@large,b)"),
+            ("%alt(=la▮, b)", "@large", "%alt(%m:@large, b)"),
+            ("%{é🙂|=la▮|ü}", "@large", "%{é🙂|%m:@large|ü}"),
+            ("%{a|%{=la▮|b}|c}", "@large", "%{a|%{%m:@large|b}|c}"),
+            // Still being typed: no close yet, and no branch may be lost.
+            ("%{%m:opus | =la▮", "@large", "%{%m:opus | %m:@large "),
+            ("%{=la▮|%m:opus", "@large", "%{%m:@large|%m:opus"),
+        ] {
+            let caret = marked.find('▮').unwrap();
+            let character = marked[..caret].encode_utf16().count() as u32;
+            let text = marked.replace('▮', "");
+            let planned = accept(&text, 0, character, selected);
+            assert_eq!(apply_all(&text, &planned), expected, "{marked}");
+        }
+        // The label itself is not a shortcut, and neither is `name=la`.
+        for (text, character) in [("%{fast=la | b}", 9), ("%{a|b}=la", 9)] {
+            assert_eq!(model_shortcut_context(text, pos(0, character)), None);
+        }
     }
 }

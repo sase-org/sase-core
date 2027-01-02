@@ -1,6 +1,7 @@
 //! `vcs:` repository, ref, and project completions, including trigger
 //! detection and selection application.
 
+use crate::editor::alternation::completion_window;
 use crate::editor::token::{vcs_project_trigger_token, DocumentSnapshot};
 use crate::editor::wire::{
     CompletionCandidate, CompletionContext, CompletionContextKind,
@@ -128,6 +129,13 @@ pub fn detect_vcs_repo_context_at_position(
         }
         start = prev;
     }
+    // A ref sits in one alternation branch, at the front of its value.
+    let window = completion_window(text, cursor);
+    if let Some(branch) = window.branch {
+        if start < branch.start && branch.value_start <= cursor {
+            start = branch.value_start;
+        }
+    }
 
     if start >= text.len() || text.get(start..start + 1) != Some("#") {
         return None;
@@ -154,7 +162,8 @@ pub fn detect_vcs_repo_context_at_position(
         return None;
     }
 
-    let (ref_end, token_end) = find_vcs_repo_ref_end(text, cursor, separator)?;
+    let (ref_end, token_end) =
+        find_vcs_repo_ref_end(&text[..window.end], cursor, separator)?;
     if cursor > ref_end {
         return None;
     }
@@ -442,6 +451,13 @@ pub fn detect_vcs_ref_context_at_position(
         }
         start = prev;
     }
+    // A ref sits in one alternation branch, at the front of its value.
+    let window = completion_window(text, cursor);
+    if let Some(branch) = window.branch {
+        if start < branch.start && branch.value_start <= cursor {
+            start = branch.value_start;
+        }
+    }
 
     if start >= text.len() || text.get(start..start + 1) != Some("#") {
         return None;
@@ -469,7 +485,8 @@ pub fn detect_vcs_ref_context_at_position(
         return None;
     }
 
-    let (ref_end, token_end) = find_vcs_repo_ref_end(text, cursor, separator)?;
+    let (ref_end, token_end) =
+        find_vcs_repo_ref_end(&text[..window.end], cursor, separator)?;
     if cursor > ref_end {
         return None;
     }

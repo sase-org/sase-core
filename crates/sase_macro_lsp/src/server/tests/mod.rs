@@ -5,6 +5,7 @@ mod choice_completion;
 mod choice_diagnostics;
 mod completion;
 mod documents;
+mod fork_completion;
 mod jinja;
 mod macro_lsp;
 mod model_completion;

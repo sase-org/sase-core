@@ -6,6 +6,7 @@ use super::vcs_candidates::{
     detect_vcs_project_context_at_position, detect_vcs_ref_context_at_position,
     detect_vcs_repo_context_at_position,
 };
+use crate::editor::alternation::completion_window;
 use crate::editor::directive::detect_directive_context_at_position;
 use crate::editor::macro_args::{
     find_top_level_equal, top_level_commas_for_args,
@@ -169,9 +170,21 @@ fn detect_macro_arg_completion_at_position(
     let cursor = document.position_to_byte_offset(position)?;
     let text = document.text();
     let prefix = text.get(..cursor)?;
+    // A call's arguments end where the alternation branch around them does,
+    // and the value being completed also ends where another one opens.
+    let window = completion_window(text, cursor);
+    let branch_text = text.get(..window.branch_end(text))?;
+    let within_window = |mut target: MacroArgCompletionTarget| {
+        target.token_end =
+            target.token_end.min(window.end).max(target.token_start);
+        target
+    };
     let captures = macro_ref_re().captures_iter(prefix);
     for caps in captures {
         let whole = caps.get(0)?;
+        if caps.name("marker")?.start() < window.start() {
+            continue;
+        }
         let name = caps.name("name")?.as_str().replace("__", "/");
         let entry = entries.iter().find(|entry| entry.name == name)?;
         if entry.inputs.is_empty() {
@@ -180,14 +193,24 @@ fn detect_macro_arg_completion_at_position(
         let base_end = whole.end();
         let suffix = text.get(base_end..cursor)?;
         if suffix.starts_with(':') {
-            let target =
-                colon_arg_context(entry, text, base_end, cursor, suffix)?;
-            return arg_context(document, cursor, entry, target);
+            let target = colon_arg_context(
+                entry,
+                branch_text,
+                base_end,
+                cursor,
+                suffix,
+            )?;
+            return arg_context(document, cursor, entry, within_window(target));
         }
         if suffix.starts_with('(') {
-            let target =
-                paren_arg_context(entry, text, base_end, cursor, suffix)?;
-            return arg_context(document, cursor, entry, target);
+            let target = paren_arg_context(
+                entry,
+                branch_text,
+                base_end,
+                cursor,
+                suffix,
+            )?;
+            return arg_context(document, cursor, entry, within_window(target));
         }
     }
     None

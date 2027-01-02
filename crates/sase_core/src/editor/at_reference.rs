@@ -6,10 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{prompt_literal_zone_ranges, scan_artifact_refs};
 
+use super::alternation::completion_window;
 use super::fuzzy::{
     compare_fuzzy_prepared, compare_prepared_text, fuzzy_match_prepared,
     FuzzyQuery, FuzzyText,
 };
+use super::model_choice::position_in_model_value;
 use super::token::DocumentSnapshot;
 use super::wire::EditorPosition;
 use super::{compare_fuzzy, fuzzy_match, FuzzyMatch};
@@ -192,6 +194,8 @@ pub fn detect_at_reference_context(
     let text = document.text();
     let cursor = document.position_to_byte_offset(position)?;
     let literal_ranges = prompt_literal_zone_ranges(text);
+    // Nothing behind the caret's alternation branch may be replaced.
+    let window = completion_window(text, cursor);
 
     if let Some(candidate) =
         scan_artifact_refs(text).into_iter().find(|candidate| {
@@ -208,13 +212,21 @@ pub fn detect_at_reference_context(
                 })
         })
     {
-        let candidate_span =
-            (candidate.candidate_span.start, candidate.candidate_span.end);
+        if candidate.candidate_span.start < window.start() {
+            return None;
+        }
+        let candidate_span = (
+            candidate.candidate_span.start,
+            candidate.candidate_span.end.min(window.end),
+        );
         let (stage, replacement_span, query_span, kind) =
             if cursor <= candidate.separator_span.start {
                 (
                     AtReferenceStage::Kind,
-                    (candidate.kind_span.start, candidate.separator_span.end),
+                    (
+                        candidate.kind_span.start,
+                        candidate.separator_span.end.min(window.end),
+                    ),
                     (
                         candidate.kind_span.start,
                         cursor.min(candidate.kind_span.end),
@@ -224,7 +236,10 @@ pub fn detect_at_reference_context(
             } else {
                 (
                     AtReferenceStage::Payload,
-                    (candidate.payload_span.start, candidate.payload_span.end),
+                    (
+                        candidate.payload_span.start,
+                        candidate.payload_span.end.min(window.end),
+                    ),
                     (
                         candidate.payload_span.start,
                         cursor.min(candidate.payload_span.end),
@@ -243,7 +258,12 @@ pub fn detect_at_reference_context(
     }
 
     let (candidate_start, candidate_end) =
-        incomplete_at_reference_candidate(text, cursor)?;
+        incomplete_at_reference_candidate(text, cursor, window.end)?;
+    // In `%m:%{opus | @la` the `@` starts a model alias.
+    if window.branch.is_some() && position_in_model_value(text, candidate_start)
+    {
+        return None;
+    }
     if literal_ranges.iter().any(|literal| {
         ranges_intersect((candidate_start, candidate_end), *literal)
     }) {
@@ -341,6 +361,7 @@ fn context_from_spans(
 fn incomplete_at_reference_candidate(
     text: &str,
     cursor: usize,
+    limit: usize,
 ) -> Option<(usize, usize)> {
     let floor = cursor.saturating_sub(ARTIFACT_REF_PREFIX_LOOKBACK);
     let mut start = cursor;
@@ -363,7 +384,7 @@ fn incomplete_at_reference_candidate(
     }
 
     let mut end = cursor;
-    while end < text.len() && end - start <= ARTIFACT_REF_PREFIX_LOOKBACK {
+    while end < limit && end - start <= ARTIFACT_REF_PREFIX_LOOKBACK {
         let character = text[end..].chars().next()?;
         if character.is_whitespace() || matches!(character, '"' | '\'' | '`') {
             break;
@@ -999,6 +1020,29 @@ mod tests {
             position,
             &["plan".to_string(), "chat".to_string()],
         )
+    }
+
+    #[test]
+    fn a_reference_ends_at_the_edge_of_its_alternation_branch() {
+        for (marked, stage, replaced) in [
+            ("%{ @pl▮|b }", AtReferenceStage::Kind, "pl"),
+            ("%{ @plan:al▮pha|b }", AtReferenceStage::Payload, "alpha"),
+            ("%{ a| @plan:al▮}", AtReferenceStage::Payload, "al"),
+            ("@plan:al▮%{x | y}", AtReferenceStage::Payload, "al"),
+        ] {
+            let cursor = marked.find('▮').unwrap();
+            let text = marked.replace('▮', "");
+            let found = context(&text, cursor)
+                .unwrap_or_else(|| panic!("no context for {marked}"));
+            let (start, end) = found.replacement_span;
+            assert_eq!(found.stage, stage, "{marked}");
+            assert_eq!(&text[start..end], replaced, "{marked}");
+        }
+        // The caret left the branch, or the `@` starts a model alias.
+        for marked in ["%{ @plan:a|b▮ }", "%m:%{opus | @la▮}"] {
+            let cursor = marked.find('▮').unwrap();
+            assert_eq!(context(&marked.replace('▮', ""), cursor), None);
+        }
     }
 
     fn kind(kind: &str, builtin: bool) -> AtReferenceKindRowWire {
