@@ -8,6 +8,7 @@ use super::claims::{
     inherited_lineage_weight,
 };
 use super::records::record_index;
+use super::urgency::apply_urgency_level;
 use super::waiters::build_waiters;
 use super::wire::{
     diagnostic, RunnerCapacityClaimWire, RunnerCapacityRecordWire,
@@ -19,14 +20,17 @@ pub fn runner_capacity_snapshot(
     request: &RunnerCapacityRequestWire,
 ) -> RunnerCapacitySnapshotWire {
     let mut request = request.clone();
-    for record in &mut request.records {
+    let mut diagnostics = Vec::new();
+    let urgency = request.urgency.take();
+    for record in request.records.iter_mut().chain(&mut request.candidate) {
         record.normalize_queue_capacity_aliases();
-    }
-    if let Some(candidate) = &mut request.candidate {
-        candidate.normalize_queue_capacity_aliases();
+        diagnostics.extend(apply_urgency_level(
+            record,
+            urgency.as_ref(),
+            request.effective_limit,
+        ));
     }
     let request = &request;
-    let mut diagnostics = Vec::new();
     let claim_records = records_excluding_candidate(request);
     let (mut claims, invalid_live_claim, invalid_claim_keys) =
         build_claims(&claim_records, &mut diagnostics);
@@ -144,6 +148,7 @@ fn request_for_waiters(
         deference_seconds_per_step: request.deference_seconds_per_step,
         deference_max_seconds: request.deference_max_seconds,
         feature_flags: request.feature_flags.clone(),
+        urgency: None,
     }
 }
 

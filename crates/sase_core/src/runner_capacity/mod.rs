@@ -12,6 +12,8 @@
 //! [`waiters`](waiters) owns waiter evaluation, blockers, and ordering;
 //! [`candidate`](candidate) owns the candidate admission decision;
 //! [`growth`](growth) owns the decision to let a running claim grow;
+//! [`urgency`](urgency) puts each urgency level's numbers on the records;
+//! [`preview`](preview) owns the trial run of another urgency profile;
 //! [`holds`](holds) owns hold-barrier blocking; and
 //! [`capacity_math`](capacity_math) owns the floating-point capacity math.
 
@@ -21,11 +23,13 @@ mod capacity_math;
 mod claims;
 mod growth;
 mod holds;
+mod preview;
 mod records;
 mod role_weight;
 mod snapshot;
 #[cfg(test)]
 mod tests;
+mod urgency;
 mod waiters;
 mod wire;
 
@@ -33,11 +37,16 @@ pub use growth::{
     decide_claim_growth, ClaimGrowthDecisionWire, ClaimGrowthOutcomeWire,
     ClaimGrowthRequestWire,
 };
+pub use preview::{
+    preview_urgency_profile, UrgencyPreviewError, UrgencyPreviewRequestWire,
+    UrgencyPreviewWire,
+};
 pub use role_weight::{
     merge_agent_role, resolve_turn_queue_weight, AgentRoleNameError,
     AgentRoleWire, TurnClaimActionWire, TurnQueueWeightError,
     TurnQueueWeightPredecessorWire, TurnQueueWeightRequestWire,
-    TurnQueueWeightResolutionWire, TurnQueueWeightSourceWire,
+    TurnQueueWeightResolutionWire, TurnQueueWeightSourceWire, TurnUrgencyWire,
+    UrgencyLevelSourceWire,
 };
 pub use snapshot::runner_capacity_snapshot;
 pub use wire::{

@@ -175,6 +175,7 @@ pub mod task_type;
 pub mod telemetry;
 pub mod text_tail;
 pub mod tool_run;
+pub mod urgency;
 pub mod vcs_log;
 pub mod wait_epic_follow;
 pub mod wait_target;

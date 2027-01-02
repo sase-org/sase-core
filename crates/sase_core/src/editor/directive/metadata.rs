@@ -749,6 +749,20 @@ pub const DIRECTIVES: &[DirectiveMetadata] = &[
         keywords: &[],
         dynamic_keyword_role: None,
     },
+    DirectiveMetadata {
+        name: "urgency",
+        alias: Some("u"),
+        description:
+            "Say how soon this work should start, where 0 is the most urgent; the level sets its queue capacity and priority",
+        argument_hint: ":level or (level)",
+        takes_argument: true,
+        allows_multiple: true,
+        syntax_forms: COLON_PAREN,
+        positional_role: Some(DirectiveValueRole::NonNegativeInt),
+        positional_suggestions: &[],
+        keywords: &[],
+        dynamic_keyword_role: None,
+    },
     IF_DIRECTIVE,
     DirectiveMetadata {
         name: "proc",

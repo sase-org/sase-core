@@ -9,6 +9,9 @@ use crate::queue_directive::{
     authored_queue_weight_is_valid, queue_weight_is_valid, DEFAULT_QUEUE_WEIGHT,
 };
 use crate::queue_roles::QueueRolesWire;
+use crate::urgency::{
+    UrgencyAppliesToWire, UrgencyLevelWire, UrgencyTableWire,
+};
 
 use super::capacity_math::weights_equal;
 
@@ -80,6 +83,78 @@ pub struct TurnQueueWeightPredecessorWire {
     pub agent_role: Option<String>,
 }
 
+/// The role that `urgency.default_level` covers. Planners and researchers ask
+/// for it when they need its weight for a while.
+const WORKER_ROLE: &str = "worker";
+/// An agent with no role of its own.
+const DEFAULT_ROLE: &str = "default";
+
+/// Who set the urgency level that covers a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UrgencyLevelSourceWire {
+    /// `%urgency` in a prompt, or a level picked for the agent.
+    Typed,
+    /// A scheduled job or a standing task started the session.
+    Job,
+    /// `urgency.default_level`. Never saved on an agent.
+    Default,
+}
+
+/// The urgency facts that [`resolve_turn_queue_weight`] needs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnUrgencyWire {
+    pub table: UrgencyTableWire,
+    /// The level saved for the turn's session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u32>,
+    /// Who set `level`. An absent source means that it was typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<UrgencyLevelSourceWire>,
+    /// With `borrowed_role`, the turn's role before it asked for another.
+    /// Absent means that it had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_role: Option<String>,
+    /// The agent holds others with `%hold`, which gives it a priority of its
+    /// own. Only a typed level replaces that one.
+    #[serde(default)]
+    pub holds_others: bool,
+}
+
+impl TurnUrgencyWire {
+    /// Find the level that covers a turn.
+    ///
+    /// A job's level covers every turn. A typed one covers workers and agents
+    /// with no role, or everyone when the level says so. Any other role, such
+    /// as planner or researcher, keeps the machine's limit. The default level
+    /// covers only workers, and not a turn that borrowed the role.
+    fn covering_level(
+        &self,
+        role: &str,
+        borrowed: bool,
+    ) -> Option<(&UrgencyLevelWire, UrgencyLevelSourceWire)> {
+        use UrgencyLevelSourceWire::{Default, Job, Typed};
+        let saved = self.level.and_then(|level| self.table.level(level));
+        let Some(level) = saved else {
+            // Also for a saved level that the configuration no longer has.
+            let level = self.table.level(self.table.default_level?)?;
+            return (role == WORKER_ROLE && !borrowed)
+                .then_some((level, Default));
+        };
+        let source = self.source.unwrap_or(Typed);
+        let own_role = if borrowed {
+            self.base_role.as_deref().unwrap_or(DEFAULT_ROLE)
+        } else {
+            role
+        };
+        let covers = source == Job
+            || level.applies_to == UrgencyAppliesToWire::Everyone
+            || matches!(own_role, WORKER_ROLE | DEFAULT_ROLE);
+        covers.then_some((level, source))
+    }
+}
+
 /// Input to [`resolve_turn_queue_weight`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,9 +175,14 @@ pub struct TurnQueueWeightRequestWire {
     #[serde(default)]
     pub queue_roles: QueueRolesWire,
     /// This turn asked for `turn_role` and holds it for a while. It may use the
-    /// whole machine, so neither `queue_roles` nor `roles` limits it.
+    /// whole machine, so neither `queue_roles` nor `roles` limits it. Only an
+    /// urgency level that covers its own role does.
     #[serde(default)]
     pub borrowed_role: bool,
+    /// The urgency table, and the level saved for this session. Absent when no
+    /// levels are configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency: Option<TurnUrgencyWire>,
     /// Predecessor turn facts when this turn continues a session; `None` for a
     /// fresh launch with no predecessor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +212,8 @@ pub enum TurnQueueWeightSourceWire {
     Prompt,
     /// A `%queue(..., role=...)` line that names this turn's role.
     RoleLine,
+    /// The urgency level that covers this turn.
+    Urgency,
     Role,
     Predecessor,
     Default,
@@ -170,7 +252,9 @@ pub struct TurnQueueWeightResolutionWire {
     pub agent_role: String,
     /// Limit for a turn whose own prompt sets none. One from `role_line` was
     /// typed, so it may pass the machine's limit. One from `role` or `default`
-    /// may not.
+    /// may not. One from `urgency` is left out here, because it depends on the
+    /// machine and the profile: save `urgency_level`, and the queue check
+    /// works it out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capacity: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -182,6 +266,12 @@ pub struct TurnQueueWeightResolutionWire {
     pub priority: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority_source: Option<TurnQueueWeightSourceWire>,
+    /// The urgency level that covers this turn, even where something typed
+    /// replaces its limit and priority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_level: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_source: Option<UrgencyLevelSourceWire>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub starts_role: bool,
@@ -296,6 +386,9 @@ pub fn resolve_turn_queue_weight(
         .queue_roles
         .get(role)
         .filter(|_| !request.borrowed_role);
+    let covering = request.urgency.as_ref().and_then(|urgency| {
+        urgency.covering_level(role, request.borrowed_role)
+    });
     // A fixed capacity replaces a multiplier and vice versa. They are one setting.
     let (capacity, capacity_multiplier, capacity_source) =
         if let Some(line) = line.filter(|line| line.has_capacity()) {
@@ -304,6 +397,8 @@ pub fn resolve_turn_queue_weight(
                 line.queue_capacity_multiplier,
                 Some(TurnQueueWeightSourceWire::RoleLine),
             )
+        } else if covering.is_some() {
+            (None, None, Some(TurnQueueWeightSourceWire::Urgency))
         } else if request.borrowed_role {
             (None, None, None)
         } else if settings.has_capacity() {
@@ -321,7 +416,24 @@ pub fn resolve_turn_queue_weight(
                     .then_some(TurnQueueWeightSourceWire::Default),
             )
         };
-    let priority = line.and_then(|line| line.priority);
+    let keeps_hold_priority = request
+        .urgency
+        .as_ref()
+        .is_some_and(|urgency| urgency.holds_others);
+    let level_priority = covering
+        .filter(|(_, source)| {
+            *source == UrgencyLevelSourceWire::Typed || !keeps_hold_priority
+        })
+        .and_then(|(level, _)| level.priority);
+    let (priority, priority_source) =
+        if let Some(priority) = line.and_then(|line| line.priority) {
+            (Some(priority), Some(TurnQueueWeightSourceWire::RoleLine))
+        } else {
+            (
+                level_priority,
+                level_priority.map(|_| TurnQueueWeightSourceWire::Urgency),
+            )
+        };
     let (weight, source) = if let Some(weight) = panel_weight {
         (weight, TurnQueueWeightSourceWire::Panel)
     } else if let Some(weight) = prompt_weight {
@@ -394,9 +506,9 @@ pub fn resolve_turn_queue_weight(
         capacity_multiplier,
         capacity_source,
         priority,
-        priority_source: priority
-            .is_some()
-            .then_some(TurnQueueWeightSourceWire::RoleLine),
+        priority_source,
+        urgency_level: covering.map(|(level, _)| level.level),
+        urgency_source: covering.map(|(_, source)| source),
         description: settings
             .description
             .as_ref()

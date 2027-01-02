@@ -121,6 +121,11 @@ pub(super) fn build_waiters(
                 requested_weight,
                 queue_capacity,
                 queue_capacity_multiplier,
+                urgency_level: record.urgency_level.filter(|_| {
+                    record.urgency_capacity || record.urgency_priority
+                }),
+                urgency_capacity_bounded: record.urgency_capacity
+                    && record.queue_capacity_from_role,
                 admission_limit,
                 eligible: blockers.is_empty(),
                 parked,

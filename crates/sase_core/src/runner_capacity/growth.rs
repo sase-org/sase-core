@@ -2,11 +2,13 @@
 //!
 //! Admission never changes the weight of a live claim. This is the one rule
 //! that lets a claim grow, so it asks for everything a new start would need:
-//! room under the machine limit, no matching hold, and nobody ahead in line.
+//! room under its limit, no matching hold, and nobody ahead in line. That limit
+//! is the machine's, unless an urgency level covers the turn.
 
 use serde::{Deserialize, Serialize};
 
 use crate::queue_directive::queue_weight_is_valid;
+use crate::urgency::level_capacity;
 
 use super::capacity_math::{capacity_fits, compensated_sum, weights_equal};
 use super::holds::hold_barrier_blockers;
@@ -27,6 +29,11 @@ pub struct ClaimGrowthRequestWire {
     pub artifact_dir: String,
     /// The units its claim would hold in total.
     pub weight: f64,
+    /// The urgency level that covers the turn while it asks, from
+    /// [`super::resolve_turn_queue_weight`]. Its limit in `capacity.urgency`
+    /// replaces the machine's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_level: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,8 +56,9 @@ pub struct ClaimGrowthDecisionWire {
     pub requested_weight: f64,
     /// What the claim holds now.
     pub held_weight: f64,
+    /// The limit that the claim was checked against.
     pub effective_limit: f64,
-    /// Units that nobody holds under the machine limit.
+    /// Units that nobody holds under that limit.
     pub free_capacity: f64,
     /// Every reason against growing. `queue-order` alone means that the units
     /// are free and a queued agent is about to take its turn.
@@ -65,8 +73,8 @@ pub fn decide_claim_growth(
     let mut capacity = request.capacity.clone();
     capacity.candidate = None;
     let snapshot = runner_capacity_snapshot(&capacity);
-    let limit = capacity.effective_limit;
     let weight = request.weight;
+    let limit = growth_limit(request);
     let free_capacity = (limit - snapshot.occupied_capacity).max(0.0);
     let decide = |outcome, held_weight, blockers| ClaimGrowthDecisionWire {
         outcome,
@@ -138,7 +146,7 @@ pub fn decide_claim_growth(
             held_weight,
             vec![reason(
                 "weight-exceeds-limit",
-                "The requested weight exceeds the machine limit.",
+                "The requested weight exceeds the turn's limit.",
             )],
         );
     } else {
@@ -172,4 +180,21 @@ pub fn decide_claim_growth(
         ClaimGrowthOutcomeWire::Blocked
     };
     decide(outcome, held_weight, blockers)
+}
+
+/// The limit for the whole machine's load while the turn asks for more.
+fn growth_limit(request: &ClaimGrowthRequestWire) -> f64 {
+    let machine_limit = request.capacity.effective_limit;
+    request
+        .capacity
+        .urgency
+        .as_ref()
+        .and_then(|state| {
+            let level = state.table.level(request.urgency_level?)?;
+            Some(
+                level_capacity(level, state.free_up(), machine_limit)
+                    .admission_limit(request.weight, machine_limit),
+            )
+        })
+        .unwrap_or(machine_limit)
 }

@@ -44,6 +44,7 @@ use crate::queue_directive::{
 };
 use crate::queue_roles::QueueRolesWire;
 use crate::runner_capacity::{merge_agent_role, AgentRoleNameError};
+use crate::urgency::{merge_urgency_level, UrgencyLevelError};
 use crate::wait_target::{
     effective_wait_target, parse_wait_target, WaitReferenceKind, WaitTarget,
 };
@@ -243,6 +244,7 @@ fn classify_typed_launch_unit(
     let mut agent_tab: Option<String> = None;
     let mut saw_tab_directive = false;
     let mut agent_role: Option<String> = None;
+    let mut urgency_level: Option<u32> = None;
     let mut condition: Option<LaunchConditionWire> = None;
     let mut proc_code: Option<CodeValueWire> = None;
     let mut proc_options: BTreeMap<String, String> = BTreeMap::new();
@@ -608,7 +610,7 @@ fn classify_typed_launch_unit(
                 proc_forbidden_directives.push("%role".to_string());
                 match merge_agent_role(
                     agent_role.as_deref(),
-                    raw_role_name(&directive),
+                    sole_directive_value(&directive),
                 ) {
                     Ok(role) => agent_role = Some(role),
                     Err(error) => {
@@ -616,6 +618,30 @@ fn classify_typed_launch_unit(
                             AgentRoleNameError::Invalid => "invalid-role",
                             AgentRoleNameError::Conflict { .. } => {
                                 "conflicting-role"
+                            }
+                        };
+                        diagnostics.push(typed_unit_diagnostic(
+                            code,
+                            &error.to_string(),
+                            &logical_id,
+                            Some(span),
+                        ));
+                    }
+                }
+            }
+            "urgency" => {
+                regions_to_remove.push((directive.start, directive.end));
+                proc_forbidden_directives.push("%urgency".to_string());
+                match merge_urgency_level(
+                    urgency_level,
+                    sole_directive_value(&directive),
+                ) {
+                    Ok(level) => urgency_level = Some(level),
+                    Err(error) => {
+                        let code = match error {
+                            UrgencyLevelError::Invalid => "invalid-urgency",
+                            UrgencyLevelError::Conflict { .. } => {
+                                "conflicting-urgency"
                             }
                         };
                         diagnostics.push(typed_unit_diagnostic(
@@ -881,6 +907,7 @@ fn classify_typed_launch_unit(
             dispatch_target,
             agent_tab,
             agent_role,
+            urgency_level,
             queue_roles,
             hold: hold_fields,
         })
@@ -975,8 +1002,8 @@ fn parse_tab_target(
     }
 }
 
-/// Return the one value of a `%role`, or `""` for a form that has no single one.
-fn raw_role_name(directive: &DirectiveOccurrence) -> &str {
+/// Return a directive's one value, or `""` for a form that has no single one.
+fn sole_directive_value(directive: &DirectiveOccurrence) -> &str {
     match &directive.args[..] {
         [name] if !directive.has_plus_suffix => name,
         _ => "",

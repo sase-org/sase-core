@@ -351,6 +351,10 @@ pub struct AgentUnitWire {
     /// configured roles, and a role that the host sets wins over it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_role: Option<String>,
+    /// Level from `%urgency:<n>`. The host checks it against the levels of the
+    /// machine that runs the agent, and looks up its numbers for every turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_level: Option<u32>,
     /// Queue fields that `%queue(..., role=<name>)` lines give to each role.
     /// The host checks the names and looks them up for every turn.
     #[serde(default, skip_serializing_if = "QueueRolesWire::is_empty")]

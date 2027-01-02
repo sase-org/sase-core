@@ -23,9 +23,11 @@ fn grow_with_holds(
             deference_seconds_per_step: 5,
             deference_max_seconds: 60,
             feature_flags: Vec::new(),
+            urgency: None,
         },
         artifact_dir: "/tmp/me".to_string(),
         weight,
+        urgency_level: None,
     })
 }
 

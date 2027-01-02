@@ -43,6 +43,9 @@ pub(super) fn rec(name: &str) -> RunnerCapacityRecordWire {
         queue_capacity_explicit: false,
         queue_capacity_multiplier: None,
         queue_capacity_from_role: false,
+        urgency_level: None,
+        urgency_capacity: false,
+        urgency_priority: false,
         wait_runners: None,
         wait_runners_explicit: false,
         wait_priority: None,
@@ -93,6 +96,7 @@ pub(super) fn snapshot_with_flags(
         deference_seconds_per_step: 5,
         deference_max_seconds: 60,
         feature_flags: feature_flags.to_vec(),
+        urgency: None,
     })
 }
 
@@ -111,6 +115,7 @@ pub(super) fn snapshot_with_candidate(
         deference_seconds_per_step: 5,
         deference_max_seconds: 60,
         feature_flags: Vec::new(),
+        urgency: None,
     })
 }
 
@@ -129,6 +134,7 @@ pub(super) fn snapshot_with_holds(
         deference_seconds_per_step: 5,
         deference_max_seconds: 60,
         feature_flags: Vec::new(),
+        urgency: None,
     })
 }
 
@@ -148,6 +154,7 @@ pub(super) fn snapshot_with_candidate_and_holds(
         deference_seconds_per_step: 5,
         deference_max_seconds: 60,
         feature_flags: Vec::new(),
+        urgency: None,
     })
 }
 

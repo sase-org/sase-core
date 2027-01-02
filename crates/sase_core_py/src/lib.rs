@@ -78,6 +78,7 @@ mod stranded_work;
 mod sudo;
 mod swarm_shape;
 mod telemetry;
+mod urgency;
 mod vcs;
 mod wait_epic_follow;
 mod wait_target;
@@ -132,6 +133,7 @@ fn sase_core_rs(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     agent_launch::register_agent_launch(m)?;
     agent_run_state::register_agent_run_state(m)?;
     provider_policy::register_provider_policy(m)?;
+    urgency::register_urgency(m)?;
     axe::register_axe(m)?;
     wait_epic_follow::register_wait_epic_follow(m)?;
     wait_target::register_wait_target(m)?;

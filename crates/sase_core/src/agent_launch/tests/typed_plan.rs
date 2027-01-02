@@ -1718,3 +1718,60 @@ fn typed_launch_refuses_a_role_line_on_a_proc() {
         "{diagnostics:?}"
     );
 }
+
+#[test]
+fn typed_launch_keeps_one_urgency_level_through_dispatch() {
+    for prompt in [
+        "%u:2\nDo work",
+        "%urgency(2)\nDo work",
+        "%u:2 %urgency:2\nDo work",
+    ] {
+        let plan = plan_typed_launch_units(prompt, Some("auto"), Some("sase"))
+            .unwrap();
+        let agent = agent_unit(&plan, 0);
+        assert_eq!(agent.urgency_level, Some(2), "{prompt}");
+        assert_eq!(agent.prompt, "Do work");
+        let rebuilt = agent_unit_dispatch_prompt(agent);
+        assert_eq!(rebuilt.matches("%urgency:2").count(), 1, "{rebuilt}");
+    }
+    let plan = plan_typed_launch_units("%u:0 Go", Some("auto"), Some("sase"));
+    assert_eq!(agent_unit(&plan.unwrap(), 0).urgency_level, Some(0));
+    // A record without a level looks as it did before levels existed.
+    let plan = plan_typed_launch_units("Go", Some("auto"), Some("sase"));
+    let wire = serde_json::to_value(agent_unit(&plan.unwrap(), 0)).unwrap();
+    assert!(wire.get("urgency_level").is_none());
+}
+
+#[test]
+fn typed_launch_refuses_bad_urgency_levels() {
+    let diagnostics = role_diagnostics("%u:2 %u:4\nDo work");
+    assert_eq!(diagnostics[0].code, "conflicting-urgency");
+    assert!(diagnostics[0].message.contains("%u:2 and %u:4"));
+    for prompt in [
+        "%u\nDo work",
+        "%u+\nDo work",
+        "%u:high\nDo work",
+        "%u:-1\nDo work",
+        "%u(1.5)\nDo work",
+        "%u(+2)\nDo work",
+        "%u(1, 2)\nDo work",
+        "%u(level=2)\nDo work",
+        "%u:99999999999\nDo work",
+    ] {
+        let diagnostics = role_diagnostics(prompt);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|item| item.code == "invalid-urgency"),
+            "{prompt}: {diagnostics:?}"
+        );
+    }
+    let diagnostics = role_diagnostics("%u:2\n%proc(\"just check\")");
+    assert!(
+        diagnostics.iter().any(|item| {
+            item.code == "agent-directive-on-proc"
+                && item.message.contains("%urgency")
+        }),
+        "{diagnostics:?}"
+    );
+}

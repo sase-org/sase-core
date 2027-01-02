@@ -57,6 +57,7 @@ fn contract_covers_the_audited_directive_matrix() {
             "dispatch",
             "tab",
             "role",
+            "urgency",
             "if",
             "proc",
             "auto",
@@ -1410,4 +1411,17 @@ fn role_directive_completes_built_in_names_and_has_no_alias() {
     let values: Vec<&str> =
         candidates.iter().map(|c| c.insertion.as_str()).collect();
     assert_eq!(values, ["default", "planner", "researcher", "worker"]);
+}
+
+#[test]
+fn urgency_directive_takes_a_level_and_has_the_alias_u() {
+    let urgency = directive_metadata("urgency").expect("urgency metadata");
+    assert_eq!(canonical_directive_name("u"), Some("urgency"));
+    // Macros nest, so the same level can be written twice.
+    assert!(urgency.allows_multiple);
+    assert!(urgency.keywords.is_empty());
+    assert_eq!(
+        urgency.positional_role,
+        Some(DirectiveValueRole::NonNegativeInt)
+    );
 }

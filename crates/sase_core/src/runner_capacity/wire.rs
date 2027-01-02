@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent_hold::AgentHoldRecordWire;
 
 use crate::queue_directive::resolve_queue_capacity;
+use crate::urgency::UrgencyStateWire;
 
 pub const RUNNER_CAPACITY_POLICY_SCHEMA_VERSION: u32 = 8;
 pub const DEFAULT_WAIT_PRIORITY: i32 = 10;
@@ -27,6 +28,10 @@ pub struct RunnerCapacityRequestWire {
     pub deference_max_seconds: u32,
     #[serde(default)]
     pub feature_flags: Vec<String>,
+    /// The current urgency table and profile. Every record that names a level
+    /// is judged by it, whatever that record saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency: Option<UrgencyStateWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,8 +101,19 @@ pub struct RunnerCapacityRecordWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_capacity_multiplier: Option<f64>,
     /// Role defaults are always bounded by the machine, even after lifting to weight.
+    /// So is the limit of an urgency level that keeps units free.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queue_capacity_from_role: bool,
+    /// The urgency level that this agent follows. The saved limit and priority
+    /// are then only its last ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_level: Option<u32>,
+    /// The limit came from the level, and nothing typed replaced it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgency_capacity: bool,
+    /// The priority came from the level, and nothing typed replaced it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgency_priority: bool,
     #[serde(default, skip_serializing)]
     pub(super) wait_runners: Option<i64>,
     #[serde(default, skip_serializing)]
@@ -172,6 +188,13 @@ pub struct RunnerCapacityWaiterWire {
     pub queue_capacity: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_capacity_multiplier: Option<f64>,
+    /// The level that the record names, for a limit or priority from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_level: Option<u32>,
+    /// The capacity fields above are the last limit to save for a waiter with
+    /// a level. This says that the machine bounds them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgency_capacity_bounded: bool,
     pub admission_limit: f64,
     pub eligible: bool,
     #[serde(default)]

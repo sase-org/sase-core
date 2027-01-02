@@ -751,6 +751,10 @@ pub fn directive_examples(name: &str) -> &'static [&'static str] {
             "%role:worker Fix the failing test and run the suite",
             "%role(planner) Plan the migration",
         ],
+        "urgency" => &[
+            "%u:2 Fix the release blocker",
+            "%urgency(4) Tidy the docs when there is room",
+        ],
         "queue" => &[
             "%q:5",
             "%queue(capacity=5)",
@@ -921,6 +925,17 @@ pub fn directive_snippet_recipes_with_flags(
                 "Name the role that sets this agent's queue weight and capacity.",
             ),
         ],
+        "urgency" => vec![
+            colon_recipe("urgency", "level"),
+            recipe(
+                "%urgency(...)",
+                "urgency level snippet",
+                "%urgency(${1:level}) $0",
+                "%urgency($1) $0",
+                "%urgency(level)",
+                "Say how soon this work should start. 0 is the most urgent.",
+            ),
+        ],
         "id" => vec![
             colon_recipe("id", "agent-id"),
             recipe(
@@ -1058,6 +1073,7 @@ fn directive_metadata_supports_colon(name: &str) -> bool {
             | "dispatch"
             | "tab"
             | "role"
+            | "urgency"
             | "xprompts_enabled"
             | "macros_enabled"
     )

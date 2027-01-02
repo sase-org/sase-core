@@ -529,6 +529,9 @@ pub fn agent_unit_dispatch_prompt_with_flags(
             lines.push(format!("%role:{role}"));
         }
     }
+    if let Some(level) = agent.urgency_level {
+        lines.push(format!("%urgency:{level}"));
+    }
     if let Some(directive) = format_queue_directive(&QueueFieldsWire {
         queue_capacity: agent.authored_queue_capacity(),
         queue_capacity_multiplier: agent.queue_capacity_multiplier,
