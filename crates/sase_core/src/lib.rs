@@ -129,6 +129,7 @@ pub mod project_onboarding;
 pub mod project_spec;
 pub mod project_stats;
 pub mod project_tag;
+pub mod project_tree;
 pub mod prompt_archive;
 pub mod prompt_artifact;
 pub mod prompt_command_substitution;

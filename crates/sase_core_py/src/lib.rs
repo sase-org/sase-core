@@ -66,6 +66,7 @@ mod procs;
 mod project_onboarding;
 mod project_stats;
 mod project_tag;
+mod project_tree;
 mod prompt_command_substitution;
 mod prompt_prediction;
 mod prose_diff;
@@ -127,6 +128,7 @@ fn sase_core_rs(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     project_onboarding::register_project_onboarding(m)?;
     project_stats::register_project_stats(m)?;
     project_tag::register_project_tag(m)?;
+    project_tree::register_project_tree(m)?;
     question_copy::register_question_copy(m)?;
     prose_diff::register_prose_diff(m)?;
     memory_history::register_memory_history(m)?;
