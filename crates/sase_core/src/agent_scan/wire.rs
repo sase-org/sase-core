@@ -246,6 +246,10 @@ pub struct DoneMarkerWire {
     /// Name of the chain predecessor that set `STOP`, when recorded.
     #[serde(default)]
     pub stopped_by: Option<String>,
+    /// Human-readable reason the turn was stopped (for example, bead
+    /// cancellation), when recorded on `done.json`.
+    #[serde(default)]
+    pub stop_reason: Option<String>,
     /// `true` for an automatic strand recovery that ended before it ran
     /// because its bead no longer needed it. The marker keeps `outcome:
     /// "completed"` so waits on the member resolve, but the run has no
@@ -2204,7 +2208,39 @@ mod tests {
 
         assert_eq!(decoded.outcome.as_deref(), Some("completed"));
         assert_eq!(decoded.status_label, None);
+        assert_eq!(decoded.stop_reason, None);
         assert_eq!(decoded.agent_session_turn, None);
+    }
+
+    #[test]
+    fn done_marker_wire_round_trips_stop_reason_and_defaults_old_records() {
+        let done = DoneMarkerWire {
+            outcome: Some("stopped".to_string()),
+            status_label: Some("CANCELED".to_string()),
+            stop_reason: Some(
+                "bead dev-67 was canceled, so its agent was stopped"
+                    .to_string(),
+            ),
+            ..Default::default()
+        };
+
+        let encoded = serde_json::to_value(&done).unwrap();
+        assert_eq!(
+            encoded["stop_reason"],
+            "bead dev-67 was canceled, so its agent was stopped"
+        );
+        let decoded: DoneMarkerWire = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, done);
+
+        let old_stopped = serde_json::json!({
+            "outcome": "stopped",
+            "finished_at": 1_777_900_000.0,
+        });
+        let decoded_old: DoneMarkerWire =
+            serde_json::from_value(old_stopped).unwrap();
+        assert_eq!(decoded_old.outcome.as_deref(), Some("stopped"));
+        assert_eq!(decoded_old.stop_reason, None);
+        assert_eq!(decoded_old.status_label, None);
     }
 
     #[test]

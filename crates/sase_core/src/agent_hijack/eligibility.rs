@@ -202,6 +202,7 @@ fn pre_provider_status(facts: &AgentHijackEligibilityFactsV2Wire) -> bool {
                 | "LOST"
                 | "DONE"
                 | "STOPPED"
+                | "CANCELED"
                 | "FAILED"
         )
     })

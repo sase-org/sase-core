@@ -15,6 +15,7 @@ use super::status::status_bucket_for_status;
 const QUESTION: &str = "QUESTION";
 const WAITING_INPUT: &str = "WAITING INPUT";
 const KILLED: &str = "KILLED";
+const CANCELED: &str = "CANCELED";
 
 /// Pending-review statuses in display-priority order (largest ask first).
 const PENDING_REVIEW_STATUSES: [&str; 4] = ["LEGEND", "EPIC", "TALE", "PLAN"];
@@ -69,7 +70,8 @@ impl ResolvedEntry<'_> {
 /// Aggregate a group's member statuses and pick the member a clan mirrors.
 ///
 /// Precedence is question, pending plan review, any other effective `Stopped`
-/// member, failure, running or starting, queued, waiting, then done.
+/// member, failure, running or starting, queued, waiting, then done (with
+/// `CANCELED` winning over `DONE` once every member is in `Done`).
 pub fn aggregate_agent_group_status(
     entries: &[AgentGroupStatusEntryWire],
 ) -> AgentGroupStatusWire {
@@ -164,7 +166,11 @@ fn aggregate_status<'a>(entries: &[ResolvedEntry<'a>]) -> Option<&'a str> {
     } else if has_bucket("Waiting") {
         "WAITING"
     } else if entries.iter().all(|entry| entry.bucket == "Done") {
-        "DONE"
+        if has_status(CANCELED) {
+            CANCELED
+        } else {
+            "DONE"
+        }
     } else {
         "RUNNING"
     })
@@ -481,6 +487,10 @@ mod tests {
             (vec!["QUEUED", "WAITING", "DONE"], "QUEUED", "Queued"),
             (vec!["WAITING", "DONE"], "WAITING", "Waiting"),
             (vec!["DONE", "STOPPED", "PLAN REJECTED"], "DONE", "Done"),
+            (vec!["DONE", "STOPPED"], "DONE", "Done"),
+            (vec!["CANCELED"], "CANCELED", "Done"),
+            (vec!["DONE", "CANCELED"], "CANCELED", "Done"),
+            (vec!["CANCELED", "DONE", "STOPPED"], "CANCELED", "Done"),
         ] {
             let entries: Vec<_> = statuses
                 .into_iter()
@@ -488,6 +498,45 @@ mod tests {
                 .collect();
             assert_group(&entries, status, bucket, None);
         }
+    }
+
+    #[test]
+    fn higher_priorities_outrank_canceled_in_a_group() {
+        let canceled = entry("CANCELED", "Done");
+        for (other, status, bucket, source) in [
+            (entry("QUESTION", "Stopped"), "QUESTION", "Stopped", Some(1)),
+            (
+                entry("WAITING INPUT", "Running"),
+                "QUESTION",
+                "Stopped",
+                None,
+            ),
+            (entry("PLAN", "Stopped"), "PLAN", "Stopped", Some(1)),
+            (entry("LEGEND", "Stopped"), "LEGEND", "Stopped", Some(1)),
+            (entry("HIJACKED", "Stopped"), "HIJACKED", "Stopped", Some(1)),
+            (entry("FAILED", "Failed"), "FAILED", "Failed", Some(1)),
+            (entry("KILLED", "Running"), "FAILED", "Failed", None),
+            (entry("RUNNING", "Running"), "RUNNING", "Running", Some(1)),
+            (entry("STARTING", "Starting"), "RUNNING", "Running", Some(1)),
+            (monitor("CANCELED"), "RUNNING", "Running", Some(1)),
+            (entry("QUEUED", "Queued"), "QUEUED", "Queued", None),
+            (entry("WAITING", "Waiting"), "WAITING", "Waiting", None),
+        ] {
+            assert_group(&[canceled.clone(), other], status, bucket, source);
+        }
+        assert_group(
+            &[entry("CANCELED", "Stopped"), entry("DONE", "Done")],
+            "QUESTION",
+            "Stopped",
+            Some(0),
+        );
+        assert_group(
+            &[label("CANCELED"), label("DONE")],
+            "CANCELED",
+            "Done",
+            None,
+        );
+        assert_group(&[label("STOPPED"), label("DONE")], "DONE", "Done", None);
     }
 
     #[test]

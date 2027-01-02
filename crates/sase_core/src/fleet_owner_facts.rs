@@ -320,6 +320,13 @@ fn base_status(record: &AgentArtifactRecordWire) -> String {
         {
             return "FAILED".to_string();
         }
+        if done
+            .outcome
+            .as_deref()
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("stopped"))
+        {
+            return "STOPPED".to_string();
+        }
         return "DONE".to_string();
     }
     match record
@@ -633,8 +640,45 @@ mod tests {
         assert_eq!(derive(&rec, &Files::default()).status, "TALE DONE");
         rec.done.as_mut().unwrap().repeat_stopped = true;
         assert_eq!(derive(&rec, &Files::default()).status, "STOPPED");
+        rec.done = Some(DoneMarkerWire {
+            outcome: Some("stopped".into()),
+            ..Default::default()
+        });
+        assert_eq!(derive(&rec, &Files::default()).status, "STOPPED");
+        rec.done.as_mut().unwrap().status_label = Some("CANCELED".into());
+        assert_eq!(derive(&rec, &Files::default()).status, "CANCELED");
         rec.done = Some(DoneMarkerWire::default());
         assert_eq!(derive(&rec, &Files::default()).status, "DONE");
+    }
+
+    #[test]
+    fn stopped_and_canceled_planner_with_submitted_plan_keeps_stop_status() {
+        let mut rec = record(AgentMetaWire {
+            plan: true,
+            plan_submitted_at: vec!["2026-09-20T06:00:00Z".into()],
+            ..Default::default()
+        });
+        rec.has_done_marker = true;
+        rec.done = Some(DoneMarkerWire {
+            outcome: Some("stopped".into()),
+            status_label: Some("CANCELED".into()),
+            ..Default::default()
+        });
+        let epic = Files {
+            tier: Some("epic"),
+            ..Default::default()
+        };
+        for liveness in [OwnerLivenessWire::Dead, OwnerLivenessWire::Alive] {
+            let derived = derive_owner_record_facts(&rec, liveness, &epic);
+            assert_eq!(derived.status, "CANCELED");
+            assert_eq!(derived.facts.plan_tier.as_deref(), Some("epic"));
+        }
+
+        rec.done.as_mut().unwrap().status_label = None;
+        for liveness in [OwnerLivenessWire::Dead, OwnerLivenessWire::Alive] {
+            let derived = derive_owner_record_facts(&rec, liveness, &epic);
+            assert_eq!(derived.status, "STOPPED");
+        }
     }
 
     #[test]

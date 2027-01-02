@@ -14,7 +14,8 @@
 pub fn status_bucket_for_status(canonical_status: &str) -> &'static str {
     match canonical_status {
         "DONE" | "PLAN DONE" | "TALE DONE" | "PLAN REJECTED"
-        | "EPIC CREATED" | "LEGEND CREATED" | "STOPPED" | "FEEDBACK" => "Done",
+        | "EPIC CREATED" | "LEGEND CREATED" | "STOPPED" | "CANCELED"
+        | "FEEDBACK" => "Done",
         "EPIC"
         | "TALE"
         | "PLAN"
@@ -44,9 +45,15 @@ pub fn status_bucket_for_status(canonical_status: &str) -> &'static str {
 /// Derive the archive outcome from the status bucket: `Done` becomes `done`,
 /// `Failed` becomes `failed`, and every other bucket becomes `interrupted`.
 ///
-/// The outcome deliberately grows no second status list; anything the bucket
-/// table does not already treat as done or failed reads as interrupted.
+/// Exception: `CANCELED` lives in the `Done` live bucket so a canceled task's
+/// agent stays quiet under Done instead of demanding attention, yet its work
+/// was cut short rather than completed. Returning `interrupted` lets the
+/// archive render `○ WAS CANCELED`; restart decisions read separate facts,
+/// including the stop request and bead cancellation.
 pub fn archive_outcome_for_status(canonical_status: &str) -> &'static str {
+    if canonical_status == "CANCELED" {
+        return "interrupted";
+    }
     match status_bucket_for_status(canonical_status) {
         "Done" => "done",
         "Failed" => "failed",
@@ -68,6 +75,7 @@ mod tests {
             "EPIC CREATED",
             "LEGEND CREATED",
             "STOPPED",
+            "CANCELED",
             "FEEDBACK",
         ] {
             assert_eq!(status_bucket_for_status(status), "Done", "{status}");
@@ -137,9 +145,15 @@ mod tests {
 
     #[test]
     fn done_bucket_means_done_outcome() {
-        for status in ["DONE", "TALE DONE", "EPIC CREATED"] {
+        for status in ["DONE", "TALE DONE", "EPIC CREATED", "STOPPED"] {
             assert_eq!(archive_outcome_for_status(status), "done", "{status}");
         }
+    }
+
+    #[test]
+    fn canceled_buckets_as_done_but_archives_as_interrupted() {
+        assert_eq!(status_bucket_for_status("CANCELED"), "Done");
+        assert_eq!(archive_outcome_for_status("CANCELED"), "interrupted");
     }
 
     #[test]

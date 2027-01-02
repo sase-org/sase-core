@@ -963,6 +963,8 @@ fn decide_pre_provider_turns_select_the_live_or_processless_adapter() {
         (HIJACK_OCCUPANT_QUEUE, "QUEUED", "waiting"),
         (HIJACK_OCCUPANT_LLM, "STARTING", "booting"),
         (HIJACK_OCCUPANT_LLM, "LOST", "preparing"),
+        (HIJACK_OCCUPANT_LLM, "STOPPED", "booting"),
+        (HIJACK_OCCUPANT_LLM, "CANCELED", "booting"),
     ] {
         for alive in [true, false] {
             let mut facts = facts_v2();

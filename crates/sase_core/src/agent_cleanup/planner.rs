@@ -44,6 +44,10 @@ const DISMISSABLE_STATUSES: &[&str] = &[
     // predecessor's STOP. Dismissable like other finished rows; mirrors the
     // Python TUI ``DISMISSABLE_STATUSES``.
     "STOPPED",
+    // Bead-cancel stop: a terminal, non-error turn stopped by a bead
+    // cancellation. Dismissable like other finished rows; mirrors the Python
+    // TUI ``DISMISSABLE_STATUSES``.
+    "CANCELED",
 ];
 
 fn is_dismissable_status(status: &str) -> bool {
@@ -1892,6 +1896,7 @@ mod tests {
         // cleanup planner must treat it as dismissable (mirroring the Python
         // TUI) — never as failed or running.
         assert!(is_dismissable_status("STOPPED"));
+        assert!(is_dismissable_status("CANCELED"));
     }
 
     #[test]
@@ -1912,6 +1917,30 @@ mod tests {
         assert_eq!(plan.counts.failed, 0);
         assert_eq!(plan.counts.running, 0);
         assert_eq!(plan.confirmation_severity, CONFIRMATION_SEVERITY_DISMISS);
+    }
+
+    #[test]
+    fn canceled_row_is_dismissed_not_killed_or_failed() {
+        for pid in [None, Some(42)] {
+            let canceled =
+                target("run", "canceled", Some("1"), "CANCELED", pid);
+            let plan = plan_agent_cleanup(
+                &[canceled],
+                &req(CLEANUP_SCOPE_ALL_PANELS, CLEANUP_MODE_DISMISS_COMPLETED),
+            )
+            .unwrap();
+
+            assert_eq!(plan.dismiss_items.len(), 1);
+            assert_eq!(plan.dismiss_items[0].identity.cl_name, "canceled");
+            assert!(plan.kill_items.is_empty());
+            assert_eq!(plan.counts.completed, 1);
+            assert_eq!(plan.counts.failed, 0);
+            assert_eq!(plan.counts.running, 0);
+            assert_eq!(
+                plan.confirmation_severity,
+                CONFIRMATION_SEVERITY_DISMISS
+            );
+        }
     }
 
     #[test]

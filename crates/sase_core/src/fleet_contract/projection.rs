@@ -504,6 +504,13 @@ pub(crate) fn status_for_record(
         {
             return "FAILED".to_string();
         }
+        if done
+            .outcome
+            .as_deref()
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("stopped"))
+        {
+            return "STOPPED".to_string();
+        }
         return "DONE".to_string();
     }
     if record.pending_question.is_some() {

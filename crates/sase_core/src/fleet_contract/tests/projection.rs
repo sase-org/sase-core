@@ -87,6 +87,120 @@ fn hijack_done_markers_are_needs_input_and_never_failed() {
 }
 
 #[test]
+fn stopped_and_canceled_done_markers_project_from_owner_facts_to_summary() {
+    use crate::fleet_owner_facts::{
+        derive_owner_record_facts, InjectedOwnerFilesWire,
+    };
+
+    let mut planner = record_running();
+    planner.running = None;
+    planner.has_done_marker = true;
+    {
+        let meta = planner.agent_meta.as_mut().unwrap();
+        meta.plan = true;
+        meta.plan_submitted_at = vec!["2026-09-20T06:00:00Z".into()];
+    }
+    let mut files = InjectedOwnerFilesWire::default();
+    files
+        .plan_tiers
+        .insert(planner.artifact_dir.clone(), "epic".into());
+
+    // Unlabeled stopped marker defaults to STOPPED, never DONE.
+    planner.done = Some(DoneMarkerWire {
+        outcome: Some("stopped".into()),
+        ..DoneMarkerWire::default()
+    });
+    assert_eq!(
+        crate::fleet_contract::projection::lifecycle_for_record(&planner),
+        FleetLifecycleWire::Terminal
+    );
+    assert_eq!(
+        crate::fleet_contract::projection::status_for_record(&planner, None),
+        "STOPPED"
+    );
+    let derived_unlabeled =
+        derive_owner_record_facts(&planner, OwnerLivenessWire::Dead, &files);
+    assert_eq!(derived_unlabeled.status, "STOPPED");
+    let mut unlabeled_req = projection_request(
+        logical('a', "planner"),
+        Some(exact('a', "planner", "run-1")),
+        1,
+        planner.clone(),
+    );
+    unlabeled_req.owner_facts.liveness = OwnerLivenessWire::Dead;
+    unlabeled_req.owner_facts.display_status = Some(derived_unlabeled.status);
+    unlabeled_req.owner_facts.presentation = derived_unlabeled.facts;
+    unlabeled_req.owner_facts.capabilities = caps(&[]);
+    unlabeled_req.owner_facts.current_instance = false;
+    unlabeled_req.owner_facts.occupied_runner_slot = false;
+    let unlabeled_summary =
+        project_resolved_agent_summary(&unlabeled_req).unwrap();
+    assert_eq!(unlabeled_summary.status, "STOPPED");
+    assert_eq!(unlabeled_summary.lifecycle, FleetLifecycleWire::Terminal);
+    assert_eq!(unlabeled_summary.status_bucket, FleetStatusBucketWire::Done);
+
+    // Labeled CANCELED stop stays CANCELED with a terminal lifecycle even for
+    // a planner that already submitted a plan.
+    planner.done = Some(DoneMarkerWire {
+        outcome: Some("stopped".into()),
+        status_label: Some("CANCELED".into()),
+        stop_reason: Some(
+            "bead dev-67 was canceled, so its agent was stopped".into(),
+        ),
+        ..DoneMarkerWire::default()
+    });
+    assert_eq!(
+        crate::fleet_contract::projection::lifecycle_for_record(&planner),
+        FleetLifecycleWire::Terminal
+    );
+    assert_eq!(
+        crate::fleet_contract::projection::status_for_record(&planner, None),
+        "CANCELED"
+    );
+    let derived_canceled =
+        derive_owner_record_facts(&planner, OwnerLivenessWire::Dead, &files);
+    assert_eq!(derived_canceled.status, "CANCELED");
+    assert_eq!(derived_canceled.facts.plan_tier.as_deref(), Some("epic"));
+
+    let mut canceled_req = projection_request(
+        logical('a', "planner"),
+        Some(exact('a', "planner", "run-2")),
+        2,
+        planner.clone(),
+    );
+    canceled_req.owner_facts.liveness = OwnerLivenessWire::Dead;
+    canceled_req.owner_facts.display_status = Some(derived_canceled.status);
+    canceled_req.owner_facts.presentation = derived_canceled.facts;
+    canceled_req.owner_facts.capabilities = caps(&[]);
+    canceled_req.owner_facts.current_instance = false;
+    canceled_req.owner_facts.occupied_runner_slot = false;
+    let canceled_summary =
+        project_resolved_agent_summary(&canceled_req).unwrap();
+    assert_eq!(canceled_summary.status, "CANCELED");
+    assert_eq!(canceled_summary.lifecycle, FleetLifecycleWire::Terminal);
+    assert_eq!(canceled_summary.status_bucket, FleetStatusBucketWire::Done);
+    assert!(!canceled_summary.needs_attention);
+
+    // When owner_facts omits display_status, projection still falls back to
+    // the raw status_label.
+    let mut raw_req = canceled_req.clone();
+    raw_req.owner_facts.display_status = None;
+    let raw_summary = project_resolved_agent_summary(&raw_req).unwrap();
+    assert_eq!(raw_summary.status, "CANCELED");
+    assert_eq!(raw_summary.lifecycle, FleetLifecycleWire::Terminal);
+    assert_eq!(raw_summary.status_bucket, FleetStatusBucketWire::Done);
+
+    // The owner's display_status takes precedence over the raw status_label.
+    let mut override_req = canceled_req;
+    override_req.owner_facts.display_status = Some("PLAN REJECTED".into());
+    let override_summary =
+        project_resolved_agent_summary(&override_req).unwrap();
+    assert_eq!(override_summary.status, "PLAN REJECTED");
+    assert_eq!(override_summary.lifecycle, FleetLifecycleWire::Terminal);
+    assert_eq!(override_summary.status_bucket, FleetStatusBucketWire::Done);
+}
+
+#[test]
 fn projection_outputs_safe_summary_and_detail_without_local_fields() {
     let locator = logical('a', "worker");
     let exact_locator = exact('a', "worker", "run-1");

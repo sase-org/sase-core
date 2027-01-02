@@ -2934,6 +2934,7 @@ fn done_marker_from_object(data: &Map<String, Value>) -> DoneMarkerWire {
         hidden: coerce_bool_truthy(data.get("hidden")),
         repeat_stopped: coerce_bool_truthy(data.get("repeat_stopped")),
         stopped_by: coerce_str(data.get("stopped_by")),
+        stop_reason: coerce_str(data.get("stop_reason")),
         strand_stood_down: coerce_bool_truthy(data.get("strand_stood_down")),
         imported_transaction_key: coerce_str(
             data.get("imported_transaction_key"),
@@ -6076,6 +6077,55 @@ mod tests {
         let bare = agent_meta_from_object(&Map::new());
         assert_eq!(bare.agent_tab, None);
         assert_eq!(bare.agent_tab_source, None);
+    }
+
+    #[test]
+    fn scanner_reads_stop_reason_and_defaults_missing_stop_reason() {
+        let tmp = tempdir().unwrap();
+        let projects = tmp.path().join("projects");
+        let canceled_dir = projects
+            .join("demo")
+            .join("artifacts")
+            .join("ace-run")
+            .join("20270101190000");
+        write_json(
+            &canceled_dir.join("done.json"),
+            json!({
+                "outcome": "stopped",
+                "status_label": "CANCELED",
+                "stop_reason": "bead dev-67 was canceled, so its agent was stopped",
+            }),
+        );
+        let old_dir = projects
+            .join("demo")
+            .join("artifacts")
+            .join("ace-run")
+            .join("20270101180000");
+        write_json(
+            &old_dir.join("done.json"),
+            json!({
+                "outcome": "stopped",
+            }),
+        );
+
+        let snapshot = scan_agent_artifacts(
+            &projects,
+            AgentArtifactScanOptionsWire::default(),
+        );
+        assert_eq!(snapshot.records.len(), 2);
+
+        let old_done = snapshot.records[0].done.as_ref().unwrap();
+        assert_eq!(old_done.outcome.as_deref(), Some("stopped"));
+        assert_eq!(old_done.status_label, None);
+        assert_eq!(old_done.stop_reason, None);
+
+        let canceled_done = snapshot.records[1].done.as_ref().unwrap();
+        assert_eq!(canceled_done.outcome.as_deref(), Some("stopped"));
+        assert_eq!(canceled_done.status_label.as_deref(), Some("CANCELED"));
+        assert_eq!(
+            canceled_done.stop_reason.as_deref(),
+            Some("bead dev-67 was canceled, so its agent was stopped")
+        );
     }
 }
 

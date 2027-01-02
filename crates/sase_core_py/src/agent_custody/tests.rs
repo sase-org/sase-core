@@ -214,6 +214,8 @@ fn status_bucket_binding_round_trips_canonical_text() {
             ("DONE", "Done"),
             ("TALE DONE", "Done"),
             ("EPIC CREATED", "Done"),
+            ("STOPPED", "Done"),
+            ("CANCELED", "Done"),
             ("FAILED", "Failed"),
             ("PLAN FAILED", "Failed"),
             ("NOT ADOPTED", "Failed"),
@@ -288,6 +290,18 @@ fn aggregate_agent_group_status_binding_round_trips_reported_clan() {
                 "status": "RUNNING",
                 "bucket": "Running",
                 "clan_source_index": 0,
+            })
+        );
+        assert_eq!(
+            call(json!([
+                {"status": "DONE", "effective_bucket": "Done"},
+                {"status": "CANCELED", "effective_bucket": "Done"},
+            ]))
+            .unwrap(),
+            json!({
+                "status": "CANCELED",
+                "bucket": "Done",
+                "clan_source_index": null,
             })
         );
         assert_eq!(
