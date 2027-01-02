@@ -497,15 +497,17 @@ fn directive_snippet_for_alt_uses_brace_shorthand() {
             character: 4,
         },
     };
-    let wait_items = directive_snippet_items(Some("%wait"), range, &[], true);
+    let wait_items =
+        directive_snippet_items(Some("%wait"), range, &[], true, false);
     assert!(wait_items
         .iter()
         .any(|item| item.label == "%wait(..., bead=...)"));
-    let model_items = directive_snippet_items(Some("%model"), range, &[], true);
+    let model_items =
+        directive_snippet_items(Some("%model"), range, &[], true, false);
     assert!(model_items
         .iter()
         .any(|item| item.label == "%model(..., alias=...)"));
-    let items = directive_snippet_items(Some("%alt"), range, &[], true);
+    let items = directive_snippet_items(Some("%alt"), range, &[], true, false);
     let alt = items
         .iter()
         .find(|item| item.label == "%alt:...")
@@ -539,7 +541,7 @@ fn directive_snippet_for_alt_uses_brace_shorthand() {
         ]
     );
     for token in [Some("%final"), Some("%f")] {
-        let items = directive_snippet_items(token, range, &[], true);
+        let items = directive_snippet_items(token, range, &[], true, false);
         assert_snippet_item(&items, "%final:...", "%final:${1:instance}$0");
         assert_snippet_item(
             &items,

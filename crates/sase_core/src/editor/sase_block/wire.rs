@@ -122,7 +122,7 @@ pub struct SaseBlockDirectiveWire {
     pub is_open: bool,
 }
 
-/// One fence-aware `---` body range.
+/// One step: the text between two step lines, as launch splits it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaseBlockSegmentWire {
     pub start: usize,
@@ -130,8 +130,7 @@ pub struct SaseBlockSegmentWire {
     pub range: EditorRange,
 }
 
-/// One raw `---` separator line that is not inside a fence or disabled
-/// region.
+/// One `---` step line. A pair that launch reads as frontmatter has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaseBlockSeparatorWire {
     pub start: usize,

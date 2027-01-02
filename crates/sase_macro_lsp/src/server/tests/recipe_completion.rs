@@ -214,3 +214,46 @@ async fn automatic_requests_keep_real_recipe_completions() {
         }
     }
 }
+
+#[tokio::test]
+async fn recipes_hide_directives_that_blocks_refuse() {
+    let fixture = Fixture::new();
+    let refused = ["%repeat", "%dispatch", "%clan", "%proc", "%if::"];
+    for snippet_support in [true, false] {
+        fixture
+            .service
+            .inner()
+            .config
+            .write()
+            .unwrap()
+            .snippet_support = snippet_support;
+        for uri in RECIPE_URIS {
+            for trigger in [AUTOMATIC, INVOKED, None] {
+                let labels = fixture.labels(uri, "%", trigger).await;
+                for name in refused {
+                    assert!(
+                        !labels.iter().any(|label| label.starts_with(name)),
+                        "{uri} {name}: {labels:?}"
+                    );
+                }
+                for kept in ["%if", "%if(should_run=...)", "%id", "%wait"] {
+                    assert!(
+                        labels.iter().any(|label| label == kept),
+                        "{uri} {kept}: {labels:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                fixture.labels(uri, "%rep", INVOKED).await,
+                Vec::<String>::new()
+            );
+        }
+        let plain = fixture.labels(PLAIN_URI, "%", INVOKED).await;
+        for name in refused {
+            assert!(
+                plain.iter().any(|label| label.starts_with(name)),
+                "{name}: {plain:?}"
+            );
+        }
+    }
+}

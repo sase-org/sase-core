@@ -11,6 +11,7 @@ mod launch_hold;
 mod launch_prep;
 mod plan_resolution;
 mod proc_runtime;
+mod prompt_steps;
 mod typed_units;
 mod wires;
 mod workspace_claims;
@@ -75,6 +76,7 @@ pub use proc_runtime::{
     PROC_PHASE_CHECKING, PROC_PHASE_PREPARING_SCRIPT, PROC_PHASE_RUNNING,
     PROC_PHASE_SETTLING, PROC_PHASE_WAITING, PROMPT_PROC_ORIGIN,
 };
+pub(crate) use prompt_steps::{split_prompt_steps, PromptSteps};
 pub use typed_units::{
     plan_typed_launch_units, plan_typed_launch_units_with_flags,
 };

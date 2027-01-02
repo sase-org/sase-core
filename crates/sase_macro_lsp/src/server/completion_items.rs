@@ -1,5 +1,6 @@
 use super::catalogs::load_model_catalog;
 use super::*;
+use sase_core::editor::sase_block::sase_block_refuses;
 
 pub(super) fn is_directive_argument_context(
     context: &sase_core::CompletionContext,
@@ -198,6 +199,7 @@ pub(super) fn directive_snippet_items(
     replacement_range: sase_core::EditorRange,
     enabled_feature_flags: &[String],
     snippet_support: bool,
+    sase_block: bool,
 ) -> Vec<CompletionItem> {
     let partial = token
         .unwrap_or_default()
@@ -220,20 +222,22 @@ pub(super) fn directive_snippet_items(
                     .as_deref()
                     .is_some_and(|alias| alias.starts_with(partial))
         })
-        .flat_map(|directive| {
-            directive.recipes.into_iter().map(move |recipe| {
-                if snippet_support {
-                    snippet_completion_item(
-                        recipe.label,
-                        recipe.insert_text,
-                        Some(recipe.detail),
-                        Some(recipe.documentation),
-                        replacement_range,
-                    )
-                } else {
-                    directive_plain_completion_item(recipe, replacement_range)
-                }
-            })
+        .flat_map(|directive| directive.recipes)
+        .filter(|recipe| {
+            !(sase_block && sase_block_refuses(&recipe.plain_text))
+        })
+        .map(|recipe| {
+            if snippet_support {
+                snippet_completion_item(
+                    recipe.label,
+                    recipe.insert_text,
+                    Some(recipe.detail),
+                    Some(recipe.documentation),
+                    replacement_range,
+                )
+            } else {
+                directive_plain_completion_item(recipe, replacement_range)
+            }
         })
         .collect()
 }

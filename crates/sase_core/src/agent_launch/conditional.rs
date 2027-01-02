@@ -3,8 +3,8 @@ use super::directive_scan::{
     launch_inline_literal_ranges, position_in_ranges,
     split_named_directive_arg, unquote_directive_arg_value,
 };
-use super::fanout::prompt_body_start_after_frontmatter;
 use super::plan_resolution::strip_prompt_regions;
+use super::prompt_steps::split_prompt_steps;
 use super::wires::{AgentLaunchFanoutPlanError, LaunchPlanDiagnosticWire};
 use crate::fenced_code::{fenced_block_ranges, scan_directive_owned_fences};
 use serde::{Deserialize, Serialize};
@@ -334,45 +334,10 @@ fn conditional_literal_zone_ranges(prompt: &str) -> Vec<(usize, usize)> {
 }
 
 fn split_source_segments(prompt: &str) -> Vec<SourceSegment<'_>> {
-    let body_start = prompt_body_start_after_frontmatter(prompt);
-    let body = &prompt[body_start..];
-    let fenced_ranges = fenced_block_ranges(body);
     let mut segments = Vec::new();
-    let mut segment_start = 0;
-    let mut line_start = 0;
-
-    for piece in body.split_inclusive('\n') {
-        let line_end = line_start + piece.len();
-        let content_end = if piece.ends_with('\n') {
-            line_end - 1
-        } else {
-            line_end
-        };
-        let line = &body[line_start..content_end];
-        if line.trim() == "---"
-            && !position_in_ranges(line_start, &fenced_ranges)
-        {
-            let source_index = segments.len() as u32;
-            push_source_segment(
-                &mut segments,
-                source_index,
-                prompt,
-                body_start + segment_start,
-                body_start + line_start,
-            );
-            segment_start = line_end;
-        }
-        line_start = line_end;
-    }
-    if segment_start <= body.len() {
+    for (start, end) in split_prompt_steps(prompt).steps {
         let source_index = segments.len() as u32;
-        push_source_segment(
-            &mut segments,
-            source_index,
-            prompt,
-            body_start + segment_start,
-            body_start + body.len(),
-        );
+        push_source_segment(&mut segments, source_index, prompt, start, end);
     }
     segments
 }

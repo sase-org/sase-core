@@ -10,7 +10,8 @@ use crate::editor::macro_args::{
 };
 use crate::editor::token::DocumentSnapshot;
 use crate::editor::wire::{
-    DiagnosticSeverity, EditorDiagnostic, EditorRange, MacroAssistEntry,
+    directive_snippet_recipes_with_flags, DiagnosticSeverity, EditorDiagnostic,
+    EditorRange, MacroAssistEntry,
 };
 use crate::fenced_code::{scan_directive_owned_fences, CodeDirectiveScanWire};
 use crate::macro_catalog::TaskDispatchWire;
@@ -134,13 +135,7 @@ pub fn analyze_sase_block_with_options(
         );
     }
     if !allow_swarms {
-        push_fan_out_diagnostics(
-            &mut diagnostics,
-            &document,
-            text,
-            &scanned.separators,
-            &scanned.alternations,
-        );
+        push_fan_out_diagnostics(&mut diagnostics, &document, text, &scanned);
     }
     diagnostics.extend(scanned.diagnostics);
     diagnostics.sort_by_key(|diagnostic| {
@@ -907,6 +902,26 @@ pub(super) fn restriction(
     }
 }
 
+/// Whether a SASE block that holds `text` is refused for a directive in it.
+pub fn sase_block_refuses(text: &str) -> bool {
+    scan_sase_block(text)
+        .directives
+        .iter()
+        .any(|directive| restriction(text, directive, true).is_some())
+}
+
+/// Whether a SASE block refuses every documented form of `%name`.
+///
+/// An editor leaves such a directive out of a recipe's `%` menu. `%if` stays,
+/// because `%if(should_run=...)` works.
+pub fn sase_block_refuses_directive(name: &str) -> bool {
+    let recipes = directive_snippet_recipes_with_flags(name, &[]);
+    !recipes.is_empty()
+        && recipes
+            .iter()
+            .all(|recipe| sase_block_refuses(&recipe.plain_text))
+}
+
 fn typed_directive_range(
     document: &DocumentSnapshot,
     text: &str,
@@ -1086,6 +1101,10 @@ fn push_model_diagnostics(
                 facts.member_conflict,
             )
         }))
+        // Launch drops a call in frontmatter along with the text around it.
+        .filter(|(start, ..)| {
+            swarm.is_none_or(|scan| scan.segments[0].start <= *start)
+        })
         .collect::<Vec<_>>();
     setters.sort_by_key(|(start, ..)| *start);
     let step_at = |start| {
@@ -1145,18 +1164,30 @@ fn push_fan_out_diagnostics(
     diagnostics: &mut Vec<EditorDiagnostic>,
     document: &DocumentSnapshot,
     text: &str,
-    separators: &[super::wire::SaseBlockSeparatorWire],
-    alternations: &[AlternationScanWire],
+    scanned: &SaseBlockScanWire,
 ) {
-    for separator in separators {
+    // A single-worker launch puts the block after other text, where even a
+    // frontmatter pair would split it.
+    let body_start = scanned.segments[0].start;
+    let first_end = text.find('\n').map_or(text.len(), |end| end + 1);
+    let last_start = text[..body_start]
+        .trim_end_matches('\n')
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    let frontmatter_lines = [(0, first_end), (last_start, body_start)]
+        .into_iter()
+        .filter(|_| body_start > 0)
+        .filter_map(|(start, end)| document.byte_range_to_range(start, end));
+    let step_lines = scanned.separators.iter().map(|line| line.range);
+    for range in frontmatter_lines.chain(step_lines) {
         diagnostics.push(EditorDiagnostic::new(
-            separator.range,
+            range,
             DiagnosticSeverity::Error,
             "raw_segment_separator",
             "Raw top-level `---` fan-out is unsafe in a SASE block. Use a declared swarm so each segment has a deterministic owner.",
         ));
     }
-    for record in alternations.iter().filter(|record| record.depth == 0) {
+    for record in scanned.alternations.iter().filter(|r| r.depth == 0) {
         let end = record.close.map(|close| close + 1).unwrap_or(text.len());
         let Some(range) =
             document.byte_range_to_range(record.marker_start, end)

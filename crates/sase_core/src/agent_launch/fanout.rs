@@ -9,6 +9,7 @@ use super::directive_scan::{
     unquote_directive_arg_value, DirectiveArg, DirectiveOccurrence,
 };
 use super::plan_resolution::strip_prompt_regions;
+use super::prompt_steps::split_prompt_steps;
 use super::wires::{
     parse_launch_timestamp, AgentLaunchFanoutPlanError,
     BatchPredecessorContextWire, BatchPredecessorWaitBindingWire,
@@ -16,7 +17,6 @@ use super::wires::{
     AGENT_LAUNCH_WIRE_SCHEMA_VERSION, BATCH_PREDECESSOR_CONTEXT_SCHEMA_VERSION,
 };
 use crate::effort::split_model_effort;
-use crate::fenced_code::fenced_block_ranges;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -260,75 +260,13 @@ fn is_no_argument_wait_directive(directive: &DirectiveOccurrence) -> bool {
 }
 
 fn split_multi_prompt_segments(prompt: &str) -> Vec<String> {
-    let body = prompt_body_after_frontmatter(prompt);
-    let fenced_ranges = fenced_block_ranges(body);
-    let mut segments = Vec::new();
-    let mut segment_start = 0;
-    let mut line_start = 0;
-
-    for piece in body.split_inclusive('\n') {
-        let line_end = line_start + piece.len();
-        let content_end = if piece.ends_with('\n') {
-            line_end - 1
-        } else {
-            line_end
-        };
-        let line = &body[line_start..content_end];
-        if line.trim() == "---"
-            && !position_in_ranges(line_start, &fenced_ranges)
-        {
-            push_nonempty_segment(
-                &mut segments,
-                &body[segment_start..line_start],
-            );
-            segment_start = line_end;
-        }
-        line_start = line_end;
-    }
-    if segment_start <= body.len() {
-        push_nonempty_segment(&mut segments, &body[segment_start..]);
-    }
-    segments
-}
-
-fn prompt_body_after_frontmatter(prompt: &str) -> &str {
-    &prompt[prompt_body_start_after_frontmatter(prompt)..]
-}
-
-pub(crate) fn prompt_body_start_after_frontmatter(prompt: &str) -> usize {
-    let Some(first_line_end) = prompt.find('\n') else {
-        return 0;
-    };
-    if prompt[..first_line_end].trim() != "---" {
-        return 0;
-    }
-
-    let mut yaml_like = false;
-    let mut offset = first_line_end + 1;
-    for line in prompt[offset..].split_inclusive('\n') {
-        let line_end = offset + line.len();
-        let content_end = if line.ends_with('\n') {
-            line_end - 1
-        } else {
-            line_end
-        };
-        let content = &prompt[offset..content_end];
-        if content.trim() == "---" {
-            return if yaml_like { line_end } else { 0 };
-        }
-        if content.contains(':') {
-            yaml_like = true;
-        }
-        offset = line_end;
-    }
-    0
-}
-
-fn push_nonempty_segment(out: &mut Vec<String>, segment: &str) {
-    let trimmed = segment.trim();
-    if !trimmed.is_empty() {
-        out.push(trimmed.to_string());
-    }
+    split_prompt_steps(prompt)
+        .steps
+        .into_iter()
+        .map(|(start, end)| prompt[start..end].trim())
+        .filter(|step| !step.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn split_prompt_for_models_with_ids(

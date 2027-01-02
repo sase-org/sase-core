@@ -23,6 +23,7 @@ use super::*;
 use crate::lsp_convert::jinja_completion_response;
 use crate::server::jinja::jinja_scope_for_document_context;
 use sase_core::editor::jinja::{jinja_completion, JinjaAssistRequestWire};
+use sase_core::editor::sase_block::sase_block_refuses_directive;
 use sase_core::editor::{
     frontmatter_input_type_completion_at, macro_argument_choice_candidates,
     vcs_project_entry_targets,
@@ -323,7 +324,7 @@ impl MacroLspServer {
                     .await,
             );
         }
-        let list = self.completion_list_for_context(
+        let mut list = self.completion_list_for_context(
             &context,
             &entries,
             &config,
@@ -331,6 +332,10 @@ impl MacroLspServer {
             position,
             artifact_project,
         );
+        if sase_block && context.kind == CompletionContextKind::DirectiveName {
+            list.candidates
+                .retain(|row| !sase_block_refuses_directive(&row.name));
+        }
         if context.kind == CompletionContextKind::Placeholder {
             let prefix = context
                 .token
@@ -415,6 +420,7 @@ impl MacroLspServer {
                     context.replacement_range,
                     &enabled_feature_flags(),
                     config.snippet_support,
+                    sase_block,
                 ));
             }
         }

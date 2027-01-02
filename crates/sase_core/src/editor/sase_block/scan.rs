@@ -7,7 +7,9 @@
 use regex::Regex;
 use std::sync::OnceLock;
 
-use crate::agent_launch::launch_directive_ignored_ranges;
+use crate::agent_launch::{
+    launch_directive_ignored_ranges, split_prompt_steps, PromptSteps,
+};
 use crate::editor::alternation::{
     alternation_branch_values, scan_alternations_with_ignored,
     AlternationScanWire,
@@ -23,12 +25,13 @@ use crate::editor::token::DocumentSnapshot;
 use crate::editor::wire::{
     DiagnosticSeverity, EditorDiagnostic, EditorPosition, EditorRange,
 };
-use crate::project_tag::{
-    is_segment_separator, parse_tag_at, prompt_start_context, scan_project_tags,
-};
+use crate::project_tag::{parse_tag_at, scan_project_tags};
 use crate::prompt_command_substitution::scan_prompt_command_spans;
 use crate::prompt_literal_zone_ranges;
 
+use super::messages::{
+    push_dropped_step, push_empty_branches, push_unclosed_forks,
+};
 use super::wire::{
     SaseBlockArgWire, SaseBlockCallSyntaxWire, SaseBlockCallWire,
     SaseBlockCommandSubstitutionWire, SaseBlockDirectiveWire,
@@ -39,8 +42,7 @@ use super::wire::{
 
 const WORKSPACE_WORKFLOWS: &[&str] = &["gh", "git"];
 
-type Utf8Span = (usize, usize);
-type Utf8Spans = Vec<Utf8Span>;
+pub(super) type Utf8Span = (usize, usize);
 
 struct ScannedCall {
     parsed: ParsedMacroCall,
@@ -70,15 +72,17 @@ struct WorkspaceForm {
 /// ranges (plus UTF-16 editor ranges on diagnostics and spans).
 pub fn scan_sase_block(text: &str) -> SaseBlockScanWire {
     let document = DocumentSnapshot::new(text.to_string());
+    let steps = split_prompt_steps(text);
+    let frontmatter = (0, steps.body_start);
     let literal_zones = prompt_literal_zone_ranges(text);
     let mut ignored = literal_zones.clone();
     ignored.extend(jinja_tag_ranges(text));
     let mut directive_ignored = launch_directive_ignored_ranges(text);
     directive_ignored.extend(jinja_tag_ranges(text));
+    directive_ignored.push(frontmatter);
 
-    let (segment_spans, separator_spans) = block_segments(text);
-    let alternations = scan_alternations_with_ignored(text, &ignored);
-    let branches = alternations
+    let alternations = scan_step_alternations(text, &steps, &ignored);
+    let mut branches = alternations
         .iter()
         .filter_map(|alt| {
             alt.close
@@ -86,13 +90,19 @@ pub fn scan_sase_block(text: &str) -> SaseBlockScanWire {
         })
         .flatten()
         .collect::<Vec<_>>();
+    if !steps.lines.is_empty() {
+        // Launch parses each step alone, so arguments end with their step.
+        branches.extend_from_slice(&steps.steps);
+    }
+    // Calls in frontmatter stay visible, so a caller can still check them.
     let mut calls = collect_calls(text, &ignored, &branches);
     clip_payloads(text, &mut calls);
+    ignored.push(frontmatter);
 
     let mut directives =
         collect_directives(text, &directive_ignored, &branches);
     let mut project_refs =
-        collect_project_refs(text, &document, &segment_spans, &ignored, &calls);
+        collect_project_refs(text, &document, &steps.steps, &ignored, &calls);
     mark_nested(&calls, &mut directives, &mut project_refs);
     mark_nested_calls(&mut calls);
 
@@ -103,6 +113,7 @@ pub fn scan_sase_block(text: &str) -> SaseBlockScanWire {
         &calls,
         &directives,
         &alternations,
+        &steps,
     );
 
     let calls_wire = calls
@@ -133,7 +144,8 @@ pub fn scan_sase_block(text: &str) -> SaseBlockScanWire {
             .into_iter()
             .map(|directive| directive_wire(&document, directive))
             .collect(),
-        segments: segment_spans
+        segments: steps
+            .steps
             .iter()
             .map(|(start, end)| SaseBlockSegmentWire {
                 start: *start,
@@ -141,7 +153,8 @@ pub fn scan_sase_block(text: &str) -> SaseBlockScanWire {
                 range: utf16_range(&document, *start, *end),
             })
             .collect(),
-        separators: separator_spans
+        separators: steps
+            .lines
             .iter()
             .map(|(start, end)| SaseBlockSeparatorWire {
                 start: *start,
@@ -400,6 +413,7 @@ fn collect_diagnostics(
     calls: &[ScannedCall],
     directives: &[ScannedDirective],
     alternations: &[AlternationScanWire],
+    steps: &PromptSteps,
 ) -> Vec<EditorDiagnostic> {
     let mut diagnostics = Vec::new();
     for call in calls {
@@ -436,17 +450,9 @@ fn collect_diagnostics(
             ));
         }
     }
-    for record in alternations {
-        if record.close.is_none() {
-            let end = record_end(record, text);
-            diagnostics.push(EditorDiagnostic::new(
-                utf16_range(document, record.marker_start, end),
-                DiagnosticSeverity::Error,
-                "unclosed_alternation",
-                "Unclosed alternation.",
-            ));
-        }
-    }
+    push_unclosed_forks(&mut diagnostics, document, text, alternations, steps);
+    push_empty_branches(&mut diagnostics, document, text, alternations);
+    push_dropped_step(&mut diagnostics, document, text, steps);
     diagnostics.sort_by_key(|diagnostic| {
         (
             diagnostic.range.start.line,
@@ -542,23 +548,34 @@ fn syntax_wire(syntax: MacroArgSyntax) -> SaseBlockCallSyntaxWire {
     }
 }
 
-fn block_segments(text: &str) -> (Utf8Spans, Utf8Spans) {
-    let context = prompt_start_context(text);
-    let mut segments = Vec::new();
-    let mut separators = Vec::new();
-    let mut segment_start = 0usize;
-    let mut line_start = 0usize;
-    for line in text.split_inclusive('\n') {
-        let line_end = line_start + line.len();
-        if is_segment_separator(&context, line, line_start) {
-            segments.push((segment_start, line_start));
-            separators.push((line_start, line_end));
-            segment_start = line_end;
+/// Scan each step's forks alone, because launch cuts a fork at a step line.
+fn scan_step_alternations(
+    text: &str,
+    steps: &PromptSteps,
+    ignored: &[Utf8Span],
+) -> Vec<AlternationScanWire> {
+    let mut records = Vec::new();
+    for &(start, end) in &steps.steps {
+        let step_ignored = ignored
+            .iter()
+            .filter(|range| start < range.1 && range.0 < end)
+            .map(|range| (range.0.saturating_sub(start), range.1 - start))
+            .collect::<Vec<_>>();
+        let step = &text[start..end];
+        for mut record in scan_alternations_with_ignored(step, &step_ignored) {
+            record.marker_start += start;
+            record.opener_end += start;
+            record.close = record.close.map(|close| close + start);
+            for separator in &mut record.separators {
+                *separator += start;
+            }
+            for name in &mut record.branch_names {
+                *name = (name.0 + start, name.1 + start);
+            }
+            records.push(record);
         }
-        line_start = line_end;
     }
-    segments.push((segment_start, text.len()));
-    (segments, separators)
+    records
 }
 
 fn call_full_end(text: &str, call: &ParsedMacroCall) -> usize {
@@ -832,11 +849,7 @@ fn contained(outer: (usize, usize), inner: (usize, usize)) -> bool {
     outer.0 <= inner.0 && inner.1 <= outer.1
 }
 
-fn record_end(record: &AlternationScanWire, text: &str) -> usize {
-    record.close.map(|close| close + 1).unwrap_or(text.len())
-}
-
-fn utf16_range(
+pub(super) fn utf16_range(
     document: &DocumentSnapshot,
     start: usize,
     end: usize,

@@ -120,6 +120,11 @@ const TOP_LEVEL_FIELD_DOCS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Whether `key` is a macro property that frontmatter can set.
+pub(crate) fn is_macro_property(key: &str) -> bool {
+    TOP_LEVEL_FIELD_DOCS.iter().any(|(name, _)| *name == key)
+}
+
 #[derive(Debug, Clone, Copy)]
 struct FrontmatterBlock<'a> {
     text: &'a str,
